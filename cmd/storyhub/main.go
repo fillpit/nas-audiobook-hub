@@ -1,0 +1,152 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+	"nas-audiobook-hub/internal/abs"
+	"nas-audiobook-hub/internal/api"
+	"nas-audiobook-hub/internal/config"
+	"nas-audiobook-hub/internal/crypto"
+	"nas-audiobook-hub/internal/db"
+	"nas-audiobook-hub/internal/library"
+	"nas-audiobook-hub/internal/media"
+	"nas-audiobook-hub/internal/scraper"
+	"nas-audiobook-hub/internal/webui"
+)
+
+func main() {
+	cfg := config.Load()
+	if err := cfg.EnsureDirs(); err != nil {
+		log.Fatalf("初始化目录失败: %v", err)
+	}
+
+	key, err := crypto.LoadOrCreateKey(cfg.SecretKeyPath())
+	if err != nil {
+		log.Fatalf("初始化加密密钥失败: %v", err)
+	}
+
+	store, err := db.Open(cfg.DBPath(), key, cfg)
+	if err != nil {
+		log.Fatalf("初始化数据库失败: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	bgCtx, bgCancel := context.WithCancel(context.Background())
+	defer bgCancel()
+
+	mediaMgr := media.NewManager(cfg)
+	libMgr := &library.Manager{Cfg: cfg, Store: store, Media: mediaMgr, BaseCtx: bgCtx}
+	sc := scraper.NewCoordinator()
+
+	// Initial scan of existing audiobook library
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		if sum, scanErr := libMgr.ScanBookLibrary(ctx); scanErr != nil {
+			log.Printf("初始有声书库扫描警告: %v", scanErr)
+		} else {
+			log.Printf("初始有声书库扫描完成: 新增 %d, 更新 %d, 移除 %d", sum.Added, sum.Updated, sum.Removed)
+		}
+	}()
+
+	go runBackgroundLoops(bgCtx, store, libMgr, sc)
+
+	router := NewRouter(cfg, store, libMgr, sc, mediaMgr)
+
+	srv := &http.Server{
+		Addr:              ":" + cfg.Port,
+		Handler:           router,
+		ReadHeaderTimeout: 15 * time.Second,
+	}
+
+	go func() {
+		activeDirs := libMgr.EffectiveDownloadDirs(context.Background())
+		log.Printf("StoryHub 已启动: http://0.0.0.0:%s", cfg.Port)
+		log.Printf("下载监控目录: %s | 有声书库目录: %s", strings.Join(activeDirs, ", "), cfg.BookDir)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("HTTP 服务异常退出: %v", err)
+		}
+	}()
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	<-sigCh
+
+	bgCancel()
+	shutCtx, shutCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer shutCancel()
+	_ = srv.Shutdown(shutCtx)
+	log.Println("StoryHub 已安全退出")
+}
+
+func NewRouter(cfg config.Config, store *db.Store, libMgr *library.Manager, sc *scraper.Coordinator, mediaMgr *media.Manager) http.Handler {
+	r := chi.NewRouter()
+	r.Use(middleware.Recoverer)
+	r.Use(middleware.RealIP)
+
+	if mediaMgr == nil {
+		mediaMgr = media.NewManager(cfg)
+	}
+	apiSrv := &api.Server{Cfg: cfg, DB: store, Lib: libMgr, Scraper: sc, Media: mediaMgr}
+	absSrv := abs.NewServer(cfg, store, mediaMgr)
+
+	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+
+	r.Mount("/api/v1", apiSrv.Routes())
+	absSrv.MountRoutes(r)
+	r.Handle("/*", webui.Handler())
+	return r
+}
+
+func runBackgroundLoops(ctx context.Context, store *db.Store, libMgr *library.Manager, sc *scraper.Coordinator) {
+	lastScrape := time.Time{}
+	lastTrashClean := time.Time{}
+
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			st, err := store.GetRuntimeSettings(ctx)
+			if err != nil {
+				continue
+			}
+			if st.AutoScrapeEnabled {
+				interval := time.Duration(st.AutoScrapeIntervalSec) * time.Second
+				if interval < 5*time.Second {
+					interval = 5 * time.Second
+				}
+				if time.Since(lastScrape) >= interval {
+					lastScrape = time.Now()
+					sum, pErr := libMgr.ProcessDownloads(ctx, sc, false)
+					if pErr == nil && sum.Processed > 0 {
+						log.Printf("自动整理刮削完成: 处理 %d 本 (匹配 %d, 未匹配 %d, 失败 %d)",
+							sum.Processed, sum.Matched, sum.Unmatched, sum.Failed)
+					}
+				}
+			}
+			if st.TrashRetentionDays > 0 && time.Since(lastTrashClean) >= 6*time.Hour {
+				lastTrashClean = time.Now()
+				if purged, err := libMgr.PurgeExpiredTrash(ctx, st.TrashRetentionDays); err == nil && purged > 0 {
+					log.Printf("自动清理过期回收站书籍: %d 本", purged)
+				}
+			}
+		}
+	}
+}

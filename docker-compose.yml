@@ -1,0 +1,27 @@
+services:
+  storyhub:
+    build: .
+    container_name: storyhub
+    restart: unless-stopped
+    ports:
+      - "4534:4534"
+    environment:
+      - TZ=Asia/Shanghai
+      # 默认适配 Unraid (uid=99 nobody, gid=100 users)；群晖可按需设为 1026/100，飞牛或通用 Linux 可设为 1000/1000
+      - PUID=99
+      - PGID=100
+      # 新建目录/文件权限掩码：022（755/644）；若需同组读写共享可改为 002（775/664）
+      - UMASK=022
+      - PORT=4534
+      - DOWNLOAD_DIR=/downloads
+      - BOOK_DIR=/audiobooks
+      - DATA_DIR=/data
+      - ADMIN_USER=admin
+      - ADMIN_PASS=admin123
+    volumes:
+      # 挂载你的有声书下载目录（支持 书名目录 + 明文 mp3/m4a，刮削整理后自动归档至 /audiobooks）
+      - /volume1/downloads/audiobooks:/downloads
+      # 挂载正式有声书库目录（回收站 .trash 位于其内部，删除与恢复秒级完成）
+      - /volume1/audiobooks:/audiobooks
+      # 挂载数据库与封面缓存目录
+      - ./data:/data

@@ -1,0 +1,234 @@
+import { useEffect, useState } from 'react'
+import { FolderSearch, Play, RefreshCw, RotateCcw } from 'lucide-react'
+import {
+  api,
+  formatBytes,
+  type DownloadPreviewResult,
+  type DownloadProcessProgress,
+  type ScrapeLog,
+} from '../../api/client'
+
+export function AdminScraperPage() {
+  const [preview, setPreview] = useState<DownloadPreviewResult | null>(null)
+  const [progress, setProgress] = useState<DownloadProcessProgress | null>(null)
+  const [logs, setLogs] = useState<ScrapeLog[]>([])
+  const [loading, setLoading] = useState(true)
+  const [msg, setMsg] = useState('')
+
+  const loadAll = async () => {
+    setLoading(true)
+    try {
+      const [pRes, lRes] = await Promise.all([api.downloadsPreview(), api.scrapeLogs(80)])
+      setPreview(pRes)
+      setProgress(pRes.progress)
+      setLogs(lRes.items || [])
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    void loadAll()
+  }, [])
+
+  useEffect(() => {
+    if (!progress?.running) return
+    const timer = setInterval(() => {
+      void api.scraperStatus().then((st) => {
+        setProgress(st)
+        if (!st.running) {
+          void loadAll()
+        }
+      })
+    }, 1200)
+    return () => clearInterval(timer)
+  }, [progress?.running])
+
+  const triggerOrganize = async () => {
+    setMsg('')
+    try {
+      const res = await api.triggerDownloads(false)
+      setProgress(res.progress)
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : '触发失败')
+    }
+  }
+
+  const resetProcessed = async () => {
+    const res = await api.resetProcessedDownloads()
+    setMsg(`已清除 ${res.cleared} 条复制模式去重记录`)
+    void loadAll()
+  }
+
+  const pct =
+    progress && progress.total > 0 ? Math.min(100, Math.round((progress.processed / progress.total) * 100)) : 0
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-2xl font-bold text-white">整理刮削中心</h2>
+          <p className="mt-1 text-xs text-slate-400">
+            整书目录防抖检测 · 中文集数自然排序 · 多源元数据刮削（喜马拉雅 / Apple Books / 豆瓣）
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void loadAll()}
+            className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2 text-xs text-slate-200 hover:bg-white/10"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span>刷新</span>
+          </button>
+
+          {preview?.transferMode === 'copy' && (
+            <button
+              type="button"
+              onClick={() => void resetProcessed()}
+              className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2 text-xs text-slate-200 hover:bg-white/10"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>重置去重指纹</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            disabled={progress?.running}
+            onClick={() => void triggerOrganize()}
+            className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+          >
+            <Play className="h-3.5 w-3.5 fill-current" />
+            <span>{progress?.running ? '整理刮削中...' : '立即整理入库'}</span>
+          </button>
+        </div>
+      </div>
+
+      {msg && (
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+          {msg}
+        </div>
+      )}
+
+      {progress?.running && (
+        <div className="rounded-2xl border border-amber-500/30 bg-[#141923] p-4">
+          <div className="mb-2 flex items-center justify-between text-xs">
+            <span className="font-medium text-amber-300">
+              正在整理：{progress.currentBook || '扫描待入库目录...'}
+            </span>
+            <span className="text-slate-400">
+              {progress.processed} / {progress.total} ({pct}%)
+            </span>
+          </div>
+          <div className="h-2 overflow-hidden rounded-full bg-white/10">
+            <div className="h-full bg-amber-500 transition-all" style={{ width: `${pct}%` }} />
+          </div>
+        </div>
+      )}
+
+      {/* Pending Preview */}
+      <div className="rounded-2xl border border-white/8 bg-[#141923] p-5">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-sm font-semibold text-white">
+            <FolderSearch className="h-4 w-4 text-amber-400" />
+            <span>待入库有声书目录（{preview?.items.length || 0}）</span>
+          </div>
+          <div className="text-xs text-slate-400">
+            转移模式：{preview?.transferMode === 'copy' ? '复制保留源文件' : '移动归档'} · 防抖窗口：
+            {preview?.dirSettleSec ?? 15} 秒
+            {(preview?.skippedProcessedCount || 0) > 0 && ` · 已跳过重复 ${preview?.skippedProcessedCount} 本`}
+          </div>
+        </div>
+
+        {loading ? (
+          <div className="py-8 text-center text-xs text-slate-500">正在扫描下载目录...</div>
+        ) : !preview?.items.length ? (
+          <div className="py-8 text-center text-xs text-slate-500">
+            下载监控目录暂无待整理的新书目录
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {preview.items.map((it) => (
+              <div
+                key={it.srcDir}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/8 bg-black/25 px-4 py-3 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="truncate font-semibold text-white">{it.guessTitle}</span>
+                    {it.guessNarrator && (
+                      <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-slate-300">
+                        播讲：{it.guessNarrator}
+                      </span>
+                    )}
+                    {it.settling && (
+                      <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-300">
+                        写入防抖中
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-1 truncate font-mono text-[11px] text-slate-500">{it.srcDir}</div>
+                </div>
+                <div className="shrink-0 text-right text-slate-400">
+                  <div>{it.episodeCount} 集</div>
+                  <div className="text-[11px] text-slate-500">{formatBytes(it.totalSize)}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Scrape Logs */}
+      <div className="rounded-2xl border border-white/8 bg-[#141923] p-5">
+        <div className="mb-3 text-sm font-semibold text-white">最近整理刮削日志</div>
+        {logs.length === 0 ? (
+          <div className="py-8 text-center text-xs text-slate-500">暂无整理记录</div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-white/10 text-slate-400">
+                <tr>
+                  <th className="py-2 pr-3">原目录</th>
+                  <th className="py-2 pr-3">识别书名</th>
+                  <th className="py-2 pr-3">作者 / 演播</th>
+                  <th className="py-2 pr-3">集数</th>
+                  <th className="py-2 pr-3">状态</th>
+                  <th className="py-2">说明</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/5 text-slate-300">
+                {logs.map((l) => (
+                  <tr key={l.id}>
+                    <td className="max-w-44 truncate py-2.5 pr-3 text-slate-400">{l.dirName}</td>
+                    <td className="py-2.5 pr-3 font-medium text-white">{l.title || '-'}</td>
+                    <td className="py-2.5 pr-3 text-slate-400">
+                      {l.author || '-'} {l.narrator ? `/ ${l.narrator}` : ''}
+                    </td>
+                    <td className="py-2.5 pr-3">{l.episodeCount}</td>
+                    <td className="py-2.5 pr-3">
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] ${
+                          l.status === 'matched'
+                            ? 'bg-emerald-500/15 text-emerald-300'
+                            : l.status === 'failed'
+                              ? 'bg-red-500/15 text-red-300'
+                              : 'bg-amber-500/15 text-amber-300'
+                        }`}
+                      >
+                        {l.status} {l.source ? `(${l.source})` : ''}
+                      </span>
+                    </td>
+                    <td className="py-2.5 text-slate-400">{l.message}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}

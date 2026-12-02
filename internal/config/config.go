@@ -1,0 +1,220 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+const (
+	TransferModeMove = "move"
+	TransferModeCopy = "copy"
+)
+
+// NormalizeTransferMode validates and normalizes a download transfer mode string.
+func NormalizeTransferMode(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case TransferModeMove:
+		return TransferModeMove, true
+	case TransferModeCopy:
+		return TransferModeCopy, true
+	default:
+		return "", false
+	}
+}
+
+// Config holds static startup configuration loaded from environment variables.
+type Config struct {
+	Port                string
+	DownloadDir         string
+	DownloadDirs        []string
+	TransferMode        string
+	BookDir             string
+	DataDir             string
+	AdminUser           string
+	AdminPass           string
+	TranscodeCacheMaxMB int
+}
+
+// RuntimeSettings holds dynamic settings persisted in SQLite.
+type RuntimeSettings struct {
+	AutoScrapeEnabled     bool     `json:"autoScrapeEnabled"`
+	AutoScrapeIntervalSec int      `json:"autoScrapeIntervalSec"`
+	DirSettleSec          int      `json:"dirSettleSec"`
+	TrashRetentionDays    int      `json:"trashRetentionDays"`
+	DownloadDirs          []string `json:"downloadDirs"`
+	TransferMode          string   `json:"transferMode"`
+	AbsCompatEnabled      bool     `json:"absCompatEnabled"`
+}
+
+func DefaultRuntimeSettings() RuntimeSettings {
+	return RuntimeSettings{
+		AutoScrapeEnabled:     true,
+		AutoScrapeIntervalSec: 30,
+		DirSettleSec:          15,
+		TrashRetentionDays:    30,
+		TransferMode:          TransferModeMove,
+		AbsCompatEnabled:      true,
+	}
+}
+
+func Load() Config {
+	transferMode, ok := NormalizeTransferMode(getEnv("TRANSFER_MODE", TransferModeMove))
+	if !ok {
+		transferMode = TransferModeMove
+	}
+	transcodeCacheMaxMB := ParseInt(getEnv("TRANSCODE_CACHE_MAX_MB", "512"), 512)
+	if transcodeCacheMaxMB <= 0 {
+		transcodeCacheMaxMB = 512
+	}
+	cfg := Config{
+		Port:                getEnv("PORT", "4534"),
+		DownloadDir:         getEnv("DOWNLOAD_DIR", "./data/downloads"),
+		TransferMode:        transferMode,
+		BookDir:             getEnv("BOOK_DIR", "./data/audiobooks"),
+		DataDir:             getEnv("DATA_DIR", "./data/db"),
+		AdminUser:           getEnv("ADMIN_USER", "admin"),
+		AdminPass:           getEnv("ADMIN_PASS", "admin123"),
+		TranscodeCacheMaxMB: transcodeCacheMaxMB,
+	}
+	if p, err := filepath.Abs(cfg.DownloadDir); err == nil {
+		cfg.DownloadDir = filepath.Clean(p)
+	}
+	if p, err := filepath.Abs(cfg.BookDir); err == nil {
+		cfg.BookDir = filepath.Clean(p)
+	}
+	if p, err := filepath.Abs(cfg.DataDir); err == nil {
+		cfg.DataDir = filepath.Clean(p)
+	}
+
+	rawDirs := getEnv("DOWNLOAD_DIRS", "")
+	cfg.DownloadDirs = parseDirList(rawDirs)
+	if len(cfg.DownloadDirs) == 0 && cfg.DownloadDir != "" {
+		cfg.DownloadDirs = []string{cfg.DownloadDir}
+	}
+	if len(cfg.DownloadDirs) > 0 {
+		cfg.DownloadDir = cfg.DownloadDirs[0]
+	}
+	return cfg
+}
+
+// DefaultTransferMode returns the validated startup default download transfer mode.
+func (c Config) DefaultTransferMode() string {
+	if mode, ok := NormalizeTransferMode(c.TransferMode); ok {
+		return mode
+	}
+	return TransferModeMove
+}
+
+// DefaultDownloadDirs returns a clean copy of the startup download directories.
+func (c Config) DefaultDownloadDirs() []string {
+	if len(c.DownloadDirs) > 0 {
+		out := make([]string, len(c.DownloadDirs))
+		for i, d := range c.DownloadDirs {
+			out[i] = filepath.Clean(d)
+		}
+		return out
+	}
+	if c.DownloadDir != "" {
+		return []string{filepath.Clean(c.DownloadDir)}
+	}
+	return []string{}
+}
+
+func (c Config) EnsureDirs() error {
+	dirs := append([]string{}, c.DefaultDownloadDirs()...)
+	dirs = append(dirs,
+		c.BookDir,
+		c.TrashDir(),
+		c.DataDir,
+		c.CoversDir(),
+		c.CoverThumbsDir(),
+		c.TranscodeCacheDir(),
+	)
+	for _, d := range dirs {
+		if err := os.MkdirAll(d, 0o777); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c Config) TrashDir() string {
+	return filepath.Join(c.BookDir, ".trash")
+}
+
+func (c Config) CoversDir() string {
+	return filepath.Join(c.DataDir, "covers")
+}
+
+func (c Config) CoverThumbsDir() string {
+	return filepath.Join(c.DataDir, "covers", "thumbs")
+}
+
+func (c Config) TranscodeCacheDir() string {
+	return filepath.Join(c.DataDir, "cache", "transcode")
+}
+
+func (c Config) DBPath() string {
+	return filepath.Join(c.DataDir, "storyhub.db")
+}
+
+func (c Config) SecretKeyPath() string {
+	return filepath.Join(c.DataDir, "secret.key")
+}
+
+func getEnv(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func parseDirList(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == os.PathListSeparator || r == '\n' || r == '\r'
+	})
+	var out []string
+	seen := make(map[string]bool)
+	for _, part := range parts {
+		p := strings.TrimSpace(part)
+		if p == "" {
+			continue
+		}
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+		p = filepath.Clean(p)
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func ParseBool(s string, fallback bool) bool {
+	if s == "" {
+		return fallback
+	}
+	b, err := strconv.ParseBool(s)
+	if err != nil {
+		return fallback
+	}
+	return b
+}
+
+func ParseInt(s string, fallback int) int {
+	if s == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return fallback
+	}
+	return n
+}

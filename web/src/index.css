@@ -1,0 +1,95 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    accent-color: #f59e0b;
+
+    --sh-bg: #0b0d12;
+    --sh-sidebar: #0e1219;
+    --sh-surface: #141923;
+    --sh-surface-hover: #1b2230;
+    --sh-border: rgba(255, 255, 255, 0.08);
+    --sh-accent: #f59e0b;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: var(--sh-bg);
+    color: #f1f5f9;
+    overflow: hidden;
+  }
+
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  }
+
+  :where(a, button, input, select, textarea, [tabindex]):focus-visible {
+    outline: 2px solid var(--sh-accent);
+    outline-offset: 2px;
+  }
+}
+
+.sh-ambient-bg {
+  background-image:
+    radial-gradient(65% 40% at 20% 0%, rgba(245, 158, 11, 0.10), transparent 70%),
+    radial-gradient(50% 35% at 85% 5%, rgba(234, 88, 12, 0.08), transparent 75%);
+}
+
+.sh-scroll {
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  background-color: rgba(4, 6, 12, 0.78);
+  backdrop-filter: blur(8px);
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.22);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.38);
+}
+
+input[type="range"].sh-range {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].sh-range::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 9999px;
+  background: rgba(148, 163, 184, 0.25);
+}
+
+input[type="range"].sh-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  margin-top: -4px;
+  border-radius: 9999px;
+  background: #f59e0b;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+}

@@ -1,0 +1,26 @@
+# Build outputs
+bin/
+internal/webui/dist/
+
+# Node / Frontend
+web/node_modules/
+web/dist/
+web/*.tsbuildinfo
+
+# Local runtime data & databases
+data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Environment & secrets
+.env
+.env.*
+
+# Logs & OS / IDE
+*.log
+.DS_Store
+.idea/
+.vscode/

@@ -1,0 +1,213 @@
+import { useEffect, useState } from 'react'
+import { Upload, X } from 'lucide-react'
+import { api, type Book } from '../api/client'
+
+export function BookEditModal({
+  book,
+  onClose,
+  onSaved,
+}: {
+  book: Book | null
+  onClose: () => void
+  onSaved: (updated: Book) => void
+}) {
+  const [title, setTitle] = useState('')
+  const [author, setAuthor] = useState('')
+  const [narrator, setNarrator] = useState('')
+  const [series, setSeries] = useState('')
+  const [seriesSeq, setSeriesSeq] = useState('')
+  const [year, setYear] = useState(0)
+  const [genre, setGenre] = useState('')
+  const [description, setDescription] = useState('')
+  const [skipIntroSec, setSkipIntroSec] = useState(0)
+  const [skipOutroSec, setSkipOutroSec] = useState(0)
+  const [saving, setSaving] = useState(false)
+  const [err, setErr] = useState('')
+
+  useEffect(() => {
+    if (!book) return
+    setTitle(book.title)
+    setAuthor(book.author)
+    setNarrator(book.narrator)
+    setSeries(book.series)
+    setSeriesSeq(book.seriesSeq)
+    setYear(book.year || 0)
+    setGenre(book.genre)
+    setDescription(book.description)
+    setSkipIntroSec(book.skipIntroSec || 0)
+    setSkipOutroSec(book.skipOutroSec || 0)
+    setErr('')
+  }, [book?.id])
+
+  if (!book) return null
+
+  const save = async () => {
+    setSaving(true)
+    setErr('')
+    try {
+      const res = await api.updateBookMetadata(book.id, {
+        title,
+        author,
+        narrator,
+        series,
+        seriesSeq,
+        year,
+        genre,
+        description,
+        skipIntroSec,
+        skipOutroSec,
+      })
+      onSaved(res.book)
+      onClose()
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '保存失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleCoverUpload = async (file: File | undefined) => {
+    if (!file) return
+    setSaving(true)
+    setErr('')
+    try {
+      const res = await api.uploadBookCover(book.id, file)
+      onSaved(res.book)
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '封面上传失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+      <div className="flex max-h-[90vh] w-full max-w-xl flex-col rounded-2xl border border-white/10 bg-[#141923] shadow-2xl">
+        <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
+          <h3 className="text-base font-semibold text-white">编辑书籍元数据与封面</h3>
+          <button type="button" onClick={onClose} className="cursor-pointer text-slate-400 hover:text-white">
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <div className="sh-scroll space-y-3 p-5 text-sm">
+          <div className="grid grid-cols-2 gap-3">
+            <label className="block">
+              <span className="mb-1 block text-xs text-slate-400">书名</span>
+              <input
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                className="w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-white"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs text-slate-400">作者</span>
+              <input
+                value={author}
+                onChange={(e) => setAuthor(e.target.value)}
+                className="w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-white"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs text-slate-400">演播者 / 主播</span>
+              <input
+                value={narrator}
+                onChange={(e) => setNarrator(e.target.value)}
+                className="w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-white"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs text-slate-400">分类 / 题材</span>
+              <input
+                value={genre}
+                onChange={(e) => setGenre(e.target.value)}
+                className="w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-white"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs text-slate-400">系列</span>
+              <input
+                value={series}
+                onChange={(e) => setSeries(e.target.value)}
+                className="w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-white"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs text-slate-400">年份</span>
+              <input
+                type="number"
+                value={year || ''}
+                onChange={(e) => setYear(Number(e.target.value) || 0)}
+                className="w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-white"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs text-slate-400">跳过片头（秒）</span>
+              <input
+                type="number"
+                min={0}
+                value={skipIntroSec}
+                onChange={(e) => setSkipIntroSec(Number(e.target.value) || 0)}
+                className="w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-white"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs text-slate-400">跳过片尾（秒）</span>
+              <input
+                type="number"
+                min={0}
+                value={skipOutroSec}
+                onChange={(e) => setSkipOutroSec(Number(e.target.value) || 0)}
+                className="w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-white"
+              />
+            </label>
+          </div>
+
+          <label className="block">
+            <span className="mb-1 block text-xs text-slate-400">简介</span>
+            <textarea
+              rows={3}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              className="w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-white"
+            />
+          </label>
+
+          <div className="flex items-center justify-between rounded-xl border border-white/10 bg-black/20 p-3">
+            <span className="text-xs text-slate-400">上传自定义封面（JPG / PNG / WebP）</span>
+            <label className="flex cursor-pointer items-center gap-1.5 rounded-lg bg-white/10 px-3 py-1.5 text-xs text-white hover:bg-white/15">
+              <Upload className="h-3.5 w-3.5" />
+              <span>选择图片</span>
+              <input
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => void handleCoverUpload(e.target.files?.[0])}
+              />
+            </label>
+          </div>
+
+          {err && <div className="text-xs text-red-400">{err}</div>}
+        </div>
+
+        <div className="flex justify-end gap-2 border-t border-white/10 px-5 py-3">
+          <button
+            type="button"
+            onClick={onClose}
+            className="cursor-pointer rounded-lg border border-white/10 px-4 py-2 text-xs text-slate-300 hover:bg-white/5"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void save()}
+            className="cursor-pointer rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-60"
+          >
+            {saving ? '保存中...' : '保存修改'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}

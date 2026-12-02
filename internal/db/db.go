@@ -1,0 +1,370 @@
+package db
+
+import (
+	"context"
+	"crypto/sha1"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"nas-audiobook-hub/internal/config"
+	"nas-audiobook-hub/internal/crypto"
+
+	_ "modernc.org/sqlite"
+)
+
+// Store wraps SQLite persistence and helper operations.
+type Store struct {
+	DB                  *sql.DB
+	Key                 []byte
+	defaultDownloadDirs []string
+	defaultTransferMode string
+}
+
+// Open initializes SQLite with WAL mode, runs migrations, and ensures default admin & runtime settings exist.
+func Open(dbPath string, secretKey []byte, cfg config.Config) (*Store, error) {
+	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)", dbPath)
+	sqlDB, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	// Keep single writer/connection to avoid SQLITE_BUSY under concurrent scraping & API calls.
+	sqlDB.SetMaxOpenConns(1)
+	sqlDB.SetMaxIdleConns(1)
+
+	s := &Store{
+		DB:                  sqlDB,
+		Key:                 secretKey,
+		defaultDownloadDirs: cfg.DefaultDownloadDirs(),
+		defaultTransferMode: cfg.DefaultTransferMode(),
+	}
+	if err := s.migrate(context.Background()); err != nil {
+		_ = sqlDB.Close()
+		return nil, err
+	}
+	if err := s.ensureDefaults(context.Background(), cfg); err != nil {
+		_ = sqlDB.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) Close() error {
+	return s.DB.Close()
+}
+
+func (s *Store) migrate(ctx context.Context) error {
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS settings (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL
+		);`,
+		`CREATE TABLE IF NOT EXISTS users (
+			id TEXT PRIMARY KEY,
+			username TEXT UNIQUE NOT NULL,
+			password_enc TEXT NOT NULL,
+			is_admin INTEGER NOT NULL DEFAULT 1,
+			created_at INTEGER NOT NULL
+		);`,
+		`CREATE TABLE IF NOT EXISTS books (
+			id TEXT PRIMARY KEY,
+			title TEXT NOT NULL,
+			subtitle TEXT NOT NULL DEFAULT '',
+			author TEXT NOT NULL DEFAULT '',
+			narrator TEXT NOT NULL DEFAULT '',
+			series TEXT NOT NULL DEFAULT '',
+			series_seq TEXT NOT NULL DEFAULT '',
+			year INTEGER NOT NULL DEFAULT 0,
+			genre TEXT NOT NULL DEFAULT '',
+			description TEXT NOT NULL DEFAULT '',
+			language TEXT NOT NULL DEFAULT 'zh-CN',
+			rel_dir TEXT UNIQUE NOT NULL,
+			original_rel_dir TEXT NOT NULL DEFAULT '',
+			episode_count INTEGER NOT NULL DEFAULT 0,
+			total_duration INTEGER NOT NULL DEFAULT 0,
+			total_size INTEGER NOT NULL DEFAULT 0,
+			cover_art_id TEXT NOT NULL DEFAULT '',
+			scrape_status TEXT NOT NULL DEFAULT 'matched',
+			scrape_source TEXT NOT NULL DEFAULT '',
+			scrape_confidence INTEGER NOT NULL DEFAULT 0,
+			skip_intro_sec INTEGER NOT NULL DEFAULT 0,
+			skip_outro_sec INTEGER NOT NULL DEFAULT 0,
+			status TEXT NOT NULL DEFAULT 'active',
+			trashed_at INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_books_status ON books(status);`,
+		`CREATE INDEX IF NOT EXISTS idx_books_author ON books(author);`,
+		`CREATE INDEX IF NOT EXISTS idx_books_narrator ON books(narrator);`,
+		`CREATE INDEX IF NOT EXISTS idx_books_series ON books(series);`,
+		`CREATE INDEX IF NOT EXISTS idx_books_scrape_status ON books(scrape_status);`,
+		`CREATE TABLE IF NOT EXISTS episodes (
+			id TEXT PRIMARY KEY,
+			book_id TEXT NOT NULL,
+			index_num INTEGER NOT NULL,
+			title TEXT NOT NULL,
+			file_name TEXT NOT NULL,
+			rel_path TEXT NOT NULL,
+			duration INTEGER NOT NULL DEFAULT 0,
+			start_offset INTEGER NOT NULL DEFAULT 0,
+			bit_rate INTEGER NOT NULL DEFAULT 0,
+			sample_rate INTEGER NOT NULL DEFAULT 0,
+			channels INTEGER NOT NULL DEFAULT 0,
+			size INTEGER NOT NULL DEFAULT 0,
+			suffix TEXT NOT NULL,
+			content_type TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL,
+			FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_episodes_book_idx ON episodes(book_id, index_num);`,
+		`CREATE INDEX IF NOT EXISTS idx_episodes_rel_path ON episodes(rel_path);`,
+		`CREATE TABLE IF NOT EXISTS playback_progress (
+			username TEXT NOT NULL,
+			book_id TEXT NOT NULL,
+			current_episode_id TEXT NOT NULL DEFAULT '',
+			episode_position_sec REAL NOT NULL DEFAULT 0,
+			total_position_sec REAL NOT NULL DEFAULT 0,
+			progress_ratio REAL NOT NULL DEFAULT 0,
+			playback_speed REAL NOT NULL DEFAULT 1.0,
+			is_finished INTEGER NOT NULL DEFAULT 0,
+			last_played_at INTEGER NOT NULL DEFAULT 0,
+			updated_at INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY(username, book_id),
+			FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_progress_user_played ON playback_progress(username, last_played_at DESC);`,
+		`CREATE TABLE IF NOT EXISTS bookmarks (
+			id TEXT PRIMARY KEY,
+			username TEXT NOT NULL,
+			book_id TEXT NOT NULL,
+			episode_id TEXT NOT NULL DEFAULT '',
+			position_sec REAL NOT NULL DEFAULT 0,
+			total_position_sec REAL NOT NULL DEFAULT 0,
+			title TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_bookmarks_user_book ON bookmarks(username, book_id);`,
+		`CREATE TABLE IF NOT EXISTS scrape_logs (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			dir_name TEXT NOT NULL,
+			status TEXT NOT NULL,
+			source TEXT NOT NULL DEFAULT '',
+			confidence INTEGER NOT NULL DEFAULT 0,
+			title TEXT NOT NULL DEFAULT '',
+			author TEXT NOT NULL DEFAULT '',
+			narrator TEXT NOT NULL DEFAULT '',
+			episode_count INTEGER NOT NULL DEFAULT 0,
+			src_path TEXT NOT NULL DEFAULT '',
+			dst_path TEXT NOT NULL DEFAULT '',
+			message TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL
+		);`,
+		`CREATE TABLE IF NOT EXISTS processed_downloads (
+			src_dir TEXT PRIMARY KEY,
+			file_count INTEGER NOT NULL,
+			total_size INTEGER NOT NULL,
+			latest_mtime_ns INTEGER NOT NULL,
+			transfer_mode TEXT NOT NULL,
+			book_id TEXT NOT NULL DEFAULT '',
+			dst_rel_dir TEXT NOT NULL DEFAULT '',
+			processed_at INTEGER NOT NULL
+		);`,
+	}
+
+	for _, stmt := range stmts {
+		if _, err := s.DB.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("migrate stmt failed: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *Store) ensureDefaults(ctx context.Context, cfg config.Config) error {
+	now := time.Now().Unix()
+
+	var userCount int
+	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&userCount); err != nil {
+		return err
+	}
+	if userCount == 0 {
+		encPass, err := crypto.Encrypt(s.Key, cfg.AdminPass)
+		if err != nil {
+			return err
+		}
+		_, err = s.DB.ExecContext(ctx,
+			`INSERT INTO users (id, username, password_enc, is_admin, created_at) VALUES (?, ?, ?, 1, ?)`,
+			StableID("user", cfg.AdminUser), cfg.AdminUser, encPass, now,
+		)
+		if err != nil {
+			return err
+		}
+	}
+
+	defaults := config.DefaultRuntimeSettings()
+	defaultDirsJSON, err := json.Marshal(cfg.DefaultDownloadDirs())
+	if err != nil {
+		return err
+	}
+	defaultMap := map[string]string{
+		"auto_scrape_enabled":      fmt.Sprintf("%v", defaults.AutoScrapeEnabled),
+		"auto_scrape_interval_sec": fmt.Sprintf("%d", defaults.AutoScrapeIntervalSec),
+		"dir_settle_sec":           fmt.Sprintf("%d", defaults.DirSettleSec),
+		"trash_retention_days":     fmt.Sprintf("%d", defaults.TrashRetentionDays),
+		"download_dirs":            string(defaultDirsJSON),
+		"transfer_mode":            cfg.DefaultTransferMode(),
+		"abs_compat_enabled":       fmt.Sprintf("%v", defaults.AbsCompatEnabled),
+	}
+	for k, v := range defaultMap {
+		if _, err := s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)`, k, v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// StableID generates a deterministic short hex ID with a semantic prefix.
+func StableID(prefix, key string) string {
+	h := sha1.Sum([]byte(prefix + ":" + strings.TrimSpace(key)))
+	return prefix + "-" + hex.EncodeToString(h[:8])
+}
+
+func (s *Store) GetRuntimeSettings(ctx context.Context) (config.RuntimeSettings, error) {
+	res := config.DefaultRuntimeSettings()
+	rows, err := s.DB.QueryContext(ctx, `SELECT key, value FROM settings`)
+	if err != nil {
+		return res, err
+	}
+	defer rows.Close()
+
+	foundDownloadDirs := false
+	foundTransferMode := false
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return res, err
+		}
+		switch k {
+		case "auto_scrape_enabled":
+			res.AutoScrapeEnabled = config.ParseBool(v, res.AutoScrapeEnabled)
+		case "auto_scrape_interval_sec":
+			if n := config.ParseInt(v, res.AutoScrapeIntervalSec); n >= 5 {
+				res.AutoScrapeIntervalSec = n
+			}
+		case "dir_settle_sec":
+			if n := config.ParseInt(v, res.DirSettleSec); n >= 0 {
+				res.DirSettleSec = n
+			}
+		case "trash_retention_days":
+			if n := config.ParseInt(v, res.TrashRetentionDays); n >= 0 {
+				res.TrashRetentionDays = n
+			}
+		case "abs_compat_enabled":
+			res.AbsCompatEnabled = config.ParseBool(v, res.AbsCompatEnabled)
+		case "download_dirs":
+			var dirs []string
+			if uErr := json.Unmarshal([]byte(v), &dirs); uErr == nil {
+				foundDownloadDirs = true
+				if dirs == nil {
+					dirs = []string{}
+				}
+				res.DownloadDirs = dirs
+			}
+		case "transfer_mode":
+			if mode, ok := config.NormalizeTransferMode(v); ok {
+				res.TransferMode = mode
+				foundTransferMode = true
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return res, err
+	}
+	if !foundDownloadDirs {
+		res.DownloadDirs = append([]string{}, s.defaultDownloadDirs...)
+	}
+	if !foundTransferMode {
+		if mode, ok := config.NormalizeTransferMode(s.defaultTransferMode); ok {
+			res.TransferMode = mode
+		} else {
+			res.TransferMode = config.TransferModeMove
+		}
+	}
+	return res, nil
+}
+
+func (s *Store) SaveRuntimeSettings(ctx context.Context, st config.RuntimeSettings) error {
+	pairs := map[string]string{
+		"auto_scrape_enabled":      fmt.Sprintf("%v", st.AutoScrapeEnabled),
+		"auto_scrape_interval_sec": fmt.Sprintf("%d", maxInt(5, st.AutoScrapeIntervalSec)),
+		"dir_settle_sec":           fmt.Sprintf("%d", maxInt(0, st.DirSettleSec)),
+		"trash_retention_days":     fmt.Sprintf("%d", maxInt(0, st.TrashRetentionDays)),
+		"abs_compat_enabled":       fmt.Sprintf("%v", st.AbsCompatEnabled),
+	}
+	if st.DownloadDirs != nil {
+		b, err := json.Marshal(st.DownloadDirs)
+		if err != nil {
+			return err
+		}
+		pairs["download_dirs"] = string(b)
+	}
+	if st.TransferMode != "" {
+		if mode, ok := config.NormalizeTransferMode(st.TransferMode); ok {
+			pairs["transfer_mode"] = mode
+		}
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for k, v := range pairs {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, k, v); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) GetUserByUsername(ctx context.Context, username string) (*User, error) {
+	var u User
+	var isAdmin int
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT id, username, password_enc, is_admin, created_at FROM users WHERE username = ?`, username,
+	).Scan(&u.ID, &u.Username, &u.PasswordEnc, &isAdmin, &u.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	u.IsAdmin = isAdmin == 1
+	return &u, nil
+}
+
+func (s *Store) DecryptUserPassword(u *User) (string, error) {
+	return crypto.Decrypt(s.Key, u.PasswordEnc)
+}
+
+func (s *Store) UpdateUserPassword(ctx context.Context, username, newPassword string) error {
+	enc, err := crypto.Encrypt(s.Key, newPassword)
+	if err != nil {
+		return err
+	}
+	_, err = s.DB.ExecContext(ctx, `UPDATE users SET password_enc = ? WHERE username = ?`, enc, username)
+	return err
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
