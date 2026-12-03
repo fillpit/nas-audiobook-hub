@@ -252,7 +252,7 @@ func TestPauseUnmatchedAndManualResolve(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveDownloadManual: %v", err)
 	}
-	if archived.Title != "正经书名" || archived.RelDir != "某作者/正经书名" {
+	if archived.Title != "正经书名" || archived.RelDir != "某主播/正经书名" {
 		t.Fatalf("unexpected archived book: %+v", archived)
 	}
 	if _, err := os.Stat(bookSrc); !os.IsNotExist(err) {
@@ -278,7 +278,7 @@ func TestPauseUnmatchedAndManualResolve(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveDownloadWithCandidate: %v", err)
 	}
-	if archived2.ScrapeStatus != "matched" || archived2.RelDir != "刘慈欣/三体" {
+	if archived2.ScrapeStatus != "matched" || archived2.RelDir != "王明军/三体" {
 		t.Fatalf("unexpected candidate archive: %+v", archived2)
 	}
 }
@@ -401,10 +401,10 @@ func TestRelocateBookDirOnEditAndScrape(t *testing.T) {
 	if relocated.ID != orig.ID {
 		t.Fatalf("book ID must stay unchanged: got %s want %s", relocated.ID, orig.ID)
 	}
-	if relocated.RelDir != "当年明月/明朝那些事儿" {
+	if relocated.RelDir != "王更新/明朝那些事儿" {
 		t.Fatalf("unexpected relocated relDir: %s", relocated.RelDir)
 	}
-	if _, err := os.Stat(filepath.Join(cfg.BookDir, "当年明月", "明朝那些事儿", epsOrig[0].FileName)); err != nil {
+	if _, err := os.Stat(filepath.Join(cfg.BookDir, "王更新", "明朝那些事儿", epsOrig[0].FileName)); err != nil {
 		t.Fatalf("expected moved episode file at new path: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(cfg.BookDir, filepath.FromSlash(orig.RelDir))); !os.IsNotExist(err) {
@@ -412,35 +412,388 @@ func TestRelocateBookDirOnEditAndScrape(t *testing.T) {
 	}
 
 	epsNew, _, _ := store.ListEpisodes(ctx, orig.ID, db.EpisodeQuery{Order: "asc"})
-	if epsNew[0].ID != epsOrig[0].ID || epsNew[0].RelPath != "当年明月/明朝那些事儿/"+epsOrig[0].FileName {
+	if epsNew[0].ID != epsOrig[0].ID || epsNew[0].RelPath != "王更新/明朝那些事儿/"+epsOrig[0].FileName {
 		t.Fatalf("unexpected relocated episode: %+v", epsNew[0])
 	}
 	if pr, _ := store.GetProgress(ctx, "admin", orig.ID); pr == nil || pr.EpisodePositionSec != 12.5 {
 		t.Fatalf("expected playback progress preserved, got %+v", pr)
 	}
 
-	// Edge case: nested destination inside source (e.g. BOOK_DIR/未知作者 -> BOOK_DIR/未知作者/某书)
-	nestedDir := filepath.Join(cfg.BookDir, "未知作者")
+	// Edge case: nested destination inside source (e.g. BOOK_DIR/未知演播者 -> BOOK_DIR/未知演播者/某新书)
+	nestedDir := filepath.Join(cfg.BookDir, "未知演播者")
 	_ = os.MkdirAll(nestedDir, 0o755)
 	_ = os.WriteFile(filepath.Join(nestedDir, "01 - 第一集.mp3"), []byte("ID3-nested"), 0o644)
 	if _, err := mgr.ScanBookLibrary(ctx); err != nil {
 		t.Fatalf("ScanBookLibrary: %v", err)
 	}
-	nestedBook, err := store.GetBookByRelDir(ctx, "未知作者")
+	nestedBook, err := store.GetBookByRelDir(ctx, "未知演播者")
 	if err != nil || nestedBook == nil {
-		t.Fatalf("expected nested book at relDir=未知作者, err=%v", err)
+		t.Fatalf("expected nested book at relDir=未知演播者, err=%v", err)
 	}
 	nestedBook.Title = "某新书"
 	nestedBook.Author = "未知作者"
+	nestedBook.Narrator = ""
 	_ = store.UpdateBookMetadata(ctx, *nestedBook)
 	movedNested, err := mgr.RelocateBookDir(ctx, nestedBook.ID)
 	if err != nil {
 		t.Fatalf("RelocateBookDir nested: %v", err)
 	}
-	if movedNested.RelDir != "未知作者/某新书" {
+	if movedNested.RelDir != "未知演播者/某新书" {
 		t.Fatalf("unexpected nested relocated relDir: %s", movedNested.RelDir)
 	}
-	if _, err := os.Stat(filepath.Join(cfg.BookDir, "未知作者", "某新书", "01 - 第一集.mp3")); err != nil {
+	if _, err := os.Stat(filepath.Join(cfg.BookDir, "未知演播者", "某新书", "01 - 第一集.mp3")); err != nil {
 		t.Fatalf("expected nested relocated episode on disk: %v", err)
+	}
+}
+
+func TestBookDirGroupingFallback(t *testing.T) {
+	ctx := context.Background()
+	mgr, _, cfg := setupTestManager(t, config.TransferModeMove, 0)
+
+	// 1. Narrator present -> Narrator/Title (even if Author is also provided)
+	src1 := filepath.Join(cfg.DownloadDir, "dl1")
+	_ = os.MkdirAll(src1, 0o755)
+	_ = os.WriteFile(filepath.Join(src1, "01.mp3"), []byte("1"), 0o644)
+	b1, err := mgr.ResolveDownloadManual(ctx, src1, ManualArchiveInput{
+		Title:    "雪中悍刀行",
+		Author:   "烽火戏诸侯",
+		Narrator: "大斌",
+	})
+	if err != nil {
+		t.Fatalf("ResolveDownloadManual 1: %v", err)
+	}
+	if b1.RelDir != "大斌/雪中悍刀行" {
+		t.Fatalf("expected 大斌/雪中悍刀行, got %s", b1.RelDir)
+	}
+
+	// 2. Same book title, different narrator -> isolated folder, no overwrite
+	src2 := filepath.Join(cfg.DownloadDir, "dl2")
+	_ = os.MkdirAll(src2, 0o755)
+	_ = os.WriteFile(filepath.Join(src2, "01.mp3"), []byte("2"), 0o644)
+	b2, err := mgr.ResolveDownloadManual(ctx, src2, ManualArchiveInput{
+		Title:    "雪中悍刀行",
+		Author:   "烽火戏诸侯",
+		Narrator: "桑梓",
+	})
+	if err != nil {
+		t.Fatalf("ResolveDownloadManual 2: %v", err)
+	}
+	if b2.RelDir != "桑梓/雪中悍刀行" {
+		t.Fatalf("expected 桑梓/雪中悍刀行, got %s", b2.RelDir)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.BookDir, "大斌", "雪中悍刀行", "01 - 01.mp3")); err != nil {
+		t.Fatalf("expected first narrator dir intact: %v", err)
+	}
+
+	// 3. Narrator empty, Author present -> Author/Title
+	src3 := filepath.Join(cfg.DownloadDir, "dl3")
+	_ = os.MkdirAll(src3, 0o755)
+	_ = os.WriteFile(filepath.Join(src3, "01.mp3"), []byte("3"), 0o644)
+	b3, err := mgr.ResolveDownloadManual(ctx, src3, ManualArchiveInput{
+		Title:  "活着",
+		Author: "余华",
+	})
+	if err != nil {
+		t.Fatalf("ResolveDownloadManual 3: %v", err)
+	}
+	if b3.RelDir != "余华/活着" {
+		t.Fatalf("expected 余华/活着, got %s", b3.RelDir)
+	}
+
+	// 4. Both Narrator and Author empty -> 未知演播者/Title
+	src4 := filepath.Join(cfg.DownloadDir, "dl4")
+	_ = os.MkdirAll(src4, 0o755)
+	_ = os.WriteFile(filepath.Join(src4, "01.mp3"), []byte("4"), 0o644)
+	b4, err := mgr.ResolveDownloadManual(ctx, src4, ManualArchiveInput{
+		Title: "神秘录音",
+	})
+	if err != nil {
+		t.Fatalf("ResolveDownloadManual 4: %v", err)
+	}
+	if b4.RelDir != "未知演播者/神秘录音" {
+		t.Fatalf("expected 未知演播者/神秘录音, got %s", b4.RelDir)
+	}
+}
+
+func TestArchiveOverwriteReplacesDirAndMovesOldToTrashAndPreservesProgress(t *testing.T) {
+	ctx := context.Background()
+	mgr, store, cfg := setupTestManager(t, config.TransferModeMove, 0)
+
+	// 1. Archive initial version (2 episodes)
+	srcOld := filepath.Join(cfg.DownloadDir, "三体_v1")
+	_ = os.MkdirAll(srcOld, 0o755)
+	_ = os.WriteFile(filepath.Join(srcOld, "第1集 旧版1.mp3"), []byte("old-1"), 0o644)
+	_ = os.WriteFile(filepath.Join(srcOld, "第2集 旧版2.mp3"), []byte("old-2"), 0o644)
+
+	oldBook, err := mgr.ResolveDownloadManual(ctx, srcOld, ManualArchiveInput{
+		Title:    "三体",
+		Author:   "刘慈欣",
+		Narrator: "王明军",
+	})
+	if err != nil {
+		t.Fatalf("initial archive: %v", err)
+	}
+	if oldBook.RelDir != "王明军/三体" {
+		t.Fatalf("unexpected relDir: %s", oldBook.RelDir)
+	}
+	epsOld, _, _ := store.ListEpisodes(ctx, oldBook.ID, db.EpisodeQuery{Order: "asc"})
+	pos := 33.5
+	if _, err := store.UpsertProgress(ctx, db.ProgressUpdateInput{
+		Username:           "admin",
+		BookID:             oldBook.ID,
+		EpisodeID:          epsOld[0].ID,
+		EpisodePositionSec: &pos,
+	}); err != nil {
+		t.Fatalf("UpsertProgress: %v", err)
+	}
+
+	// 2. Archive new version with same narrator & title (1 m4a episode)
+	srcNew := filepath.Join(cfg.DownloadDir, "三体_v2")
+	_ = os.MkdirAll(srcNew, 0o755)
+	_ = os.WriteFile(filepath.Join(srcNew, "第1集 高清新版.m4a"), []byte("new-m4a-payload"), 0o644)
+
+	newBook, err := mgr.ResolveDownloadManual(ctx, srcNew, ManualArchiveInput{
+		Title:    "三体",
+		Author:   "刘慈欣",
+		Narrator: "王明军",
+	})
+	if err != nil {
+		t.Fatalf("overwrite archive: %v", err)
+	}
+	if newBook.ID != oldBook.ID {
+		t.Fatalf("expected book ID preserved on overwrite: got %s want %s", newBook.ID, oldBook.ID)
+	}
+	if newBook.RelDir != "王明军/三体" {
+		t.Fatalf("expected exact target path without (2), got %s", newBook.RelDir)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.BookDir, "王明军", "三体 (2)")); !os.IsNotExist(err) {
+		t.Fatalf("must not create (2) sibling directory")
+	}
+
+	// Old files must not remain in active directory
+	targetAbs := filepath.Join(cfg.BookDir, "王明军", "三体")
+	if _, err := os.Stat(filepath.Join(targetAbs, "01 - 第1集 旧版1.mp3")); !os.IsNotExist(err) {
+		t.Fatalf("expected old episode removed from active dir")
+	}
+	if _, err := os.Stat(filepath.Join(targetAbs, "01 - 第1集 高清新版.m4a")); err != nil {
+		t.Fatalf("expected new episode at target dir: %v", err)
+	}
+
+	// Playback progress preserved on active book
+	if pr, _ := store.GetProgress(ctx, "admin", newBook.ID); pr == nil || pr.EpisodePositionSec != 33.5 {
+		t.Fatalf("expected playback progress preserved, got %+v", pr)
+	}
+
+	// Old version moved to trash and visible in trashed books list
+	trashed, err := store.ListTrashedBooks(ctx)
+	if err != nil || len(trashed) != 1 {
+		t.Fatalf("expected 1 trashed snapshot, got len=%d err=%v", len(trashed), err)
+	}
+	if trashed[0].OriginalRelDir != "王明军/三体" || trashed[0].EpisodeCount != 2 {
+		t.Fatalf("unexpected trashed snapshot metadata: %+v", trashed[0])
+	}
+	trashAbs := filepath.Join(cfg.BookDir, filepath.FromSlash(trashed[0].RelDir))
+	if _, err := os.Stat(filepath.Join(trashAbs, "01 - 第1集 旧版1.mp3")); err != nil {
+		t.Fatalf("expected old audio backed up in trash: %v", err)
+	}
+
+	// EmptyTrash cleans up trashed snapshot and disk backup
+	purged, err := mgr.EmptyTrash(ctx)
+	if err != nil || purged != 1 {
+		t.Fatalf("EmptyTrash: purged=%d err=%v", purged, err)
+	}
+	if _, err := os.Stat(trashAbs); !os.IsNotExist(err) {
+		t.Fatalf("expected trash backup removed after EmptyTrash")
+	}
+}
+
+func TestArchiveOverwriteUntrackedFileOrDir(t *testing.T) {
+	ctx := context.Background()
+	mgr, _, cfg := setupTestManager(t, config.TransferModeMove, 0)
+
+	// 1. Target is an untracked non-empty directory
+	untrackedDir := filepath.Join(cfg.BookDir, "主播甲", "占位目录书")
+	_ = os.MkdirAll(untrackedDir, 0o755)
+	_ = os.WriteFile(filepath.Join(untrackedDir, "legacy.txt"), []byte("old-junk"), 0o644)
+
+	src1 := filepath.Join(cfg.DownloadDir, "dl_untracked_dir")
+	_ = os.MkdirAll(src1, 0o755)
+	_ = os.WriteFile(filepath.Join(src1, "01.mp3"), []byte("audio-1"), 0o644)
+
+	b1, err := mgr.ResolveDownloadManual(ctx, src1, ManualArchiveInput{
+		Title:    "占位目录书",
+		Narrator: "主播甲",
+	})
+	if err != nil {
+		t.Fatalf("overwrite untracked dir: %v", err)
+	}
+	if b1.RelDir != "主播甲/占位目录书" {
+		t.Fatalf("unexpected relDir: %s", b1.RelDir)
+	}
+	if _, err := os.Stat(filepath.Join(untrackedDir, "legacy.txt")); !os.IsNotExist(err) {
+		t.Fatalf("expected untracked legacy file replaced")
+	}
+	if _, err := os.Stat(filepath.Join(untrackedDir, "01 - 01.mp3")); err != nil {
+		t.Fatalf("expected new audio in target dir: %v", err)
+	}
+
+	// Untracked backup moved to .trash/replaced-untracked-* and EmptyTrash cleans it up
+	trashEntries, _ := os.ReadDir(cfg.TrashDir())
+	if len(trashEntries) != 1 {
+		t.Fatalf("expected 1 replaced-untracked entry in .trash, got %d", len(trashEntries))
+	}
+	if _, err := mgr.EmptyTrash(ctx); err != nil {
+		t.Fatalf("EmptyTrash untracked: %v", err)
+	}
+	trashAfter, _ := os.ReadDir(cfg.TrashDir())
+	if len(trashAfter) != 0 {
+		t.Fatalf("expected .trash empty after EmptyTrash, got %d", len(trashAfter))
+	}
+
+	// 2. Target is an untracked regular file
+	untrackedFile := filepath.Join(cfg.BookDir, "主播乙", "同名文件书")
+	_ = os.MkdirAll(filepath.Dir(untrackedFile), 0o755)
+	_ = os.WriteFile(untrackedFile, []byte("stray-file"), 0o644)
+
+	src2 := filepath.Join(cfg.DownloadDir, "dl_untracked_file")
+	_ = os.MkdirAll(src2, 0o755)
+	_ = os.WriteFile(filepath.Join(src2, "01.mp3"), []byte("audio-2"), 0o644)
+
+	b2, err := mgr.ResolveDownloadManual(ctx, src2, ManualArchiveInput{
+		Title:    "同名文件书",
+		Narrator: "主播乙",
+	})
+	if err != nil {
+		t.Fatalf("overwrite untracked file: %v", err)
+	}
+	if b2.RelDir != "主播乙/同名文件书" {
+		t.Fatalf("unexpected relDir: %s", b2.RelDir)
+	}
+	if _, err := os.Stat(filepath.Join(untrackedFile, "01 - 01.mp3")); err != nil {
+		t.Fatalf("expected directory created over stray file: %v", err)
+	}
+	_, _ = mgr.EmptyTrash(ctx)
+
+	// 3. Target is an empty directory -> replaced cleanly without creating trash entry
+	emptyDir := filepath.Join(cfg.BookDir, "主播丙", "空壳目录")
+	_ = os.MkdirAll(emptyDir, 0o755)
+	src3 := filepath.Join(cfg.DownloadDir, "dl_empty_dir")
+	_ = os.MkdirAll(src3, 0o755)
+	_ = os.WriteFile(filepath.Join(src3, "01.mp3"), []byte("audio-3"), 0o644)
+
+	b3, err := mgr.ResolveDownloadManual(ctx, src3, ManualArchiveInput{
+		Title:    "空壳目录",
+		Narrator: "主播丙",
+	})
+	if err != nil {
+		t.Fatalf("overwrite empty dir: %v", err)
+	}
+	if b3.RelDir != "主播丙/空壳目录" {
+		t.Fatalf("unexpected relDir: %s", b3.RelDir)
+	}
+	trashEmptyCheck, _ := os.ReadDir(cfg.TrashDir())
+	if len(trashEmptyCheck) != 0 {
+		t.Fatalf("expected empty target dir not to pollute .trash, got %d entries", len(trashEmptyCheck))
+	}
+}
+
+func TestRelocateBookDirOverwriteExistingBookToTrash(t *testing.T) {
+	ctx := context.Background()
+	mgr, store, cfg := setupTestManager(t, config.TransferModeMove, 0)
+
+	// Archive Book A at 目标主播/目标书名
+	srcA := filepath.Join(cfg.DownloadDir, "bookA")
+	_ = os.MkdirAll(srcA, 0o755)
+	_ = os.WriteFile(filepath.Join(srcA, "01.mp3"), []byte("old-book-A"), 0o644)
+	bookA, err := mgr.ResolveDownloadManual(ctx, srcA, ManualArchiveInput{
+		Title:    "目标书名",
+		Narrator: "目标主播",
+	})
+	if err != nil {
+		t.Fatalf("archive A: %v", err)
+	}
+
+	// Archive Book B at 临时主播/临时书名
+	srcB := filepath.Join(cfg.DownloadDir, "bookB")
+	_ = os.MkdirAll(srcB, 0o755)
+	_ = os.WriteFile(filepath.Join(srcB, "01.mp3"), []byte("new-book-B"), 0o644)
+	bookB, err := mgr.ResolveDownloadManual(ctx, srcB, ManualArchiveInput{
+		Title:    "临时书名",
+		Narrator: "临时主播",
+	})
+	if err != nil {
+		t.Fatalf("archive B: %v", err)
+	}
+
+	// Relocate Book B onto 目标主播/目标书名 -> overwrites Book A and moves Book A to trash
+	relocatedB, err := mgr.ApplyBookScrape(ctx, bookB.ID, scraper.BookCandidate{
+		Source:     "douban",
+		Title:      "目标书名",
+		Narrator:   "目标主播",
+		Confidence: 99,
+	}, nil, true)
+	if err != nil {
+		t.Fatalf("ApplyBookScrape overwrite relocate: %v", err)
+	}
+	if relocatedB.RelDir != "目标主播/目标书名" || relocatedB.ID != bookB.ID {
+		t.Fatalf("unexpected relocated bookB: %+v", relocatedB)
+	}
+
+	data, err := os.ReadFile(filepath.Join(cfg.BookDir, "目标主播", "目标书名", "01 - 01.mp3"))
+	if err != nil || string(data) != "new-book-B" {
+		t.Fatalf("expected Book B payload at target path, got %q err=%v", string(data), err)
+	}
+
+	trashedA, err := store.GetBookByID(ctx, bookA.ID)
+	if err != nil || trashedA == nil || trashedA.Status != "trashed" {
+		t.Fatalf("expected Book A trashed, got %+v err=%v", trashedA, err)
+	}
+	if trashedA.OriginalRelDir != "目标主播/目标书名" {
+		t.Fatalf("unexpected Book A OriginalRelDir: %s", trashedA.OriginalRelDir)
+	}
+
+	// Restore Book A -> collision-safe sibling (2)
+	restored, err := mgr.RestoreBooksFromTrash(ctx, []string{bookA.ID})
+	if err != nil || restored != 1 {
+		t.Fatalf("RestoreBooksFromTrash: restored=%d err=%v", restored, err)
+	}
+	restoredA, _ := store.GetBookByID(ctx, bookA.ID)
+	if restoredA == nil || restoredA.Status != "active" || restoredA.RelDir == "目标主播/目标书名" {
+		t.Fatalf("expected Book A restored to non-colliding sibling, got %+v", restoredA)
+	}
+}
+
+func TestScannerInfersNarratorOnlyWithoutMetadata(t *testing.T) {
+	ctx := context.Background()
+	mgr, store, cfg := setupTestManager(t, config.TransferModeMove, 0)
+
+	// 1. Folder without metadata.json -> parent dir inferred as Narrator
+	noMetaDir := filepath.Join(cfg.BookDir, "桑梓", "手工导入书")
+	_ = os.MkdirAll(noMetaDir, 0o755)
+	_ = os.WriteFile(filepath.Join(noMetaDir, "01 - 第一集.mp3"), []byte("a"), 0o644)
+
+	// 2. Legacy folder with metadata.json (authors only, no narrators) -> must NOT overwrite narrator with author parent dir
+	legacyDir := filepath.Join(cfg.BookDir, "余华", "活着")
+	_ = os.MkdirAll(legacyDir, 0o755)
+	_ = os.WriteFile(filepath.Join(legacyDir, "01 - 第一集.mp3"), []byte("b"), 0o644)
+	if err := WriteBookMetadata(legacyDir, db.Book{
+		Title:  "活着",
+		Author: "余华",
+	}); err != nil {
+		t.Fatalf("WriteBookMetadata: %v", err)
+	}
+
+	sum, err := mgr.ScanBookLibrary(ctx)
+	if err != nil || sum.Added != 2 {
+		t.Fatalf("ScanBookLibrary: sum=%+v err=%v", sum, err)
+	}
+
+	b1, _ := store.GetBookByRelDir(ctx, "桑梓/手工导入书")
+	if b1 == nil || b1.Narrator != "桑梓" {
+		t.Fatalf("expected narrator inferred as 桑梓 when metadata.json absent, got %+v", b1)
+	}
+	b2, _ := store.GetBookByRelDir(ctx, "余华/活着")
+	if b2 == nil || b2.Author != "余华" || b2.Narrator != "" {
+		t.Fatalf("expected metadata.json respected without parent narrator pollution, got %+v", b2)
 	}
 }

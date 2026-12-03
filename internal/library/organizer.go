@@ -701,6 +701,20 @@ func (m *Manager) pauseForReview(ctx context.Context, cand discoveredBookDir, ti
 	m.logScrapeResult(ctx, cand, "needs_review", "local", 0, title, author, narrator, "", reason)
 }
 
+func buildBookRelDir(narrator, author, title string) string {
+	group := ""
+	if n := strings.TrimSpace(narrator); n != "" && n != "未知演播者" {
+		group = n
+	} else if a := strings.TrimSpace(author); a != "" && a != "未知作者" {
+		group = a
+	} else {
+		group = "未知演播者"
+	}
+	safeGroup := audio.SanitizePathSegment(group, "未知演播者")
+	safeTitle := audio.SanitizePathSegment(title, "未命名有声书")
+	return filepath.ToSlash(filepath.Join(safeGroup, safeTitle))
+}
+
 func (m *Manager) archiveDownloadBook(
 	ctx context.Context,
 	cand discoveredBookDir,
@@ -718,28 +732,43 @@ func (m *Manager) archiveDownloadBook(
 	if author == "" {
 		author = "未知作者"
 	}
+	narrator := strings.TrimSpace(prep.narrator)
 
-	safeAuthor := audio.SanitizePathSegment(author, "未知作者")
-	safeTitle := audio.SanitizePathSegment(title, "未命名有声书")
-	targetDir := UniqueDir(filepath.Join(m.Cfg.BookDir, safeAuthor, safeTitle))
-	if err := os.MkdirAll(targetDir, 0o777); err != nil {
-		m.logScrapeResult(ctx, cand, "failed", scrapeSource, scrapeConf, title, author, prep.narrator, targetDir, err.Error())
+	relDirSlash := buildBookRelDir(narrator, author, title)
+	targetDir := filepath.Join(m.Cfg.BookDir, filepath.FromSlash(relDirSlash))
+
+	stageDir := UniqueDir(filepath.Join(m.Cfg.BookDir, ".staging-"+db.StableID("stage", relDirSlash)))
+	if err := os.MkdirAll(stageDir, 0o777); err != nil {
+		m.logScrapeResult(ctx, cand, "failed", scrapeSource, scrapeConf, title, author, narrator, targetDir, err.Error())
 		return nil, err
 	}
 
-	relDir, err := filepath.Rel(m.Cfg.BookDir, targetDir)
-	if err != nil {
-		return nil, err
+	type movedFilePair struct {
+		src string
+		dst string
 	}
-	relDirSlash := filepath.ToSlash(relDir)
-	bookID := db.StableID("book", relDirSlash)
+	movedPairs := make([]movedFilePair, 0, len(prep.entries))
+	rollbackStage := func() {
+		if transferMode != config.TransferModeCopy {
+			for i := len(movedPairs) - 1; i >= 0; i-- {
+				p := movedPairs[i]
+				_ = MoveFileSafe(p.dst, p.src)
+			}
+		}
+		_ = os.RemoveAll(stageDir)
+	}
 
 	totalEps := len(prep.entries)
-	dbEpisodes := make([]db.Episode, 0, totalEps)
+	type stagedEp struct {
+		fileName string
+		ent      preparedEpEntry
+		ext      string
+	}
+	stagedEps := make([]stagedEp, 0, totalEps)
 	for i, ent := range prep.entries {
 		ext := strings.ToLower(filepath.Ext(ent.srcPath))
 		newName := audio.FormatEpisodeFileName(i+1, totalEps, ent.parsed.CleanTitle, ext)
-		dstPath := filepath.Join(targetDir, newName)
+		dstPath := filepath.Join(stageDir, newName)
 
 		var xferErr error
 		if transferMode == config.TransferModeCopy {
@@ -748,36 +777,55 @@ func (m *Manager) archiveDownloadBook(
 			xferErr = MoveFileSafe(ent.srcPath, dstPath)
 		}
 		if xferErr != nil {
-			m.logScrapeResult(ctx, cand, "failed", scrapeSource, scrapeConf, title, author, prep.narrator, targetDir, xferErr.Error())
+			rollbackStage()
+			m.logScrapeResult(ctx, cand, "failed", scrapeSource, scrapeConf, title, author, narrator, targetDir, xferErr.Error())
 			return nil, xferErr
 		}
+		if transferMode != config.TransferModeCopy {
+			movedPairs = append(movedPairs, movedFilePair{src: ent.srcPath, dst: dstPath})
+		}
+		stagedEps = append(stagedEps, stagedEp{fileName: newName, ent: ent, ext: ext})
+	}
 
-		epRelPath := filepath.ToSlash(filepath.Join(relDirSlash, newName))
+	if len(coverBytes) > 0 {
+		_ = writeBookCoverToDir(stageDir, coverBytes)
+	}
+
+	m.bookDirMu.Lock()
+	var existingBook *db.Book
+	var existingEps []db.Episode
+	if m.Store != nil {
+		if eb, gErr := m.Store.GetBookByRelDir(ctx, relDirSlash); gErr == nil && eb != nil {
+			existingBook = eb
+			if eb.Status == "active" {
+				existingEps, _, _ = m.Store.ListEpisodes(ctx, eb.ID, db.EpisodeQuery{Order: "asc"})
+			}
+		}
+	}
+
+	bookID := db.StableID("book", relDirSlash)
+	if existingBook != nil && existingBook.Status == "active" {
+		bookID = existingBook.ID
+	}
+
+	dbEpisodes := make([]db.Episode, 0, totalEps)
+	for i, se := range stagedEps {
+		epRelPath := filepath.ToSlash(filepath.Join(relDirSlash, se.fileName))
 		dbEpisodes = append(dbEpisodes, db.Episode{
 			ID:          db.StableID("ep", epRelPath),
 			BookID:      bookID,
 			IndexNum:    i + 1,
-			Title:       ent.parsed.CleanTitle,
-			FileName:    newName,
+			Title:       se.ent.parsed.CleanTitle,
+			FileName:    se.fileName,
 			RelPath:     epRelPath,
-			Duration:    ent.meta.DurationSec,
-			BitRate:     ent.meta.BitRate,
-			SampleRate:  ent.meta.SampleRate,
-			Channels:    ent.meta.Channels,
-			Size:        ent.size,
-			Suffix:      strings.TrimPrefix(ext, "."),
-			ContentType: audio.ContentTypeForExt(ext),
+			Duration:    se.ent.meta.DurationSec,
+			BitRate:     se.ent.meta.BitRate,
+			SampleRate:  se.ent.meta.SampleRate,
+			Channels:    se.ent.meta.Channels,
+			Size:        se.ent.size,
+			Suffix:      strings.TrimPrefix(se.ext, "."),
+			ContentType: audio.ContentTypeForExt(se.ext),
 		})
-	}
-
-	coverArtID := ""
-	if len(coverBytes) > 0 {
-		_ = writeBookCoverToDir(targetDir, coverBytes)
-		if m.Media != nil {
-			if cid, _, cErr := m.Media.SaveBookCover(bookID, coverBytes); cErr == nil {
-				coverArtID = cid
-			}
-		}
 	}
 
 	book := db.Book{
@@ -785,7 +833,7 @@ func (m *Manager) archiveDownloadBook(
 		Title:            title,
 		Subtitle:         prep.subtitle,
 		Author:           author,
-		Narrator:         prep.narrator,
+		Narrator:         narrator,
 		Series:           prep.series,
 		SeriesSeq:        prep.seriesSeq,
 		Year:             prep.year,
@@ -794,18 +842,114 @@ func (m *Manager) archiveDownloadBook(
 		Language:         "zh-CN",
 		RelDir:           relDirSlash,
 		OriginalRelDir:   relDirSlash,
-		CoverArtID:       coverArtID,
 		ScrapeStatus:     scrapeStatus,
 		ScrapeSource:     scrapeSource,
 		ScrapeConfidence: scrapeConf,
 		Status:           "active",
 	}
-	if err := WriteBookMetadata(targetDir, book); err != nil {
+	if existingBook != nil && existingBook.Status == "active" {
+		book.SkipIntroSec = existingBook.SkipIntroSec
+		book.SkipOutroSec = existingBook.SkipOutroSec
+	}
+
+	if err := WriteBookMetadata(stageDir, book); err != nil {
+		m.bookDirMu.Unlock()
+		rollbackStage()
+		m.logScrapeResult(ctx, cand, "failed", scrapeSource, scrapeConf, title, author, narrator, targetDir, err.Error())
 		return nil, err
 	}
 
+	var backupTrashAbs string
+	movedOld := false
+	if _, statErr := os.Lstat(targetDir); statErr == nil {
+		if existingBook != nil {
+			backupTrashAbs = UniqueDir(filepath.Join(m.Cfg.TrashDir(), fmt.Sprintf("replaced-%s-%d", existingBook.ID, time.Now().Unix())))
+		} else {
+			backupTrashAbs = UniqueDir(filepath.Join(m.Cfg.TrashDir(), fmt.Sprintf("replaced-untracked-%d", time.Now().Unix())))
+		}
+		var bErr error
+		movedOld, bErr = movePathToTrashBackup(targetDir, backupTrashAbs)
+		if bErr != nil {
+			m.bookDirMu.Unlock()
+			rollbackStage()
+			m.logScrapeResult(ctx, cand, "failed", scrapeSource, scrapeConf, title, author, narrator, targetDir, bErr.Error())
+			return nil, bErr
+		}
+	}
+
+	if err := os.MkdirAll(filepath.Dir(targetDir), 0o777); err != nil {
+		if movedOld {
+			_ = restorePathFromTrashBackup(backupTrashAbs, targetDir)
+		}
+		m.bookDirMu.Unlock()
+		rollbackStage()
+		m.logScrapeResult(ctx, cand, "failed", scrapeSource, scrapeConf, title, author, narrator, targetDir, err.Error())
+		return nil, err
+	}
+	if err := MoveDirSafe(stageDir, targetDir); err != nil {
+		if movedOld {
+			_ = restorePathFromTrashBackup(backupTrashAbs, targetDir)
+		}
+		m.bookDirMu.Unlock()
+		rollbackStage()
+		m.logScrapeResult(ctx, cand, "failed", scrapeSource, scrapeConf, title, author, narrator, targetDir, err.Error())
+		return nil, err
+	}
+
+	if len(coverBytes) > 0 && m.Media != nil {
+		if cid, _, cErr := m.Media.SaveBookCover(bookID, coverBytes); cErr == nil {
+			book.CoverArtID = cid
+		}
+	}
+
 	if m.Store != nil {
+		var snapshotBookID string
+		if existingBook != nil && existingBook.Status == "active" && movedOld {
+			trashRel, _ := filepath.Rel(m.Cfg.BookDir, backupTrashAbs)
+			trashRelSlash := filepath.ToSlash(trashRel)
+			snapshotBook := *existingBook
+			snapshotBook.ID = db.StableID("trash", trashRelSlash)
+			snapshotBook.RelDir = trashRelSlash
+			snapshotBook.OriginalRelDir = relDirSlash
+			snapshotBook.Status = "trashed"
+			snapshotBook.TrashedAt = time.Now().Unix()
+
+			snapshotEps := make([]db.Episode, 0, len(existingEps))
+			for _, ep := range existingEps {
+				epCopy := ep
+				epCopy.BookID = snapshotBook.ID
+				epCopy.RelPath = filepath.ToSlash(filepath.Join(trashRelSlash, ep.FileName))
+				epCopy.ID = db.StableID("ep", epCopy.RelPath)
+				snapshotEps = append(snapshotEps, epCopy)
+			}
+			if sErr := m.Store.SaveTrashedBookSnapshot(ctx, snapshotBook, snapshotEps); sErr == nil {
+				snapshotBookID = snapshotBook.ID
+			}
+		} else if existingBook != nil && existingBook.Status != "active" {
+			trashRelSlash := filepath.ToSlash(filepath.Join(".trash", fmt.Sprintf("replaced-%s-%d", existingBook.ID, time.Now().Unix())))
+			if movedOld {
+				if r, rErr := filepath.Rel(m.Cfg.BookDir, backupTrashAbs); rErr == nil {
+					trashRelSlash = filepath.ToSlash(r)
+				}
+			}
+			origRel := existingBook.OriginalRelDir
+			if origRel == "" {
+				origRel = relDirSlash
+			}
+			_ = m.Store.SetBookTrashed(ctx, existingBook.ID, trashRelSlash, origRel)
+		}
+
 		if err := m.Store.UpsertBookWithEpisodes(ctx, book, dbEpisodes); err != nil {
+			if snapshotBookID != "" {
+				_ = m.Store.DeleteBookHard(ctx, snapshotBookID)
+			}
+			_ = MoveDirSafe(targetDir, stageDir)
+			if movedOld {
+				_ = restorePathFromTrashBackup(backupTrashAbs, targetDir)
+			}
+			m.bookDirMu.Unlock()
+			rollbackStage()
+			m.logScrapeResult(ctx, cand, "failed", scrapeSource, scrapeConf, title, author, narrator, targetDir, err.Error())
 			return nil, err
 		}
 		_ = m.Store.UpsertProcessedDownload(ctx, db.ProcessedDownload{
@@ -819,12 +963,17 @@ func (m *Manager) archiveDownloadBook(
 		})
 		_ = m.Store.DeleteDownloadReview(ctx, cand.srcDir)
 	}
+	m.bookDirMu.Unlock()
 
 	if transferMode == config.TransferModeMove && !cand.isSingleFile {
 		cleanDownloadJunkAndEmptyDir(cand.srcDir, cand.downloadRoot)
 	}
 
-	m.logScrapeResult(ctx, cand, scrapeStatus, scrapeSource, scrapeConf, title, author, prep.narrator, targetDir, logMsg)
+	finalLogMsg := logMsg
+	if movedOld {
+		finalLogMsg += "（已覆盖同名目录，旧版已移入回收站）"
+	}
+	m.logScrapeResult(ctx, cand, scrapeStatus, scrapeSource, scrapeConf, title, author, narrator, targetDir, finalLogMsg)
 	if m.Store != nil {
 		if saved, gErr := m.Store.GetBookByID(ctx, bookID); gErr == nil && saved != nil {
 			return saved, nil
@@ -1075,7 +1224,7 @@ func cleanDownloadJunkAndEmptyDir(srcDir, downloadRoot string) {
 	CleanupEmptyParents(srcDir, downloadRoot)
 }
 
-// RelocateBookDir moves an existing active book folder on disk to match its current Author/Title and updates DB paths without changing IDs.
+// RelocateBookDir moves an existing active book folder on disk to match its current Narrator(or Author)/Title and updates DB paths without changing IDs.
 func (m *Manager) RelocateBookDir(ctx context.Context, bookID string) (*db.Book, error) {
 	m.bookDirMu.Lock()
 	defer m.bookDirMu.Unlock()
@@ -1088,9 +1237,7 @@ func (m *Manager) RelocateBookDir(ctx context.Context, bookID string) (*db.Book,
 		return nil, fmt.Errorf("仅支持对书库中的正常书籍重命名目录")
 	}
 
-	safeAuthor := audio.SanitizePathSegment(book.Author, "未知作者")
-	safeTitle := audio.SanitizePathSegment(book.Title, "未命名有声书")
-	desiredRel := filepath.ToSlash(filepath.Join(safeAuthor, safeTitle))
+	desiredRel := buildBookRelDir(book.Narrator, book.Author, book.Title)
 	if desiredRel == book.RelDir {
 		return book, nil
 	}
@@ -1106,34 +1253,83 @@ func (m *Manager) RelocateBookDir(ctx context.Context, bookID string) (*db.Book,
 	}
 
 	desiredAbs := filepath.Join(m.Cfg.BookDir, filepath.FromSlash(desiredRel))
-	var dstAbs string
+	isCaseOnly := strings.EqualFold(filepath.Clean(srcAbs), filepath.Clean(desiredAbs))
+
+	var conflictBook *db.Book
+	if !isCaseOnly && m.Store != nil {
+		if cb, cErr := m.Store.GetBookByRelDir(ctx, desiredRel); cErr == nil && cb != nil && cb.ID != book.ID {
+			conflictBook = cb
+		}
+	}
+
+	var backupTrashAbs string
+	if conflictBook != nil {
+		backupTrashAbs = UniqueDir(filepath.Join(m.Cfg.TrashDir(), conflictBook.ID))
+	} else {
+		backupTrashAbs = UniqueDir(filepath.Join(m.Cfg.TrashDir(), fmt.Sprintf("replaced-untracked-%d", time.Now().Unix())))
+	}
+	movedOld := false
+	dstAbs := desiredAbs
 
 	switch {
-	case strings.EqualFold(filepath.Clean(srcAbs), filepath.Clean(desiredAbs)):
+	case isCaseOnly:
 		// Case-only rename on case-insensitive filesystems needs a temporary sibling hop.
 		tmpAbs := UniqueDir(srcAbs + ".renaming")
 		if err := MoveDirSafe(srcAbs, tmpAbs); err != nil {
 			return nil, err
 		}
-		dstAbs = desiredAbs
 		if err := MoveDirSafe(tmpAbs, dstAbs); err != nil {
 			_ = MoveDirSafe(tmpAbs, srcAbs)
 			return nil, err
 		}
 	case pathContainsOrEqual(srcAbs, desiredAbs):
-		// Target sits inside source (e.g. BOOK_DIR/Author -> BOOK_DIR/Author/Title): stage outside srcAbs first.
+		// Target sits inside source (e.g. BOOK_DIR/Narrator -> BOOK_DIR/Narrator/Title): stage outside srcAbs first.
 		stageAbs := UniqueDir(filepath.Join(m.Cfg.BookDir, ".relocate-"+book.ID))
 		if err := MoveDirSafe(srcAbs, stageAbs); err != nil {
 			return nil, err
 		}
-		dstAbs = UniqueDir(desiredAbs)
+		var bErr error
+		movedOld, bErr = movePathToTrashBackup(dstAbs, backupTrashAbs)
+		if bErr != nil {
+			_ = MoveDirSafe(stageAbs, srcAbs)
+			return nil, bErr
+		}
 		if err := MoveDirSafe(stageAbs, dstAbs); err != nil {
+			if movedOld {
+				_ = restorePathFromTrashBackup(backupTrashAbs, dstAbs)
+			}
+			_ = MoveDirSafe(stageAbs, srcAbs)
+			return nil, err
+		}
+	case pathContainsOrEqual(desiredAbs, srcAbs):
+		// Source sits inside target (e.g. BOOK_DIR/Narrator/Title -> BOOK_DIR/Narrator): stage outside desiredAbs first.
+		stageAbs := UniqueDir(filepath.Join(m.Cfg.BookDir, ".relocate-"+book.ID))
+		if err := MoveDirSafe(srcAbs, stageAbs); err != nil {
+			return nil, err
+		}
+		var bErr error
+		movedOld, bErr = movePathToTrashBackup(dstAbs, backupTrashAbs)
+		if bErr != nil {
+			_ = MoveDirSafe(stageAbs, srcAbs)
+			return nil, bErr
+		}
+		if err := MoveDirSafe(stageAbs, dstAbs); err != nil {
+			if movedOld {
+				_ = restorePathFromTrashBackup(backupTrashAbs, dstAbs)
+			}
 			_ = MoveDirSafe(stageAbs, srcAbs)
 			return nil, err
 		}
 	default:
-		dstAbs = UniqueDir(desiredAbs)
+		var bErr error
+		movedOld, bErr = movePathToTrashBackup(dstAbs, backupTrashAbs)
+		if bErr != nil {
+			return nil, bErr
+		}
 		if err := MoveDirSafe(srcAbs, dstAbs); err != nil {
+			if movedOld {
+				_ = restorePathFromTrashBackup(backupTrashAbs, dstAbs)
+			}
 			return nil, err
 		}
 	}
@@ -1141,6 +1337,9 @@ func (m *Manager) RelocateBookDir(ctx context.Context, bookID string) (*db.Book,
 	finalRel, err := filepath.Rel(m.Cfg.BookDir, dstAbs)
 	if err != nil {
 		_ = MoveDirSafe(dstAbs, srcAbs)
+		if movedOld {
+			_ = restorePathFromTrashBackup(backupTrashAbs, dstAbs)
+		}
 		return nil, err
 	}
 	finalRelSlash := filepath.ToSlash(finalRel)
@@ -1148,6 +1347,9 @@ func (m *Manager) RelocateBookDir(ctx context.Context, bookID string) (*db.Book,
 	eps, _, err := m.Store.ListEpisodes(ctx, book.ID, db.EpisodeQuery{Order: "asc"})
 	if err != nil {
 		_ = MoveDirSafe(dstAbs, srcAbs)
+		if movedOld {
+			_ = restorePathFromTrashBackup(backupTrashAbs, dstAbs)
+		}
 		return nil, err
 	}
 	epRelPaths := make(map[string]string, len(eps))
@@ -1155,8 +1357,31 @@ func (m *Manager) RelocateBookDir(ctx context.Context, bookID string) (*db.Book,
 		epRelPaths[ep.ID] = filepath.ToSlash(filepath.Join(finalRelSlash, filepath.Base(ep.RelPath)))
 	}
 
+	if conflictBook != nil {
+		conflictTrashRel := filepath.ToSlash(filepath.Join(".trash", conflictBook.ID))
+		if movedOld {
+			if r, rErr := filepath.Rel(m.Cfg.BookDir, backupTrashAbs); rErr == nil {
+				conflictTrashRel = filepath.ToSlash(r)
+			}
+		}
+		conflictOrigRel := conflictBook.OriginalRelDir
+		if conflictOrigRel == "" {
+			conflictOrigRel = desiredRel
+		}
+		if err := m.Store.SetBookTrashed(ctx, conflictBook.ID, conflictTrashRel, conflictOrigRel); err != nil {
+			_ = MoveDirSafe(dstAbs, srcAbs)
+			if movedOld {
+				_ = restorePathFromTrashBackup(backupTrashAbs, dstAbs)
+			}
+			return nil, err
+		}
+	}
+
 	if err := m.Store.RelocateBookPaths(ctx, book.ID, finalRelSlash, epRelPaths); err != nil {
 		_ = MoveDirSafe(dstAbs, srcAbs)
+		if movedOld {
+			_ = restorePathFromTrashBackup(backupTrashAbs, dstAbs)
+		}
 		return nil, err
 	}
 

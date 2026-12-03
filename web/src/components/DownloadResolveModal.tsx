@@ -297,7 +297,7 @@ export function DownloadResolveModal({
                   <input
                     value={author}
                     onChange={(e) => setAuthor(e.target.value)}
-                    placeholder="留空则归入「未知作者」"
+                    placeholder="选填（留空显示为「未知作者」）"
                     className="w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-white"
                   />
                 </label>
@@ -306,6 +306,7 @@ export function DownloadResolveModal({
                   <input
                     value={narrator}
                     onChange={(e) => setNarrator(e.target.value)}
+                    placeholder="用于一级目录分类，留空则回退作者或「未知演播者」"
                     className="w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-white"
                   />
                 </label>

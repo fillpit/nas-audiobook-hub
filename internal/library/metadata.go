@@ -53,7 +53,7 @@ func WriteBookMetadata(bookDir string, book db.Book) error {
 	if a := strings.TrimSpace(book.Author); a != "" && a != "未知作者" {
 		meta.Authors = []string{a}
 	}
-	if n := strings.TrimSpace(book.Narrator); n != "" {
+	if n := strings.TrimSpace(book.Narrator); n != "" && n != "未知演播者" {
 		meta.Narrators = []string{n}
 	}
 	if s := strings.TrimSpace(book.Series); s != "" {

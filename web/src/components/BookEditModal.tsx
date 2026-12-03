@@ -47,7 +47,10 @@ export function BookEditModal({
     const t = s.trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/^[. ]+|[. ]+$/g, '')
     return t || fallback
   }
-  const targetRelDir = `${cleanSeg(author || '未知作者', '未知作者')}/${cleanSeg(title, '未命名有声书')}`
+  const n = narrator.trim()
+  const a = author.trim()
+  const group = n && n !== '未知演播者' ? n : a && a !== '未知作者' ? a : '未知演播者'
+  const targetRelDir = `${cleanSeg(group, '未知演播者')}/${cleanSeg(title, '未命名有声书')}`
 
   const save = async () => {
     setSaving(true)
@@ -194,7 +197,7 @@ export function BookEditModal({
             </label>
             <div className="truncate font-mono text-[11px] text-slate-500">当前：{book.relDir}</div>
             {targetRelDir === book.relDir ? (
-              <div className="text-[11px] text-emerald-400/80">当前目录已与作者/书名一致</div>
+              <div className="text-[11px] text-emerald-400/80">当前目录已与演播者/书名一致</div>
             ) : (
               <div className="truncate font-mono text-[11px] text-amber-300/90">目标：{targetRelDir}</div>
             )}

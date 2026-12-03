@@ -159,6 +159,83 @@ func UniqueDir(dst string) string {
 	return fmt.Sprintf("%s (%d)", dst, time.Now().Unix())
 }
 
+// movePathToTrashBackup moves an existing directory or file at srcPath to trashDst.
+// Empty directories are removed directly without polluting .trash.
+func movePathToTrashBackup(srcPath, trashDst string) (bool, error) {
+	st, err := os.Lstat(srcPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	if st.IsDir() {
+		entries, readErr := os.ReadDir(srcPath)
+		if readErr == nil && len(entries) == 0 {
+			if rmErr := os.Remove(srcPath); rmErr != nil {
+				return false, rmErr
+			}
+			return false, nil
+		}
+		if mvErr := MoveDirSafe(srcPath, trashDst); mvErr != nil {
+			return false, mvErr
+		}
+		return true, nil
+	}
+	if mvErr := MoveFileSafe(srcPath, trashDst); mvErr != nil {
+		return false, mvErr
+	}
+	return true, nil
+}
+
+// restorePathFromTrashBackup rolls back a path previously moved by movePathToTrashBackup.
+func restorePathFromTrashBackup(backupPath, origPath string) error {
+	st, err := os.Lstat(backupPath)
+	if err != nil {
+		return err
+	}
+	if st.IsDir() {
+		return MoveDirSafe(backupPath, origPath)
+	}
+	return MoveFileSafe(backupPath, origPath)
+}
+
+func (m *Manager) purgeUntrackedReplacedTrashEntries(ctx context.Context, cutoffUnix *int64) int {
+	trashDir := m.Cfg.TrashDir()
+	entries, err := os.ReadDir(trashDir)
+	if err != nil {
+		return 0
+	}
+	removed := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, "replaced-") {
+			continue
+		}
+		fullPath := filepath.Join(trashDir, name)
+		rel, relErr := filepath.Rel(m.Cfg.BookDir, fullPath)
+		if relErr != nil {
+			continue
+		}
+		relSlash := filepath.ToSlash(rel)
+		if m.Store != nil {
+			if b, bErr := m.Store.GetBookByRelDir(ctx, relSlash); bErr == nil && b != nil {
+				continue
+			}
+		}
+		if cutoffUnix != nil {
+			info, infoErr := entry.Info()
+			if infoErr != nil || info.ModTime().Unix() >= *cutoffUnix {
+				continue
+			}
+		}
+		if rmErr := os.RemoveAll(fullPath); rmErr == nil {
+			removed++
+		}
+	}
+	return removed
+}
+
 // MoveBooksToTrash moves entire book folders to BOOK_DIR/.trash/<book_id> and marks them trashed.
 func (m *Manager) MoveBooksToTrash(ctx context.Context, bookIDs []string) (int, error) {
 	moved := 0
@@ -248,25 +325,43 @@ func (m *Manager) PurgeExpiredTrash(ctx context.Context, retentionDays int) (int
 	}
 	cutoff := time.Now().Add(-time.Duration(retentionDays) * 24 * time.Hour).Unix()
 	expired, err := m.Store.ListExpiredTrashedBooks(ctx, cutoff)
-	if err != nil || len(expired) == 0 {
+	if err != nil {
 		return 0, err
 	}
-	ids := make([]string, 0, len(expired))
-	for _, b := range expired {
-		ids = append(ids, b.ID)
+	purged := 0
+	if len(expired) > 0 {
+		ids := make([]string, 0, len(expired))
+		for _, b := range expired {
+			ids = append(ids, b.ID)
+		}
+		n, pErr := m.PurgeBooks(ctx, ids)
+		purged += n
+		if pErr != nil {
+			return purged, pErr
+		}
 	}
-	return m.PurgeBooks(ctx, ids)
+	purged += m.purgeUntrackedReplacedTrashEntries(ctx, &cutoff)
+	return purged, nil
 }
 
 // EmptyTrash deletes all trashed books permanently.
 func (m *Manager) EmptyTrash(ctx context.Context) (int, error) {
 	trashed, err := m.Store.ListTrashedBooks(ctx)
-	if err != nil || len(trashed) == 0 {
+	if err != nil {
 		return 0, err
 	}
-	ids := make([]string, 0, len(trashed))
-	for _, b := range trashed {
-		ids = append(ids, b.ID)
+	purged := 0
+	if len(trashed) > 0 {
+		ids := make([]string, 0, len(trashed))
+		for _, b := range trashed {
+			ids = append(ids, b.ID)
+		}
+		n, pErr := m.PurgeBooks(ctx, ids)
+		purged += n
+		if pErr != nil {
+			return purged, pErr
+		}
 	}
-	return m.PurgeBooks(ctx, ids)
+	purged += m.purgeUntrackedReplacedTrashEntries(ctx, nil)
+	return purged, nil
 }

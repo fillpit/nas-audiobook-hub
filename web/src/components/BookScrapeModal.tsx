@@ -113,7 +113,7 @@ export function BookScrapeModal({
               onChange={(e) => setRenameDir(e.target.checked)}
               className="accent-amber-500"
             />
-            <span>应用后同步重命名书库磁盘目录（按 作者/书名 整理）</span>
+            <span>应用后同步重命名书库磁盘目录（按 演播者/书名 整理）</span>
           </label>
           <span className="max-w-xs truncate font-mono text-[11px] text-slate-500" title={book.relDir}>
             当前：{book.relDir}

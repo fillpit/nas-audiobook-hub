@@ -881,3 +881,90 @@ func (s *Store) RelocateBookPaths(ctx context.Context, bookID, newRelDir string,
 	}
 	return tx.Commit()
 }
+
+// SaveTrashedBookSnapshot inserts a trashed book record and its episodes in a single transaction without touching any active book.
+func (s *Store) SaveTrashedBookSnapshot(ctx context.Context, book Book, episodes []Episode) error {
+	now := time.Now().Unix()
+	if book.ID == "" {
+		book.ID = StableID("trash", book.RelDir)
+	}
+	if book.Language == "" {
+		book.Language = "zh-CN"
+	}
+	book.Status = "trashed"
+	if book.TrashedAt == 0 {
+		book.TrashedAt = now
+	}
+	if book.CreatedAt == 0 {
+		book.CreatedAt = now
+	}
+	book.UpdatedAt = now
+
+	totalDur := 0
+	var totalSize int64
+	for i := range episodes {
+		episodes[i].BookID = book.ID
+		episodes[i].IndexNum = i + 1
+		episodes[i].StartOffset = totalDur
+		episodes[i].ID = StableID("ep", episodes[i].RelPath)
+		if episodes[i].CreatedAt == 0 {
+			episodes[i].CreatedAt = now
+		}
+		episodes[i].UpdatedAt = now
+		if episodes[i].Duration > 0 {
+			totalDur += episodes[i].Duration
+		}
+		totalSize += episodes[i].Size
+	}
+	book.EpisodeCount = len(episodes)
+	book.TotalDuration = totalDur
+	book.TotalSize = totalSize
+
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO books (
+			id, title, subtitle, author, narrator, series, series_seq,
+			year, genre, description, language, rel_dir, original_rel_dir,
+			episode_count, total_duration, total_size, cover_art_id,
+			scrape_status, scrape_source, scrape_confidence,
+			skip_intro_sec, skip_outro_sec, status, trashed_at, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		book.ID, book.Title, book.Subtitle, book.Author, book.Narrator, book.Series, book.SeriesSeq,
+		book.Year, book.Genre, book.Description, book.Language, book.RelDir, book.OriginalRelDir,
+		book.EpisodeCount, book.TotalDuration, book.TotalSize, book.CoverArtID,
+		book.ScrapeStatus, book.ScrapeSource, book.ScrapeConfidence,
+		book.SkipIntroSec, book.SkipOutroSec, book.Status, book.TrashedAt, book.CreatedAt, book.UpdatedAt,
+	); err != nil {
+		return err
+	}
+
+	if len(episodes) > 0 {
+		stmt, err := tx.PrepareContext(ctx, `
+			INSERT INTO episodes (
+				id, book_id, index_num, title, file_name, rel_path, duration, start_offset,
+				bit_rate, sample_rate, channels, size, suffix, content_type, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+
+		for _, ep := range episodes {
+			if _, err := stmt.ExecContext(ctx,
+				ep.ID, ep.BookID, ep.IndexNum, ep.Title, ep.FileName, ep.RelPath,
+				ep.Duration, ep.StartOffset, ep.BitRate, ep.SampleRate, ep.Channels,
+				ep.Size, ep.Suffix, ep.ContentType, ep.CreatedAt, ep.UpdatedAt,
+			); err != nil {
+				return err
+			}
+		}
+	}
+
+	return tx.Commit()
+}

@@ -98,12 +98,7 @@ func (m *Manager) ScanBookLibrary(ctx context.Context) (ScanSummary, error) {
 		skipIntro := 0
 		skipOutro := 0
 
-		// Try inferring author from parent directory (<BOOK_DIR>/<Author>/<Book>)
 		parts := strings.Split(relSlash, "/")
-		if author == "" && len(parts) >= 2 && parts[0] != "" {
-			author = parts[0]
-		}
-
 		if meta, mErr := ReadBookMetadata(bookDir); mErr == nil && meta != nil {
 			if strings.TrimSpace(meta.Title) != "" {
 				title = strings.TrimSpace(meta.Title)
@@ -143,6 +138,11 @@ func (m *Manager) ScanBookLibrary(ctx context.Context) (ScanSummary, error) {
 				if meta.StoryHub.ScrapeStatus != "" {
 					scrapeStatus = meta.StoryHub.ScrapeStatus
 				}
+			}
+		} else {
+			// Infer narrator from parent directory (<BOOK_DIR>/<Narrator>/<Book>) only when metadata.json is absent.
+			if narrator == "" && len(parts) >= 2 && parts[0] != "" && parts[0] != "未知演播者" && parts[0] != "未知作者" {
+				narrator = parts[0]
 			}
 		}
 

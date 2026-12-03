@@ -301,7 +301,7 @@ func TestReviewFlowAndBookRelocateHTTP(t *testing.T) {
 	}
 	_ = json.Unmarshal(raw, &resolveBody)
 	bookID := resolveBody.Book.ID
-	if resolveBody.Book.RelDir != "原著A/临时书名" {
+	if resolveBody.Book.RelDir != "主播B/临时书名" {
 		t.Fatalf("unexpected initial relDir: %s", resolveBody.Book.RelDir)
 	}
 
@@ -320,8 +320,8 @@ func TestReviewFlowAndBookRelocateHTTP(t *testing.T) {
 		Book db.Book `json:"book"`
 	}
 	_ = json.Unmarshal(raw, &editBody)
-	if editBody.Book.RelDir != "正式作者/正式书名" {
-		t.Fatalf("expected relocated relDir 正式作者/正式书名, got %s", editBody.Book.RelDir)
+	if editBody.Book.RelDir != "主播B/正式书名" {
+		t.Fatalf("expected relocated relDir 主播B/正式书名, got %s", editBody.Book.RelDir)
 	}
 
 	// 4. Verify episode stream still works after directory relocation
