@@ -135,9 +135,9 @@ func runBackgroundLoops(ctx context.Context, store *db.Store, libMgr *library.Ma
 				if time.Since(lastScrape) >= interval {
 					lastScrape = time.Now()
 					sum, pErr := libMgr.ProcessDownloads(ctx, sc, false)
-					if pErr == nil && sum.Processed > 0 {
-						log.Printf("自动整理刮削完成: 处理 %d 本 (匹配 %d, 未匹配 %d, 失败 %d)",
-							sum.Processed, sum.Matched, sum.Unmatched, sum.Failed)
+					if pErr == nil && (sum.Processed > 0 || sum.Paused > 0) {
+						log.Printf("自动整理刮削完成: 处理 %d 本 (匹配 %d, 暂停待确认 %d, 未匹配归档 %d, 失败 %d)",
+							sum.Processed, sum.Matched, sum.Paused, sum.Unmatched, sum.Failed)
 					}
 				}
 			}

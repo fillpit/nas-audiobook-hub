@@ -97,6 +97,7 @@ export interface LibraryStats {
 export interface DownloadBookPreview {
   srcDir: string
   dirName: string
+  displayName: string
   downloadRoot: string
   episodeCount: number
   totalSize: number
@@ -104,6 +105,23 @@ export interface DownloadBookPreview {
   guessAuthor: string
   guessNarrator: string
   settling: boolean
+}
+
+export interface DownloadReviewItem {
+  srcDir: string
+  dirName: string
+  displayName: string
+  downloadRoot: string
+  episodeCount: number
+  totalSize: number
+  guessTitle: string
+  guessAuthor: string
+  guessNarrator: string
+  status: 'pending' | 'ignored' | string
+  reason: string
+  isSingleFile: boolean
+  settling: boolean
+  updatedAt: number
 }
 
 export interface DownloadProcessProgress {
@@ -114,6 +132,7 @@ export interface DownloadProcessProgress {
   processed: number
   matched: number
   unmatched: number
+  paused: number
   failed: number
   skipped: number
   currentBook: string
@@ -126,9 +145,12 @@ export interface DownloadProcessProgress {
 
 export interface DownloadPreviewResult {
   items: DownloadBookPreview[]
+  reviewItems: DownloadReviewItem[]
+  ignoredItems: DownloadReviewItem[]
   skippedProcessedCount: number
   transferMode: 'move' | 'copy'
   dirSettleSec: number
+  pauseUnmatchedScrape: boolean
   progress: DownloadProcessProgress
 }
 
@@ -171,6 +193,7 @@ export interface RuntimeSettings {
   downloadDirs: string[]
   transferMode: 'move' | 'copy'
   absCompatEnabled: boolean
+  pauseUnmatchedScrape: boolean
 }
 
 export interface DownloadDirStatus {
@@ -320,7 +343,7 @@ export const api = {
   deleteBookmark: (bookmarkId: string) =>
     request<{ ok: boolean }>(`/bookmarks/${encodeURIComponent(bookmarkId)}`, { method: 'DELETE' }),
 
-  updateBookMetadata: (bookId: string, payload: Partial<Book>) =>
+  updateBookMetadata: (bookId: string, payload: Partial<Book> & { renameDir?: boolean }) =>
     request<{ book: Book }>(`/books/${encodeURIComponent(bookId)}/metadata`, {
       method: 'PUT',
       body: JSON.stringify(payload),
@@ -333,10 +356,10 @@ export const api = {
       body: fd,
     })
   },
-  applyBookScrape: (bookId: string, candidate: BookCandidate) =>
+  applyBookScrape: (bookId: string, candidate: BookCandidate, renameDir = false) =>
     request<{ book: Book }>(`/books/${encodeURIComponent(bookId)}/apply-scrape`, {
       method: 'POST',
-      body: JSON.stringify(candidate),
+      body: JSON.stringify({ ...candidate, renameDir }),
     }),
   trashBooks: (bookIds: string[]) =>
     request<{ moved: number }>('/books/trash', {
@@ -358,6 +381,34 @@ export const api = {
     ),
   scrapeLogs: (limit = 100) => request<{ items: ScrapeLog[] }>(`/scraper/logs?limit=${limit}`),
   downloadsPreview: () => request<DownloadPreviewResult>('/downloads/preview'),
+  resolveDownloadScrape: (srcDir: string, candidate: BookCandidate) =>
+    request<{ book: Book }>('/downloads/resolve-scrape', {
+      method: 'POST',
+      body: JSON.stringify({ srcDir, candidate }),
+    }),
+  resolveDownloadManual: (payload: {
+    srcDir: string
+    title: string
+    subtitle?: string
+    author?: string
+    narrator?: string
+    series?: string
+    seriesSeq?: string
+    year?: number
+    genre?: string
+    description?: string
+  }) =>
+    request<{ book: Book }>('/downloads/resolve-manual', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  setDownloadIgnored: (srcDir: string, ignored: boolean) =>
+    request<{ ok: boolean }>('/downloads/ignore', {
+      method: 'POST',
+      body: JSON.stringify({ srcDir, ignored }),
+    }),
+  retryDownloadReviews: () =>
+    request<{ cleared: number }>('/downloads/retry-reviews', { method: 'POST' }),
   resetProcessedDownloads: () =>
     request<{ cleared: number }>('/downloads/reset-processed', { method: 'POST' }),
   rescanLibrary: () =>

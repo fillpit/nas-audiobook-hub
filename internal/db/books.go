@@ -738,3 +738,146 @@ func (s *Store) ClearProcessedDownloads(ctx context.Context) (int64, error) {
 	}
 	return res.RowsAffected()
 }
+
+func (s *Store) UpsertDownloadReview(ctx context.Context, r DownloadReview) error {
+	now := time.Now().Unix()
+	if r.Status == "" {
+		r.Status = "pending"
+	}
+	if r.CreatedAt == 0 {
+		r.CreatedAt = now
+	}
+	r.UpdatedAt = now
+	isSingle := 0
+	if r.IsSingleFile {
+		isSingle = 1
+	}
+	_, err := s.DB.ExecContext(ctx, `
+		INSERT INTO download_reviews (
+			src_dir, dir_name, download_root, file_count, total_size, latest_mtime_ns,
+			status, reason, guess_title, guess_author, guess_narrator, is_single_file,
+			created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(src_dir) DO UPDATE SET
+			dir_name=excluded.dir_name,
+			download_root=excluded.download_root,
+			file_count=excluded.file_count,
+			total_size=excluded.total_size,
+			latest_mtime_ns=excluded.latest_mtime_ns,
+			status=excluded.status,
+			reason=excluded.reason,
+			guess_title=excluded.guess_title,
+			guess_author=excluded.guess_author,
+			guess_narrator=excluded.guess_narrator,
+			is_single_file=excluded.is_single_file,
+			updated_at=excluded.updated_at`,
+		r.SrcDir, r.DirName, r.DownloadRoot, r.FileCount, r.TotalSize, r.LatestMtimeNs,
+		r.Status, r.Reason, r.GuessTitle, r.GuessAuthor, r.GuessNarrator, isSingle,
+		r.CreatedAt, r.UpdatedAt,
+	)
+	return err
+}
+
+func (s *Store) GetDownloadReview(ctx context.Context, srcDir string) (*DownloadReview, error) {
+	row := s.DB.QueryRowContext(ctx, `
+		SELECT src_dir, dir_name, download_root, file_count, total_size, latest_mtime_ns,
+			status, reason, guess_title, guess_author, guess_narrator, is_single_file,
+			created_at, updated_at
+		FROM download_reviews WHERE src_dir = ?`, srcDir)
+	var r DownloadReview
+	var isSingle int
+	err := row.Scan(
+		&r.SrcDir, &r.DirName, &r.DownloadRoot, &r.FileCount, &r.TotalSize, &r.LatestMtimeNs,
+		&r.Status, &r.Reason, &r.GuessTitle, &r.GuessAuthor, &r.GuessNarrator, &isSingle,
+		&r.CreatedAt, &r.UpdatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	r.IsSingleFile = isSingle == 1
+	return &r, nil
+}
+
+func (s *Store) ListDownloadReviews(ctx context.Context, status string) ([]DownloadReview, error) {
+	query := `
+		SELECT src_dir, dir_name, download_root, file_count, total_size, latest_mtime_ns,
+			status, reason, guess_title, guess_author, guess_narrator, is_single_file,
+			created_at, updated_at
+		FROM download_reviews`
+	var args []any
+	if strings.TrimSpace(status) != "" {
+		query += ` WHERE status = ?`
+		args = append(args, strings.TrimSpace(status))
+	}
+	query += ` ORDER BY updated_at DESC`
+
+	rows, err := s.DB.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	items := make([]DownloadReview, 0)
+	for rows.Next() {
+		var r DownloadReview
+		var isSingle int
+		if err := rows.Scan(
+			&r.SrcDir, &r.DirName, &r.DownloadRoot, &r.FileCount, &r.TotalSize, &r.LatestMtimeNs,
+			&r.Status, &r.Reason, &r.GuessTitle, &r.GuessAuthor, &r.GuessNarrator, &isSingle,
+			&r.CreatedAt, &r.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		r.IsSingleFile = isSingle == 1
+		items = append(items, r)
+	}
+	return items, rows.Err()
+}
+
+func (s *Store) DeleteDownloadReview(ctx context.Context, srcDir string) error {
+	_, err := s.DB.ExecContext(ctx, `DELETE FROM download_reviews WHERE src_dir = ?`, srcDir)
+	return err
+}
+
+func (s *Store) ClearPendingDownloadReviews(ctx context.Context) (int64, error) {
+	res, err := s.DB.ExecContext(ctx, `DELETE FROM download_reviews WHERE status = 'pending'`)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// RelocateBookPaths atomically updates a book's rel_dir/original_rel_dir and its episodes' rel_path without changing IDs.
+func (s *Store) RelocateBookPaths(ctx context.Context, bookID, newRelDir string, epRelPaths map[string]string) error {
+	now := time.Now().Unix()
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE books SET rel_dir = ?, original_rel_dir = ?, updated_at = ? WHERE id = ?`,
+		newRelDir, newRelDir, now, bookID,
+	); err != nil {
+		return err
+	}
+	for epID, relPath := range epRelPaths {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE episodes SET rel_path = ?, updated_at = ? WHERE id = ? AND book_id = ?`,
+			relPath, now, epID, bookID,
+		); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE processed_downloads SET dst_rel_dir = ? WHERE book_id = ?`,
+		newRelDir, bookID,
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
+}

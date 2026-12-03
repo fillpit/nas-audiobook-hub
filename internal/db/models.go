@@ -108,6 +108,23 @@ type ProcessedDownload struct {
 	ProcessedAt  int64  `json:"processedAt"`
 }
 
+type DownloadReview struct {
+	SrcDir        string `json:"srcDir"`
+	DirName       string `json:"dirName"`
+	DownloadRoot  string `json:"downloadRoot"`
+	FileCount     int    `json:"fileCount"`
+	TotalSize     int64  `json:"totalSize"`
+	LatestMtimeNs int64  `json:"latestMtimeNs"`
+	Status        string `json:"status"` // "pending" | "ignored"
+	Reason        string `json:"reason"`
+	GuessTitle    string `json:"guessTitle"`
+	GuessAuthor   string `json:"guessAuthor"`
+	GuessNarrator string `json:"guessNarrator"`
+	IsSingleFile  bool   `json:"isSingleFile"`
+	CreatedAt     int64  `json:"createdAt"`
+	UpdatedAt     int64  `json:"updatedAt"`
+}
+
 type FacetItem struct {
 	Name         string `json:"name"`
 	BookCount    int    `json:"bookCount"`

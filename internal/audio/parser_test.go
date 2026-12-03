@@ -34,6 +34,39 @@ func TestParseBookDirName(t *testing.T) {
 			author:   "烽火戏诸侯",
 			narrator: "大斌",
 		},
+		{
+			raw:      "明朝那些事儿.当年明月.演播王更新.2018.AAC.128kbps",
+			title:    "明朝那些事儿",
+			author:   "当年明月",
+			narrator: "王更新",
+		},
+		{
+			raw:      "侯卫东官场笔记.一路听天下.演播小桥老树.2021.AAC.96kbps",
+			title:    "侯卫东官场笔记",
+			author:   "一路听天下",
+			narrator: "小桥老树",
+		},
+		{
+			raw:      "道门阴阳人.壹声云响.演播壹声云响.2020.AAC.96~128kbps",
+			title:    "道门阴阳人",
+			author:   "壹声云响",
+			narrator: "壹声云响",
+		},
+		{
+			raw:      "静静的顿河(李野墨)[120回]",
+			title:    "静静的顿河",
+			narrator: "李野墨",
+		},
+		{
+			raw:      "白鹿原-演播李野默-共42回",
+			title:    "白鹿原",
+			narrator: "李野默",
+		},
+		{
+			raw:      "平凡的世界第3部(李野默)[53回]",
+			title:    "平凡的世界第3部",
+			narrator: "李野默",
+		},
 	}
 
 	for _, tc := range cases {
@@ -42,6 +75,29 @@ func TestParseBookDirName(t *testing.T) {
 			t.Fatalf("ParseBookDirName(%q) = %+v, want title=%q author=%q narrator=%q",
 				tc.raw, got, tc.title, tc.author, tc.narrator)
 		}
+	}
+}
+
+func TestIsGenericSeasonDirNameAndParentInference(t *testing.T) {
+	for _, s := range []string{"第三季", "第七季｜终局之战", "第2部", "CD1", "Season 2", "上部"} {
+		if !IsGenericSeasonDirName(s) {
+			t.Fatalf("expected IsGenericSeasonDirName(%q) = true", s)
+		}
+	}
+	for _, s := range []string{"三体", "平凡的世界第3部(李野默)[53回]", "第三季的秘密"} {
+		if IsGenericSeasonDirName(s) {
+			t.Fatalf("expected IsGenericSeasonDirName(%q) = false", s)
+		}
+	}
+
+	parsed, genericOnly := ParseBookDirWithParent("第三季", "斗破苍穹（大斌演播）")
+	if genericOnly || parsed.Title != "斗破苍穹 第三季" || parsed.Narrator != "大斌" {
+		t.Fatalf("unexpected parent inference: parsed=%+v genericOnly=%v", parsed, genericOnly)
+	}
+
+	_, genericOnly2 := ParseBookDirWithParent("第三季", "")
+	if !genericOnly2 {
+		t.Fatalf("expected isolated season folder to set genericOnly=true")
 	}
 }
 

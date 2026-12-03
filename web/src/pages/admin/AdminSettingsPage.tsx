@@ -214,6 +214,16 @@ export function AdminSettingsPage() {
           <label className="flex cursor-pointer items-center gap-2 text-slate-200">
             <input
               type="checkbox"
+              checked={settings.pauseUnmatchedScrape}
+              onChange={(e) => setSettings({ ...settings, pauseUnmatchedScrape: e.target.checked })}
+              className="accent-amber-500"
+            />
+            <span>刮削未匹配时暂停归档，等待人工确认（避免脏目录直接入库）</span>
+          </label>
+
+          <label className="flex cursor-pointer items-center gap-2 text-slate-200">
+            <input
+              type="checkbox"
               checked={settings.absCompatEnabled}
               onChange={(e) => setSettings({ ...settings, absCompatEnabled: e.target.checked })}
               className="accent-amber-500"

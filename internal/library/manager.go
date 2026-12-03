@@ -16,6 +16,7 @@ type Manager struct {
 	BaseCtx context.Context
 
 	organizeMu     sync.Mutex
+	bookDirMu      sync.Mutex
 	progressMu     sync.RWMutex
 	scrapeProgress DownloadProcessProgress
 }

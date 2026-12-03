@@ -19,6 +19,7 @@ import (
 type DownloadBookPreview struct {
 	SrcDir        string `json:"srcDir"`
 	DirName       string `json:"dirName"`
+	DisplayName   string `json:"displayName"`
 	DownloadRoot  string `json:"downloadRoot"`
 	EpisodeCount  int    `json:"episodeCount"`
 	TotalSize     int64  `json:"totalSize"`
@@ -28,37 +29,71 @@ type DownloadBookPreview struct {
 	Settling      bool   `json:"settling"`
 }
 
+type DownloadReviewItem struct {
+	SrcDir        string `json:"srcDir"`
+	DirName       string `json:"dirName"`
+	DisplayName   string `json:"displayName"`
+	DownloadRoot  string `json:"downloadRoot"`
+	EpisodeCount  int    `json:"episodeCount"`
+	TotalSize     int64  `json:"totalSize"`
+	GuessTitle    string `json:"guessTitle"`
+	GuessAuthor   string `json:"guessAuthor"`
+	GuessNarrator string `json:"guessNarrator"`
+	Status        string `json:"status"`
+	Reason        string `json:"reason"`
+	IsSingleFile  bool   `json:"isSingleFile"`
+	Settling      bool   `json:"settling"`
+	UpdatedAt     int64  `json:"updatedAt"`
+}
+
+type ManualArchiveInput struct {
+	Title       string `json:"title"`
+	Subtitle    string `json:"subtitle"`
+	Author      string `json:"author"`
+	Narrator    string `json:"narrator"`
+	Series      string `json:"series"`
+	SeriesSeq   string `json:"seriesSeq"`
+	Year        int    `json:"year"`
+	Genre       string `json:"genre"`
+	Description string `json:"description"`
+}
+
 type OrganizeSummary struct {
 	Processed int `json:"processed"`
 	Matched   int `json:"matched"`
 	Unmatched int `json:"unmatched"`
+	Paused    int `json:"paused"`
 	Failed    int `json:"failed"`
 	Skipped   int `json:"skipped"`
 }
 
 type DownloadProcessProgress struct {
-	Running       bool   `json:"running"`
-	Phase         string `json:"phase"`   // "idle" | "scanning" | "processing" | "finalizing"
-	Trigger       string `json:"trigger"` // "auto" | "manual" | ""
-	Total         int    `json:"total"`
-	Processed     int    `json:"processed"`
-	Matched       int    `json:"matched"`
-	Unmatched     int    `json:"unmatched"`
-	Failed        int    `json:"failed"`
-	Skipped       int    `json:"skipped"`
-	CurrentBook   string `json:"currentBook"`
-	CurrentPath   string `json:"currentPath"`
-	StartedAt     int64  `json:"startedAt"`
-	FinishedAt    int64  `json:"finishedAt"`
-	UpdatedAt     int64  `json:"updatedAt"`
-	LastError     string `json:"lastError,omitempty"`
+	Running     bool   `json:"running"`
+	Phase       string `json:"phase"`   // "idle" | "scanning" | "processing" | "finalizing"
+	Trigger     string `json:"trigger"` // "auto" | "manual" | ""
+	Total       int    `json:"total"`
+	Processed   int    `json:"processed"`
+	Matched     int    `json:"matched"`
+	Unmatched   int    `json:"unmatched"`
+	Paused      int    `json:"paused"`
+	Failed      int    `json:"failed"`
+	Skipped     int    `json:"skipped"`
+	CurrentBook string `json:"currentBook"`
+	CurrentPath string `json:"currentPath"`
+	StartedAt   int64  `json:"startedAt"`
+	FinishedAt  int64  `json:"finishedAt"`
+	UpdatedAt   int64  `json:"updatedAt"`
+	LastError   string `json:"lastError,omitempty"`
 }
 
 type DownloadPreviewResult struct {
 	Items                 []DownloadBookPreview   `json:"items"`
+	ReviewItems           []DownloadReviewItem    `json:"reviewItems"`
+	IgnoredItems          []DownloadReviewItem    `json:"ignoredItems"`
 	SkippedProcessedCount int                     `json:"skippedProcessedCount"`
 	TransferMode          string                  `json:"transferMode"`
 	DirSettleSec          int                     `json:"dirSettleSec"`
+	PauseUnmatchedScrape  bool                    `json:"pauseUnmatchedScrape"`
 	Progress              DownloadProcessProgress `json:"progress"`
 }
 
@@ -104,6 +139,7 @@ func (m *Manager) finishProgress(sum OrganizeSummary, err error) {
 	m.scrapeProgress.Processed = sum.Processed
 	m.scrapeProgress.Matched = sum.Matched
 	m.scrapeProgress.Unmatched = sum.Unmatched
+	m.scrapeProgress.Paused = sum.Paused
 	m.scrapeProgress.Failed = sum.Failed
 	m.scrapeProgress.Skipped = sum.Skipped
 	m.scrapeProgress.CurrentBook = ""
@@ -124,20 +160,33 @@ func (m *Manager) EffectiveDownloadDirs(ctx context.Context) []string {
 }
 
 type discoveredBookDir struct {
-	srcDir        string
-	downloadRoot  string
-	dirName       string
-	audioFiles    []string
-	totalSize     int64
-	latestMtimeNs int64
-	allSettled    bool
-	parsed        audio.ParsedBookName
-	isSingleFile  bool
+	srcDir            string
+	downloadRoot      string
+	dirName           string
+	displayName       string
+	audioFiles        []string
+	totalSize         int64
+	latestMtimeNs     int64
+	allSettled        bool
+	parsed            audio.ParsedBookName
+	genericSeasonOnly bool
+	isSingleFile      bool
 }
 
-func (m *Manager) discoverDownloadBooks(ctx context.Context, settleSec int) ([]discoveredBookDir, int, string) {
+type discoverResult struct {
+	pending          []discoveredBookDir
+	reviewItems      []DownloadReviewItem
+	ignoredItems     []DownloadReviewItem
+	skippedProcessed int
+	transferMode     string
+	pauseUnmatched   bool
+	settleSec        int
+}
+
+func (m *Manager) scanDownloadCandidates(ctx context.Context, settleSec int) ([]discoveredBookDir, int, string, bool, int) {
 	roots := m.Cfg.DefaultDownloadDirs()
 	transferMode := m.Cfg.DefaultTransferMode()
+	pauseUnmatched := true
 	if m.Store != nil {
 		if st, err := m.Store.GetRuntimeSettings(ctx); err == nil {
 			if st.DownloadDirs != nil {
@@ -146,6 +195,7 @@ func (m *Manager) discoverDownloadBooks(ctx context.Context, settleSec int) ([]d
 			if mode, ok := config.NormalizeTransferMode(st.TransferMode); ok {
 				transferMode = mode
 			}
+			pauseUnmatched = st.PauseUnmatchedScrape
 			if settleSec < 0 {
 				settleSec = st.DirSettleSec
 			}
@@ -195,16 +245,19 @@ func (m *Manager) discoverDownloadBooks(ctx context.Context, settleSec int) ([]d
 			if parent == filepath.Clean(root) {
 				if audio.IsSupportedAudioExt(path) {
 					baseNoExt := strings.TrimSuffix(name, filepath.Ext(name))
+					parsed, genericOnly := audio.ParseBookDirWithParent(baseNoExt, "")
 					singleFileBooks = append(singleFileBooks, discoveredBookDir{
-						srcDir:        path,
-						downloadRoot:  root,
-						dirName:       baseNoExt,
-						audioFiles:    []string{path},
-						totalSize:     st.Size(),
-						latestMtimeNs: st.ModTime().UnixNano(),
-						allSettled:    settleSec == 0 || !st.ModTime().After(settleCutoff),
-						parsed:        audio.ParseBookDirName(baseNoExt),
-						isSingleFile:  true,
+						srcDir:            filepath.Clean(path),
+						downloadRoot:      root,
+						dirName:           baseNoExt,
+						displayName:       baseNoExt,
+						audioFiles:        []string{path},
+						totalSize:         st.Size(),
+						latestMtimeNs:     st.ModTime().UnixNano(),
+						allSettled:        settleSec == 0 || !st.ModTime().After(settleCutoff),
+						parsed:            parsed,
+						genericSeasonOnly: genericOnly,
+						isSingleFile:      true,
 					})
 				}
 				return nil
@@ -238,52 +291,127 @@ func (m *Manager) discoverDownloadBooks(ctx context.Context, settleSec int) ([]d
 		}
 		sort.Strings(acc.audioFiles)
 		dirName := filepath.Base(acc.dir)
+		parentDir := filepath.Dir(acc.dir)
+		parentName := ""
+		displayName := dirName
+		if filepath.Clean(parentDir) != filepath.Clean(acc.root) {
+			parentName = filepath.Base(parentDir)
+			if audio.IsGenericSeasonDirName(dirName) {
+				displayName = parentName + " / " + dirName
+			}
+		}
+		parsed, genericOnly := audio.ParseBookDirWithParent(dirName, parentName)
 		settled := !acc.hasTempFile && (settleSec == 0 || !acc.latestTime.After(settleCutoff))
 		candidates = append(candidates, discoveredBookDir{
-			srcDir:        acc.dir,
-			downloadRoot:  acc.root,
-			dirName:       dirName,
-			audioFiles:    acc.audioFiles,
-			totalSize:     acc.totalSize,
-			latestMtimeNs: acc.latestMtimeNs,
-			allSettled:    settled,
-			parsed:        audio.ParseBookDirName(dirName),
+			srcDir:            filepath.Clean(acc.dir),
+			downloadRoot:      acc.root,
+			dirName:           dirName,
+			displayName:       displayName,
+			audioFiles:        acc.audioFiles,
+			totalSize:         acc.totalSize,
+			latestMtimeNs:     acc.latestMtimeNs,
+			allSettled:        settled,
+			parsed:            parsed,
+			genericSeasonOnly: genericOnly,
 		})
 	}
 	candidates = append(candidates, singleFileBooks...)
 	sort.Slice(candidates, func(i, j int) bool {
 		return candidates[i].srcDir < candidates[j].srcDir
 	})
+	return candidates, settleSec, transferMode, pauseUnmatched, len(roots)
+}
 
-	skippedProcessed := 0
-	var pending []discoveredBookDir
+func (m *Manager) discoverDownloadBooks(ctx context.Context, settleSec int) discoverResult {
+	candidates, resolvedSettle, transferMode, pauseUnmatched, _ := m.scanDownloadCandidates(ctx, settleSec)
+	res := discoverResult{
+		transferMode:   transferMode,
+		pauseUnmatched: pauseUnmatched,
+		settleSec:      resolvedSettle,
+	}
+
+	reviewsBySrc := make(map[string]db.DownloadReview)
+	if m.Store != nil {
+		if reviews, err := m.Store.ListDownloadReviews(ctx, ""); err == nil {
+			candSet := make(map[string]bool, len(candidates))
+			for _, c := range candidates {
+				candSet[c.srcDir] = true
+			}
+			for _, rev := range reviews {
+				if !candSet[rev.SrcDir] {
+					if _, statErr := os.Stat(rev.SrcDir); os.IsNotExist(statErr) {
+						_ = m.Store.DeleteDownloadReview(ctx, rev.SrcDir)
+						continue
+					}
+				}
+				reviewsBySrc[rev.SrcDir] = rev
+			}
+		}
+	}
+
 	for _, cand := range candidates {
 		if transferMode == config.TransferModeCopy && m.Store != nil {
 			done, err := m.Store.IsDownloadProcessed(ctx, cand.srcDir, len(cand.audioFiles), cand.totalSize, cand.latestMtimeNs)
 			if err == nil && done {
-				skippedProcessed++
+				res.skippedProcessed++
 				continue
 			}
 		}
-		pending = append(pending, cand)
+
+		if rev, ok := reviewsBySrc[cand.srcDir]; ok &&
+			rev.FileCount == len(cand.audioFiles) &&
+			rev.TotalSize == cand.totalSize &&
+			rev.LatestMtimeNs == cand.latestMtimeNs {
+			guessTitle := rev.GuessTitle
+			if guessTitle == "" {
+				guessTitle = cand.parsed.Title
+			}
+			guessAuthor := rev.GuessAuthor
+			if guessAuthor == "" {
+				guessAuthor = cand.parsed.Author
+			}
+			guessNarrator := rev.GuessNarrator
+			if guessNarrator == "" {
+				guessNarrator = cand.parsed.Narrator
+			}
+			item := DownloadReviewItem{
+				SrcDir:        cand.srcDir,
+				DirName:       cand.dirName,
+				DisplayName:   cand.displayName,
+				DownloadRoot:  cand.downloadRoot,
+				EpisodeCount:  len(cand.audioFiles),
+				TotalSize:     cand.totalSize,
+				GuessTitle:    guessTitle,
+				GuessAuthor:   guessAuthor,
+				GuessNarrator: guessNarrator,
+				Status:        rev.Status,
+				Reason:        rev.Reason,
+				IsSingleFile:  cand.isSingleFile,
+				Settling:      !cand.allSettled,
+				UpdatedAt:     rev.UpdatedAt,
+			}
+			if rev.Status == "ignored" {
+				res.ignoredItems = append(res.ignoredItems, item)
+			} else {
+				res.reviewItems = append(res.reviewItems, item)
+			}
+			continue
+		}
+
+		res.pending = append(res.pending, cand)
 	}
-	return pending, skippedProcessed, transferMode
+	return res
 }
 
-// PreviewDownloadsDetailed lists pending audiobook folders waiting in configured download directories.
+// PreviewDownloadsDetailed lists pending, review-paused, and ignored audiobook folders in configured download directories.
 func (m *Manager) PreviewDownloadsDetailed(ctx context.Context) (DownloadPreviewResult, error) {
-	settleSec := 15
-	if m.Store != nil {
-		if st, err := m.Store.GetRuntimeSettings(ctx); err == nil {
-			settleSec = st.DirSettleSec
-		}
-	}
-	pending, skipped, mode := m.discoverDownloadBooks(ctx, settleSec)
-	items := make([]DownloadBookPreview, 0, len(pending))
-	for _, c := range pending {
+	disc := m.discoverDownloadBooks(ctx, -1)
+	items := make([]DownloadBookPreview, 0, len(disc.pending))
+	for _, c := range disc.pending {
 		items = append(items, DownloadBookPreview{
 			SrcDir:        c.srcDir,
 			DirName:       c.dirName,
+			DisplayName:   c.displayName,
 			DownloadRoot:  c.downloadRoot,
 			EpisodeCount:  len(c.audioFiles),
 			TotalSize:     c.totalSize,
@@ -293,11 +421,20 @@ func (m *Manager) PreviewDownloadsDetailed(ctx context.Context) (DownloadPreview
 			Settling:      !c.allSettled,
 		})
 	}
+	if disc.reviewItems == nil {
+		disc.reviewItems = []DownloadReviewItem{}
+	}
+	if disc.ignoredItems == nil {
+		disc.ignoredItems = []DownloadReviewItem{}
+	}
 	return DownloadPreviewResult{
 		Items:                 items,
-		SkippedProcessedCount: skipped,
-		TransferMode:          mode,
-		DirSettleSec:          settleSec,
+		ReviewItems:           disc.reviewItems,
+		IgnoredItems:          disc.ignoredItems,
+		SkippedProcessedCount: disc.skippedProcessed,
+		TransferMode:          disc.transferMode,
+		DirSettleSec:          disc.settleSec,
+		PauseUnmatchedScrape:  disc.pauseUnmatched,
 		Progress:              m.GetDownloadProgress(),
 	}, nil
 }
@@ -321,23 +458,16 @@ func (m *Manager) ProcessDownloads(ctx context.Context, sc *scraper.Coordinator,
 		m.finishProgress(sum, finalErr)
 	}()
 
-	settleSec := 15
-	if m.Store != nil {
-		if st, err := m.Store.GetRuntimeSettings(ctx); err == nil {
-			settleSec = st.DirSettleSec
-		}
-	}
-
-	pending, skippedProcessed, transferMode := m.discoverDownloadBooks(ctx, settleSec)
-	sum.Skipped = skippedProcessed
+	disc := m.discoverDownloadBooks(ctx, -1)
+	sum.Skipped = disc.skippedProcessed
 
 	m.updateProgress(func(p *DownloadProcessProgress) {
 		p.Phase = "processing"
-		p.Total = len(pending)
+		p.Total = len(disc.pending)
 		p.Skipped = sum.Skipped
 	})
 
-	for _, cand := range pending {
+	for _, cand := range disc.pending {
 		if ctx.Err() != nil {
 			finalErr = ctx.Err()
 			return sum, finalErr
@@ -355,20 +485,26 @@ func (m *Manager) ProcessDownloads(ctx context.Context, sc *scraper.Coordinator,
 			p.CurrentPath = cand.srcDir
 		})
 
-		matched, err := m.processOneDownloadBook(ctx, sc, cand, transferMode)
+		outcome, err := m.processOneDownloadBook(ctx, sc, cand, disc.transferMode, disc.pauseUnmatched)
 		sum.Processed++
 		if err != nil {
 			sum.Failed++
-		} else if matched {
-			sum.Matched++
 		} else {
-			sum.Unmatched++
+			switch outcome {
+			case processOutcomeMatched:
+				sum.Matched++
+			case processOutcomePaused:
+				sum.Paused++
+			default:
+				sum.Unmatched++
+			}
 		}
 
 		m.updateProgress(func(p *DownloadProcessProgress) {
 			p.Processed = sum.Processed
 			p.Matched = sum.Matched
 			p.Unmatched = sum.Unmatched
+			p.Paused = sum.Paused
 			p.Failed = sum.Failed
 		})
 	}
@@ -379,15 +515,37 @@ func (m *Manager) ProcessDownloads(ctx context.Context, sc *scraper.Coordinator,
 	return sum, nil
 }
 
-func (m *Manager) processOneDownloadBook(ctx context.Context, sc *scraper.Coordinator, cand discoveredBookDir, transferMode string) (bool, error) {
-	// 1. Parse and sort episodes in natural Chinese audiobook order
-	type epEntry struct {
-		srcPath string
-		parsed  audio.ParsedEpisode
-		meta    audio.AudioMeta
-		size    int64
-	}
-	entries := make([]epEntry, 0, len(cand.audioFiles))
+type processOutcome int
+
+const (
+	processOutcomeUnmatched processOutcome = iota
+	processOutcomeMatched
+	processOutcomePaused
+)
+
+type preparedEpEntry struct {
+	srcPath string
+	parsed  audio.ParsedEpisode
+	meta    audio.AudioMeta
+	size    int64
+}
+
+type preparedBookData struct {
+	entries         []preparedEpEntry
+	title           string
+	subtitle        string
+	author          string
+	narrator        string
+	series          string
+	seriesSeq       string
+	year            int
+	genre           string
+	description     string
+	localCoverBytes []byte
+}
+
+func prepareDownloadBookData(cand discoveredBookDir) preparedBookData {
+	entries := make([]preparedEpEntry, 0, len(cand.audioFiles))
 	parsedList := make([]audio.ParsedEpisode, 0, len(cand.audioFiles))
 	byRaw := make(map[string]string, len(cand.audioFiles))
 
@@ -401,13 +559,12 @@ func (m *Manager) processOneDownloadBook(ctx context.Context, sc *scraper.Coordi
 
 	for i, pe := range parsedList {
 		srcPath := byRaw[pe.RawFileName]
-		// Read embedded cover only on the very first episode when needed
 		meta := audio.ProbeAudioFile(srcPath, i == 0)
 		var sz int64
 		if st, err := os.Stat(srcPath); err == nil {
 			sz = st.Size()
 		}
-		entries = append(entries, epEntry{
+		entries = append(entries, preparedEpEntry{
 			srcPath: srcPath,
 			parsed:  pe,
 			meta:    meta,
@@ -415,14 +572,11 @@ func (m *Manager) processOneDownloadBook(ctx context.Context, sc *scraper.Coordi
 		})
 	}
 
-	// Fill author/narrator fallback from first track tags if folder name omitted them
 	title := cand.parsed.Title
 	author := cand.parsed.Author
 	narrator := cand.parsed.Narrator
 	year := 0
 	genre := ""
-	description := ""
-	subtitle := ""
 
 	if len(entries) > 0 {
 		if author == "" && entries[0].meta.AlbumArtist != "" {
@@ -439,7 +593,6 @@ func (m *Manager) processOneDownloadBook(ctx context.Context, sc *scraper.Coordi
 		}
 	}
 
-	// 2. Check local cover in source directory
 	var localCoverBytes []byte
 	if !cand.isSingleFile {
 		localCoverBytes = readLocalCoverInDir(cand.srcDir)
@@ -448,38 +601,60 @@ func (m *Manager) processOneDownloadBook(ctx context.Context, sc *scraper.Coordi
 		localCoverBytes = entries[0].meta.CoverBytes
 	}
 
-	// 3. Online scrape
+	return preparedBookData{
+		entries:         entries,
+		title:           title,
+		author:          author,
+		narrator:        narrator,
+		year:            year,
+		genre:           genre,
+		localCoverBytes: localCoverBytes,
+	}
+}
+
+func (m *Manager) processOneDownloadBook(ctx context.Context, sc *scraper.Coordinator, cand discoveredBookDir, transferMode string, pauseUnmatched bool) (processOutcome, error) {
+	prep := prepareDownloadBookData(cand)
+
+	if cand.genericSeasonOnly && pauseUnmatched {
+		reason := "目录名为通用分季/分部名称，缺少主书名，请人工确认"
+		m.pauseForReview(ctx, cand, prep.title, prep.author, prep.narrator, reason)
+		return processOutcomePaused, nil
+	}
+
 	scrapeStatus := "unmatched"
 	scrapeSource := "local"
 	scrapeConf := 0
 	var coverBytes []byte
 
 	if sc != nil {
-		res := sc.AutoMatch(ctx, title, author, narrator)
+		res := sc.AutoMatch(ctx, prep.title, prep.author, prep.narrator)
 		if res.Matched {
 			scrapeStatus = "matched"
 			scrapeSource = res.Candidate.Source
 			scrapeConf = res.Candidate.Confidence
 			if res.Candidate.Title != "" {
-				title = res.Candidate.Title
+				prep.title = res.Candidate.Title
 			}
 			if res.Candidate.Subtitle != "" {
-				subtitle = res.Candidate.Subtitle
+				prep.subtitle = res.Candidate.Subtitle
 			}
 			if res.Candidate.Author != "" {
-				author = res.Candidate.Author
+				prep.author = res.Candidate.Author
 			}
 			if res.Candidate.Narrator != "" {
-				narrator = res.Candidate.Narrator
+				prep.narrator = res.Candidate.Narrator
+			}
+			if res.Candidate.Series != "" {
+				prep.series = res.Candidate.Series
 			}
 			if res.Candidate.Year > 0 {
-				year = res.Candidate.Year
+				prep.year = res.Candidate.Year
 			}
 			if res.Candidate.Genre != "" {
-				genre = res.Candidate.Genre
+				prep.genre = res.Candidate.Genre
 			}
 			if res.Candidate.Description != "" {
-				description = res.Candidate.Description
+				prep.description = res.Candidate.Description
 			}
 			if len(res.CoverBytes) > 0 {
 				coverBytes = res.CoverBytes
@@ -487,33 +662,81 @@ func (m *Manager) processOneDownloadBook(ctx context.Context, sc *scraper.Coordi
 		}
 	}
 
-	if len(coverBytes) == 0 && len(localCoverBytes) > 0 {
-		coverBytes = localCoverBytes
+	if scrapeStatus != "matched" && pauseUnmatched {
+		reason := "未匹配到在线元数据，已暂停归档等待人工确认"
+		m.pauseForReview(ctx, cand, prep.title, prep.author, prep.narrator, reason)
+		return processOutcomePaused, nil
 	}
+
+	if len(coverBytes) == 0 && len(prep.localCoverBytes) > 0 {
+		coverBytes = prep.localCoverBytes
+	}
+
+	if _, err := m.archiveDownloadBook(ctx, cand, prep, coverBytes, scrapeStatus, scrapeSource, scrapeConf, transferMode, "归档成功"); err != nil {
+		return processOutcomeUnmatched, err
+	}
+	if scrapeStatus == "matched" {
+		return processOutcomeMatched, nil
+	}
+	return processOutcomeUnmatched, nil
+}
+
+func (m *Manager) pauseForReview(ctx context.Context, cand discoveredBookDir, title, author, narrator, reason string) {
+	if m.Store != nil {
+		_ = m.Store.UpsertDownloadReview(ctx, db.DownloadReview{
+			SrcDir:        cand.srcDir,
+			DirName:       cand.dirName,
+			DownloadRoot:  cand.downloadRoot,
+			FileCount:     len(cand.audioFiles),
+			TotalSize:     cand.totalSize,
+			LatestMtimeNs: cand.latestMtimeNs,
+			Status:        "pending",
+			Reason:        reason,
+			GuessTitle:    title,
+			GuessAuthor:   author,
+			GuessNarrator: narrator,
+			IsSingleFile:  cand.isSingleFile,
+		})
+	}
+	m.logScrapeResult(ctx, cand, "needs_review", "local", 0, title, author, narrator, "", reason)
+}
+
+func (m *Manager) archiveDownloadBook(
+	ctx context.Context,
+	cand discoveredBookDir,
+	prep preparedBookData,
+	coverBytes []byte,
+	scrapeStatus, scrapeSource string,
+	scrapeConf int,
+	transferMode, logMsg string,
+) (*db.Book, error) {
+	title := strings.TrimSpace(prep.title)
+	if title == "" {
+		title = cand.dirName
+	}
+	author := strings.TrimSpace(prep.author)
 	if author == "" {
 		author = "未知作者"
 	}
 
-	// 4. Compute clean target folder under BOOK_DIR
 	safeAuthor := audio.SanitizePathSegment(author, "未知作者")
 	safeTitle := audio.SanitizePathSegment(title, "未命名有声书")
 	targetDir := UniqueDir(filepath.Join(m.Cfg.BookDir, safeAuthor, safeTitle))
 	if err := os.MkdirAll(targetDir, 0o777); err != nil {
-		m.logScrapeResult(ctx, cand, "failed", scrapeSource, scrapeConf, title, author, narrator, targetDir, err.Error())
-		return false, err
+		m.logScrapeResult(ctx, cand, "failed", scrapeSource, scrapeConf, title, author, prep.narrator, targetDir, err.Error())
+		return nil, err
 	}
 
 	relDir, err := filepath.Rel(m.Cfg.BookDir, targetDir)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	relDirSlash := filepath.ToSlash(relDir)
 	bookID := db.StableID("book", relDirSlash)
 
-	// 5. Move or copy episode files with zero-padded names
-	totalEps := len(entries)
+	totalEps := len(prep.entries)
 	dbEpisodes := make([]db.Episode, 0, totalEps)
-	for i, ent := range entries {
+	for i, ent := range prep.entries {
 		ext := strings.ToLower(filepath.Ext(ent.srcPath))
 		newName := audio.FormatEpisodeFileName(i+1, totalEps, ent.parsed.CleanTitle, ext)
 		dstPath := filepath.Join(targetDir, newName)
@@ -525,8 +748,8 @@ func (m *Manager) processOneDownloadBook(ctx context.Context, sc *scraper.Coordi
 			xferErr = MoveFileSafe(ent.srcPath, dstPath)
 		}
 		if xferErr != nil {
-			m.logScrapeResult(ctx, cand, "failed", scrapeSource, scrapeConf, title, author, narrator, targetDir, xferErr.Error())
-			return false, xferErr
+			m.logScrapeResult(ctx, cand, "failed", scrapeSource, scrapeConf, title, author, prep.narrator, targetDir, xferErr.Error())
+			return nil, xferErr
 		}
 
 		epRelPath := filepath.ToSlash(filepath.Join(relDirSlash, newName))
@@ -547,7 +770,6 @@ func (m *Manager) processOneDownloadBook(ctx context.Context, sc *scraper.Coordi
 		})
 	}
 
-	// 6. Save directory-level cover.jpg & metadata.json + cover cache
 	coverArtID := ""
 	if len(coverBytes) > 0 {
 		_ = writeBookCoverToDir(targetDir, coverBytes)
@@ -561,12 +783,14 @@ func (m *Manager) processOneDownloadBook(ctx context.Context, sc *scraper.Coordi
 	book := db.Book{
 		ID:               bookID,
 		Title:            title,
-		Subtitle:         subtitle,
+		Subtitle:         prep.subtitle,
 		Author:           author,
-		Narrator:         narrator,
-		Year:             year,
-		Genre:            genre,
-		Description:      description,
+		Narrator:         prep.narrator,
+		Series:           prep.series,
+		SeriesSeq:        prep.seriesSeq,
+		Year:             prep.year,
+		Genre:            prep.genre,
+		Description:      prep.description,
 		Language:         "zh-CN",
 		RelDir:           relDirSlash,
 		OriginalRelDir:   relDirSlash,
@@ -577,12 +801,12 @@ func (m *Manager) processOneDownloadBook(ctx context.Context, sc *scraper.Coordi
 		Status:           "active",
 	}
 	if err := WriteBookMetadata(targetDir, book); err != nil {
-		return false, err
+		return nil, err
 	}
 
 	if m.Store != nil {
 		if err := m.Store.UpsertBookWithEpisodes(ctx, book, dbEpisodes); err != nil {
-			return false, err
+			return nil, err
 		}
 		_ = m.Store.UpsertProcessedDownload(ctx, db.ProcessedDownload{
 			SrcDir:        cand.srcDir,
@@ -593,15 +817,175 @@ func (m *Manager) processOneDownloadBook(ctx context.Context, sc *scraper.Coordi
 			BookID:        bookID,
 			DstRelDir:     relDirSlash,
 		})
+		_ = m.Store.DeleteDownloadReview(ctx, cand.srcDir)
 	}
 
-	// 7. In move mode, clean up remaining non-audio junk and empty source folders
 	if transferMode == config.TransferModeMove && !cand.isSingleFile {
 		cleanDownloadJunkAndEmptyDir(cand.srcDir, cand.downloadRoot)
 	}
 
-	m.logScrapeResult(ctx, cand, scrapeStatus, scrapeSource, scrapeConf, title, author, narrator, targetDir, "归档成功")
-	return scrapeStatus == "matched", nil
+	m.logScrapeResult(ctx, cand, scrapeStatus, scrapeSource, scrapeConf, title, author, prep.narrator, targetDir, logMsg)
+	if m.Store != nil {
+		if saved, gErr := m.Store.GetBookByID(ctx, bookID); gErr == nil && saved != nil {
+			return saved, nil
+		}
+	}
+	return &book, nil
+}
+
+func (m *Manager) findDownloadCandidate(ctx context.Context, srcDir string) (discoveredBookDir, string, error) {
+	cleanSrc := filepath.Clean(strings.TrimSpace(srcDir))
+	if cleanSrc == "" || cleanSrc == "." {
+		return discoveredBookDir{}, "", fmt.Errorf("源目录路径不能为空")
+	}
+	normSrc := normalizePathForCompare(cleanSrc)
+
+	roots := m.EffectiveDownloadDirs(ctx)
+	allowed := false
+	for _, root := range roots {
+		normRoot := normalizePathForCompare(root)
+		if normRoot != "" && normSrc != normRoot && pathContainsOrEqual(normRoot, normSrc) {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		return discoveredBookDir{}, "", fmt.Errorf("源路径不在配置的下载监控目录范围内")
+	}
+
+	candidates, _, transferMode, _, _ := m.scanDownloadCandidates(ctx, 0)
+	for _, c := range candidates {
+		if normalizePathForCompare(c.srcDir) == normSrc {
+			return c, transferMode, nil
+		}
+	}
+	return discoveredBookDir{}, "", fmt.Errorf("未找到待处理的音频目录或目录中无有效音频文件")
+}
+
+// ResolveDownloadWithCandidate manually matches a pending/ignored download directory to a scraper candidate and archives it.
+func (m *Manager) ResolveDownloadWithCandidate(ctx context.Context, srcDir string, cand scraper.BookCandidate, sc *scraper.Coordinator) (*db.Book, error) {
+	if !m.organizeMu.TryLock() {
+		return nil, fmt.Errorf("整理任务正在运行中，请稍后再试")
+	}
+	defer m.organizeMu.Unlock()
+
+	target, transferMode, err := m.findDownloadCandidate(ctx, srcDir)
+	if err != nil {
+		return nil, err
+	}
+	prep := prepareDownloadBookData(target)
+	if strings.TrimSpace(cand.Title) != "" {
+		prep.title = strings.TrimSpace(cand.Title)
+	}
+	if strings.TrimSpace(cand.Subtitle) != "" {
+		prep.subtitle = strings.TrimSpace(cand.Subtitle)
+	}
+	if strings.TrimSpace(cand.Author) != "" {
+		prep.author = strings.TrimSpace(cand.Author)
+	}
+	if strings.TrimSpace(cand.Narrator) != "" {
+		prep.narrator = strings.TrimSpace(cand.Narrator)
+	}
+	if strings.TrimSpace(cand.Series) != "" {
+		prep.series = strings.TrimSpace(cand.Series)
+	}
+	if cand.Year > 0 {
+		prep.year = cand.Year
+	}
+	if strings.TrimSpace(cand.Genre) != "" {
+		prep.genre = strings.TrimSpace(cand.Genre)
+	}
+	if strings.TrimSpace(cand.Description) != "" {
+		prep.description = strings.TrimSpace(cand.Description)
+	}
+
+	coverBytes := prep.localCoverBytes
+	if strings.TrimSpace(cand.CoverURL) != "" && sc != nil {
+		if img, dlErr := sc.DownloadCover(ctx, cand.CoverURL); dlErr == nil && len(img) > 0 {
+			coverBytes = img
+		}
+	}
+
+	source := strings.TrimSpace(cand.Source)
+	if source == "" {
+		source = "manual"
+	}
+	return m.archiveDownloadBook(ctx, target, prep, coverBytes, "matched", source, cand.Confidence, transferMode, "人工匹配归档成功")
+}
+
+// ResolveDownloadManual archives a pending/ignored download directory using manually supplied metadata.
+func (m *Manager) ResolveDownloadManual(ctx context.Context, srcDir string, in ManualArchiveInput) (*db.Book, error) {
+	if strings.TrimSpace(in.Title) == "" {
+		return nil, fmt.Errorf("书名不能为空")
+	}
+	if !m.organizeMu.TryLock() {
+		return nil, fmt.Errorf("整理任务正在运行中，请稍后再试")
+	}
+	defer m.organizeMu.Unlock()
+
+	target, transferMode, err := m.findDownloadCandidate(ctx, srcDir)
+	if err != nil {
+		return nil, err
+	}
+	prep := prepareDownloadBookData(target)
+	prep.title = strings.TrimSpace(in.Title)
+	prep.subtitle = strings.TrimSpace(in.Subtitle)
+	prep.author = strings.TrimSpace(in.Author)
+	prep.narrator = strings.TrimSpace(in.Narrator)
+	prep.series = strings.TrimSpace(in.Series)
+	prep.seriesSeq = strings.TrimSpace(in.SeriesSeq)
+	if in.Year > 0 {
+		prep.year = in.Year
+	}
+	prep.genre = strings.TrimSpace(in.Genre)
+	prep.description = strings.TrimSpace(in.Description)
+
+	return m.archiveDownloadBook(ctx, target, prep, prep.localCoverBytes, "manual", "manual", 100, transferMode, "手工填写归档成功")
+}
+
+// SetDownloadIgnored marks or unmarks a download directory as ignored.
+func (m *Manager) SetDownloadIgnored(ctx context.Context, srcDir string, ignored bool) error {
+	if m.Store == nil {
+		return nil
+	}
+	if !ignored {
+		cleanSrc := filepath.Clean(strings.TrimSpace(srcDir))
+		if err := m.Store.DeleteDownloadReview(ctx, cleanSrc); err != nil {
+			return err
+		}
+		if cleanSrc != srcDir {
+			return m.Store.DeleteDownloadReview(ctx, srcDir)
+		}
+		return nil
+	}
+
+	target, _, err := m.findDownloadCandidate(ctx, srcDir)
+	if err != nil {
+		return err
+	}
+	prep := prepareDownloadBookData(target)
+	return m.Store.UpsertDownloadReview(ctx, db.DownloadReview{
+		SrcDir:        target.srcDir,
+		DirName:       target.dirName,
+		DownloadRoot:  target.downloadRoot,
+		FileCount:     len(target.audioFiles),
+		TotalSize:     target.totalSize,
+		LatestMtimeNs: target.latestMtimeNs,
+		Status:        "ignored",
+		Reason:        "已手动忽略",
+		GuessTitle:    prep.title,
+		GuessAuthor:   prep.author,
+		GuessNarrator: prep.narrator,
+		IsSingleFile:  target.isSingleFile,
+	})
+}
+
+// RetryPendingDownloadReviews clears all pending review records so they can be re-scraped on the next run.
+func (m *Manager) RetryPendingDownloadReviews(ctx context.Context) (int64, error) {
+	if m.Store == nil {
+		return 0, nil
+	}
+	return m.Store.ClearPendingDownloadReviews(ctx)
 }
 
 func (m *Manager) logScrapeResult(ctx context.Context, cand discoveredBookDir, status, source string, conf int, title, author, narrator, dstDir, msg string) {
@@ -691,8 +1075,103 @@ func cleanDownloadJunkAndEmptyDir(srcDir, downloadRoot string) {
 	CleanupEmptyParents(srcDir, downloadRoot)
 }
 
-// ApplyBookScrape applies a manually selected scraper candidate to an existing book and updates metadata.json + cover.
-func (m *Manager) ApplyBookScrape(ctx context.Context, bookID string, cand scraper.BookCandidate, sc *scraper.Coordinator) (*db.Book, error) {
+// RelocateBookDir moves an existing active book folder on disk to match its current Author/Title and updates DB paths without changing IDs.
+func (m *Manager) RelocateBookDir(ctx context.Context, bookID string) (*db.Book, error) {
+	m.bookDirMu.Lock()
+	defer m.bookDirMu.Unlock()
+
+	book, err := m.Store.GetBookByID(ctx, bookID)
+	if err != nil || book == nil {
+		return nil, fmt.Errorf("书籍不存在")
+	}
+	if book.Status != "active" {
+		return nil, fmt.Errorf("仅支持对书库中的正常书籍重命名目录")
+	}
+
+	safeAuthor := audio.SanitizePathSegment(book.Author, "未知作者")
+	safeTitle := audio.SanitizePathSegment(book.Title, "未命名有声书")
+	desiredRel := filepath.ToSlash(filepath.Join(safeAuthor, safeTitle))
+	if desiredRel == book.RelDir {
+		return book, nil
+	}
+
+	bookRootNorm := normalizePathForCompare(m.Cfg.BookDir)
+	srcAbs := filepath.Join(m.Cfg.BookDir, filepath.FromSlash(book.RelDir))
+	srcNorm := normalizePathForCompare(srcAbs)
+	if !pathContainsOrEqual(bookRootNorm, srcNorm) || srcNorm == bookRootNorm {
+		return nil, fmt.Errorf("原书籍目录路径异常")
+	}
+	if st, err := os.Stat(srcAbs); err != nil || !st.IsDir() {
+		return nil, fmt.Errorf("原书籍磁盘目录不存在，请先重扫书库")
+	}
+
+	desiredAbs := filepath.Join(m.Cfg.BookDir, filepath.FromSlash(desiredRel))
+	var dstAbs string
+
+	switch {
+	case strings.EqualFold(filepath.Clean(srcAbs), filepath.Clean(desiredAbs)):
+		// Case-only rename on case-insensitive filesystems needs a temporary sibling hop.
+		tmpAbs := UniqueDir(srcAbs + ".renaming")
+		if err := MoveDirSafe(srcAbs, tmpAbs); err != nil {
+			return nil, err
+		}
+		dstAbs = desiredAbs
+		if err := MoveDirSafe(tmpAbs, dstAbs); err != nil {
+			_ = MoveDirSafe(tmpAbs, srcAbs)
+			return nil, err
+		}
+	case pathContainsOrEqual(srcAbs, desiredAbs):
+		// Target sits inside source (e.g. BOOK_DIR/Author -> BOOK_DIR/Author/Title): stage outside srcAbs first.
+		stageAbs := UniqueDir(filepath.Join(m.Cfg.BookDir, ".relocate-"+book.ID))
+		if err := MoveDirSafe(srcAbs, stageAbs); err != nil {
+			return nil, err
+		}
+		dstAbs = UniqueDir(desiredAbs)
+		if err := MoveDirSafe(stageAbs, dstAbs); err != nil {
+			_ = MoveDirSafe(stageAbs, srcAbs)
+			return nil, err
+		}
+	default:
+		dstAbs = UniqueDir(desiredAbs)
+		if err := MoveDirSafe(srcAbs, dstAbs); err != nil {
+			return nil, err
+		}
+	}
+
+	finalRel, err := filepath.Rel(m.Cfg.BookDir, dstAbs)
+	if err != nil {
+		_ = MoveDirSafe(dstAbs, srcAbs)
+		return nil, err
+	}
+	finalRelSlash := filepath.ToSlash(finalRel)
+
+	eps, _, err := m.Store.ListEpisodes(ctx, book.ID, db.EpisodeQuery{Order: "asc"})
+	if err != nil {
+		_ = MoveDirSafe(dstAbs, srcAbs)
+		return nil, err
+	}
+	epRelPaths := make(map[string]string, len(eps))
+	for _, ep := range eps {
+		epRelPaths[ep.ID] = filepath.ToSlash(filepath.Join(finalRelSlash, filepath.Base(ep.RelPath)))
+	}
+
+	if err := m.Store.RelocateBookPaths(ctx, book.ID, finalRelSlash, epRelPaths); err != nil {
+		_ = MoveDirSafe(dstAbs, srcAbs)
+		return nil, err
+	}
+
+	CleanupEmptyParents(filepath.Dir(srcAbs), m.Cfg.BookDir)
+
+	updated, err := m.Store.GetBookByID(ctx, book.ID)
+	if err != nil || updated == nil {
+		return nil, err
+	}
+	_ = WriteBookMetadata(dstAbs, *updated)
+	return updated, nil
+}
+
+// ApplyBookScrape applies a manually selected scraper candidate to an existing book and updates metadata.json + cover, optionally renaming its disk folder.
+func (m *Manager) ApplyBookScrape(ctx context.Context, bookID string, cand scraper.BookCandidate, sc *scraper.Coordinator, renameDir bool) (*db.Book, error) {
 	book, err := m.Store.GetBookByID(ctx, bookID)
 	if err != nil || book == nil {
 		return nil, fmt.Errorf("书籍不存在")
@@ -747,6 +1226,9 @@ func (m *Manager) ApplyBookScrape(ctx context.Context, bookID string, cand scrap
 	}
 	if err := m.Store.UpdateBookMetadata(ctx, *book); err != nil {
 		return nil, err
+	}
+	if renameDir {
+		return m.RelocateBookDir(ctx, bookID)
 	}
 	return m.Store.GetBookByID(ctx, bookID)
 }

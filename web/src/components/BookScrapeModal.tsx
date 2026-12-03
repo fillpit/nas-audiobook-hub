@@ -16,6 +16,7 @@ export function BookScrapeModal({
   const [narrator, setNarrator] = useState('')
   const [loading, setLoading] = useState(false)
   const [applying, setApplying] = useState(false)
+  const [renameDir, setRenameDir] = useState(true)
   const [items, setItems] = useState<BookCandidate[]>([])
   const [error, setError] = useState('')
 
@@ -49,7 +50,7 @@ export function BookScrapeModal({
   const apply = async (cand: BookCandidate) => {
     setApplying(true)
     try {
-      const res = await api.applyBookScrape(book.id, cand)
+      const res = await api.applyBookScrape(book.id, cand, renameDir)
       onApplied(res.book)
       onClose()
     } catch (e) {
@@ -97,6 +98,21 @@ export function BookScrapeModal({
             <Search className="h-4 w-4" />
             <span>{loading ? '搜索中...' : '搜索'}</span>
           </button>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-black/20 px-4 py-2 text-xs">
+          <label className="flex cursor-pointer items-center gap-2 text-slate-300">
+            <input
+              type="checkbox"
+              checked={renameDir}
+              onChange={(e) => setRenameDir(e.target.checked)}
+              className="accent-amber-500"
+            />
+            <span>应用后同步重命名书库磁盘目录（按 作者/书名 整理）</span>
+          </label>
+          <span className="max-w-xs truncate font-mono text-[11px] text-slate-500" title={book.relDir}>
+            当前：{book.relDir}
+          </span>
         </div>
 
         {error && <div className="px-4 pt-3 text-xs text-red-400">{error}</div>}

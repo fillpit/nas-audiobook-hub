@@ -46,6 +46,7 @@ type RuntimeSettings struct {
 	DownloadDirs          []string `json:"downloadDirs"`
 	TransferMode          string   `json:"transferMode"`
 	AbsCompatEnabled      bool     `json:"absCompatEnabled"`
+	PauseUnmatchedScrape  bool     `json:"pauseUnmatchedScrape"`
 }
 
 func DefaultRuntimeSettings() RuntimeSettings {
@@ -56,6 +57,7 @@ func DefaultRuntimeSettings() RuntimeSettings {
 		TrashRetentionDays:    30,
 		TransferMode:          TransferModeMove,
 		AbsCompatEnabled:      true,
+		PauseUnmatchedScrape:  true,
 	}
 }
 

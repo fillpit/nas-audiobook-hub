@@ -84,6 +84,10 @@ func (s *Server) Routes() http.Handler {
 		pr.Get("/scraper/logs", s.handleScrapeLogs)
 
 		pr.Get("/downloads/preview", s.handleDownloadsPreview)
+		pr.Post("/downloads/resolve-scrape", s.handleResolveDownloadScrape)
+		pr.Post("/downloads/resolve-manual", s.handleResolveDownloadManual)
+		pr.Post("/downloads/ignore", s.handleIgnoreDownload)
+		pr.Post("/downloads/retry-reviews", s.handleRetryDownloadReviews)
 		pr.Post("/downloads/reset-processed", s.handleResetProcessedDownloads)
 		pr.Post("/library/rescan", s.handleLibraryRescan)
 
@@ -462,6 +466,7 @@ func (s *Server) handleUpdateBookMetadata(w http.ResponseWriter, r *http.Request
 		Description  string `json:"description"`
 		SkipIntroSec *int   `json:"skipIntroSec"`
 		SkipOutroSec *int   `json:"skipOutroSec"`
+		RenameDir    bool   `json:"renameDir"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
@@ -501,6 +506,15 @@ func (s *Server) handleUpdateBookMetadata(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	if req.RenameDir {
+		relocated, relErr := s.Lib.RelocateBookDir(r.Context(), id)
+		if relErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": relErr.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"book": relocated})
+		return
+	}
 	updated, _ := s.DB.GetBookByID(r.Context(), id)
 	writeJSON(w, http.StatusOK, map[string]any{"book": updated})
 }
@@ -535,12 +549,15 @@ func (s *Server) handleUploadBookCover(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleApplyBookScrape(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	var cand scraper.BookCandidate
-	if err := json.NewDecoder(r.Body).Decode(&cand); err != nil {
+	var req struct {
+		scraper.BookCandidate
+		RenameDir bool `json:"renameDir"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
 		return
 	}
-	book, err := s.Lib.ApplyBookScrape(r.Context(), id, cand, s.Scraper)
+	book, err := s.Lib.ApplyBookScrape(r.Context(), id, req.BookCandidate, s.Scraper, req.RenameDir)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
@@ -653,6 +670,65 @@ func (s *Server) handleDownloadsPreview(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (s *Server) handleResolveDownloadScrape(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SrcDir    string                `json:"srcDir"`
+		Candidate scraper.BookCandidate `json:"candidate"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
+		return
+	}
+	book, err := s.Lib.ResolveDownloadWithCandidate(r.Context(), req.SrcDir, req.Candidate, s.Scraper)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"book": book})
+}
+
+func (s *Server) handleResolveDownloadManual(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SrcDir string `json:"srcDir"`
+		library.ManualArchiveInput
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
+		return
+	}
+	book, err := s.Lib.ResolveDownloadManual(r.Context(), req.SrcDir, req.ManualArchiveInput)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"book": book})
+}
+
+func (s *Server) handleIgnoreDownload(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SrcDir  string `json:"srcDir"`
+		Ignored bool   `json:"ignored"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
+		return
+	}
+	if err := s.Lib.SetDownloadIgnored(r.Context(), req.SrcDir, req.Ignored); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleRetryDownloadReviews(w http.ResponseWriter, r *http.Request) {
+	cleared, err := s.Lib.RetryPendingDownloadReviews(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"cleared": cleared})
+}
+
 func (s *Server) handleResetProcessedDownloads(w http.ResponseWriter, r *http.Request) {
 	cnt, err := s.DB.ClearProcessedDownloads(r.Context())
 	if err != nil {
@@ -744,10 +820,33 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	var req config.RuntimeSettings
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	var rawReq struct {
+		AutoScrapeEnabled     bool     `json:"autoScrapeEnabled"`
+		AutoScrapeIntervalSec int      `json:"autoScrapeIntervalSec"`
+		DirSettleSec          int      `json:"dirSettleSec"`
+		TrashRetentionDays    int      `json:"trashRetentionDays"`
+		DownloadDirs          []string `json:"downloadDirs"`
+		TransferMode          string   `json:"transferMode"`
+		AbsCompatEnabled      bool     `json:"absCompatEnabled"`
+		PauseUnmatchedScrape  *bool    `json:"pauseUnmatchedScrape"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&rawReq); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
 		return
+	}
+	pauseUnmatched := cur.PauseUnmatchedScrape
+	if rawReq.PauseUnmatchedScrape != nil {
+		pauseUnmatched = *rawReq.PauseUnmatchedScrape
+	}
+	req := config.RuntimeSettings{
+		AutoScrapeEnabled:     rawReq.AutoScrapeEnabled,
+		AutoScrapeIntervalSec: rawReq.AutoScrapeIntervalSec,
+		DirSettleSec:          rawReq.DirSettleSec,
+		TrashRetentionDays:    rawReq.TrashRetentionDays,
+		DownloadDirs:          rawReq.DownloadDirs,
+		TransferMode:          rawReq.TransferMode,
+		AbsCompatEnabled:      rawReq.AbsCompatEnabled,
+		PauseUnmatchedScrape:  pauseUnmatched,
 	}
 
 	mode, ok := config.NormalizeTransferMode(req.TransferMode)

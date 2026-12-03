@@ -176,6 +176,23 @@ func (s *Store) migrate(ctx context.Context) error {
 			dst_rel_dir TEXT NOT NULL DEFAULT '',
 			processed_at INTEGER NOT NULL
 		);`,
+		`CREATE TABLE IF NOT EXISTS download_reviews (
+			src_dir TEXT PRIMARY KEY,
+			dir_name TEXT NOT NULL DEFAULT '',
+			download_root TEXT NOT NULL DEFAULT '',
+			file_count INTEGER NOT NULL DEFAULT 0,
+			total_size INTEGER NOT NULL DEFAULT 0,
+			latest_mtime_ns INTEGER NOT NULL DEFAULT 0,
+			status TEXT NOT NULL DEFAULT 'pending',
+			reason TEXT NOT NULL DEFAULT '',
+			guess_title TEXT NOT NULL DEFAULT '',
+			guess_author TEXT NOT NULL DEFAULT '',
+			guess_narrator TEXT NOT NULL DEFAULT '',
+			is_single_file INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_download_reviews_status ON download_reviews(status);`,
 	}
 
 	for _, stmt := range stmts {
@@ -220,6 +237,7 @@ func (s *Store) ensureDefaults(ctx context.Context, cfg config.Config) error {
 		"download_dirs":            string(defaultDirsJSON),
 		"transfer_mode":            cfg.DefaultTransferMode(),
 		"abs_compat_enabled":       fmt.Sprintf("%v", defaults.AbsCompatEnabled),
+		"pause_unmatched_scrape":   fmt.Sprintf("%v", defaults.PauseUnmatchedScrape),
 	}
 	for k, v := range defaultMap {
 		if _, err := s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)`, k, v); err != nil {
@@ -267,6 +285,8 @@ func (s *Store) GetRuntimeSettings(ctx context.Context) (config.RuntimeSettings,
 			}
 		case "abs_compat_enabled":
 			res.AbsCompatEnabled = config.ParseBool(v, res.AbsCompatEnabled)
+		case "pause_unmatched_scrape":
+			res.PauseUnmatchedScrape = config.ParseBool(v, res.PauseUnmatchedScrape)
 		case "download_dirs":
 			var dirs []string
 			if uErr := json.Unmarshal([]byte(v), &dirs); uErr == nil {
@@ -306,6 +326,7 @@ func (s *Store) SaveRuntimeSettings(ctx context.Context, st config.RuntimeSettin
 		"dir_settle_sec":           fmt.Sprintf("%d", maxInt(0, st.DirSettleSec)),
 		"trash_retention_days":     fmt.Sprintf("%d", maxInt(0, st.TrashRetentionDays)),
 		"abs_compat_enabled":       fmt.Sprintf("%v", st.AbsCompatEnabled),
+		"pause_unmatched_scrape":   fmt.Sprintf("%v", st.PauseUnmatchedScrape),
 	}
 	if st.DownloadDirs != nil {
 		b, err := json.Marshal(st.DownloadDirs)

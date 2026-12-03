@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react'
-import { FolderSearch, Play, RefreshCw, RotateCcw } from 'lucide-react'
+import { AlertTriangle, ChevronDown, ChevronRight, EyeOff, FolderSearch, Play, RefreshCw, RotateCcw, Sparkles } from 'lucide-react'
 import {
   api,
   formatBytes,
+  type Book,
   type DownloadPreviewResult,
   type DownloadProcessProgress,
   type ScrapeLog,
 } from '../../api/client'
+import { DownloadResolveModal, type DownloadResolveTarget } from '../../components/DownloadResolveModal'
 
 export function AdminScraperPage() {
   const [preview, setPreview] = useState<DownloadPreviewResult | null>(null)
@@ -14,6 +16,8 @@ export function AdminScraperPage() {
   const [logs, setLogs] = useState<ScrapeLog[]>([])
   const [loading, setLoading] = useState(true)
   const [msg, setMsg] = useState('')
+  const [resolveTarget, setResolveTarget] = useState<DownloadResolveTarget | null>(null)
+  const [showIgnored, setShowIgnored] = useState(false)
 
   const loadAll = async () => {
     setLoading(true)
@@ -54,14 +58,45 @@ export function AdminScraperPage() {
     }
   }
 
+  const retryPendingReviews = async () => {
+    setMsg('')
+    try {
+      const res = await api.retryDownloadReviews()
+      const trig = await api.triggerDownloads(false)
+      setProgress(trig.progress)
+      setMsg(`已重置 ${res.cleared} 条待确认目录并开始重新刮削`)
+      void loadAll()
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : '重试失败')
+    }
+  }
+
+  const toggleIgnore = async (srcDir: string, ignored: boolean) => {
+    setMsg('')
+    try {
+      await api.setDownloadIgnored(srcDir, ignored)
+      setMsg(ignored ? '已忽略该目录（可在下方已忽略列表中恢复）' : '已恢复到待入库列表')
+      void loadAll()
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : '操作失败')
+    }
+  }
+
   const resetProcessed = async () => {
     const res = await api.resetProcessedDownloads()
     setMsg(`已清除 ${res.cleared} 条复制模式去重记录`)
     void loadAll()
   }
 
+  const onResolvedBook = (book: Book) => {
+    setMsg(`《${book.title}》已归档至 ${book.relDir}`)
+    void loadAll()
+  }
+
   const pct =
     progress && progress.total > 0 ? Math.min(100, Math.round((progress.processed / progress.total) * 100)) : 0
+  const reviewItems = preview?.reviewItems || []
+  const ignoredItems = preview?.ignoredItems || []
 
   return (
     <div className="space-y-6">
@@ -120,10 +155,95 @@ export function AdminScraperPage() {
             </span>
             <span className="text-slate-400">
               {progress.processed} / {progress.total} ({pct}%)
+              {progress.paused > 0 ? ` · 暂停待确认 ${progress.paused}` : ''}
             </span>
           </div>
           <div className="h-2 overflow-hidden rounded-full bg-white/10">
             <div className="h-full bg-amber-500 transition-all" style={{ width: `${pct}%` }} />
+          </div>
+        </div>
+      )}
+
+      {/* Pending Manual Review Queue */}
+      {reviewItems.length > 0 && (
+        <div className="rounded-2xl border border-amber-500/35 bg-[#141923] p-5">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-semibold text-amber-300">
+              <AlertTriangle className="h-4 w-4 text-amber-400" />
+              <span>待人工确认（{reviewItems.length}）</span>
+              <span className="text-xs font-normal text-slate-400">
+                以下目录未能自动匹配元数据，文件已安全保留在原下载目录
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={progress?.running}
+              onClick={() => void retryPendingReviews()}
+              className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/15 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>全部重刮</span>
+            </button>
+          </div>
+
+          <div className="space-y-2">
+            {reviewItems.map((it) => (
+              <div
+                key={it.srcDir}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/20 bg-black/30 px-4 py-3 text-xs"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="truncate font-semibold text-white">
+                      {it.guessTitle || it.displayName || it.dirName}
+                    </span>
+                    {it.guessAuthor && (
+                      <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-slate-300">
+                        作者：{it.guessAuthor}
+                      </span>
+                    )}
+                    {it.guessNarrator && (
+                      <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-slate-300">
+                        播讲：{it.guessNarrator}
+                      </span>
+                    )}
+                    <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-300">
+                      {it.episodeCount} 集 · {formatBytes(it.totalSize)}
+                    </span>
+                  </div>
+                  <div className="mt-1 text-[11px] text-amber-200/80">{it.reason}</div>
+                  <div className="mt-0.5 truncate font-mono text-[11px] text-slate-500">{it.srcDir}</div>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setResolveTarget({
+                        srcDir: it.srcDir,
+                        dirName: it.dirName,
+                        displayName: it.displayName,
+                        guessTitle: it.guessTitle,
+                        guessAuthor: it.guessAuthor,
+                        guessNarrator: it.guessNarrator,
+                        reason: it.reason,
+                      })
+                    }
+                    className="flex cursor-pointer items-center gap-1 rounded-lg bg-amber-500 px-3 py-1.5 font-semibold text-slate-950 hover:bg-amber-400"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span>匹配 / 手工归档</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void toggleIgnore(it.srcDir, true)}
+                    className="flex cursor-pointer items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-slate-300 hover:bg-white/10"
+                  >
+                    <EyeOff className="h-3.5 w-3.5" />
+                    <span>忽略</span>
+                  </button>
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       )}
@@ -137,7 +257,8 @@ export function AdminScraperPage() {
           </div>
           <div className="text-xs text-slate-400">
             转移模式：{preview?.transferMode === 'copy' ? '复制保留源文件' : '移动归档'} · 防抖窗口：
-            {preview?.dirSettleSec ?? 15} 秒
+            {preview?.dirSettleSec ?? 15} 秒 ·{' '}
+            {preview?.pauseUnmatchedScrape ? '未匹配暂停待确认' : '未匹配按本地名归档'}
             {(preview?.skippedProcessedCount || 0) > 0 && ` · 已跳过重复 ${preview?.skippedProcessedCount} 本`}
           </div>
         </div>
@@ -155,9 +276,16 @@ export function AdminScraperPage() {
                 key={it.srcDir}
                 className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/8 bg-black/25 px-4 py-3 text-xs"
               >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="truncate font-semibold text-white">{it.guessTitle}</span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="truncate font-semibold text-white">
+                      {it.guessTitle || it.displayName || it.dirName}
+                    </span>
+                    {it.guessAuthor && (
+                      <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-slate-300">
+                        作者：{it.guessAuthor}
+                      </span>
+                    )}
                     {it.guessNarrator && (
                       <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-slate-300">
                         播讲：{it.guessNarrator}
@@ -171,15 +299,83 @@ export function AdminScraperPage() {
                   </div>
                   <div className="mt-1 truncate font-mono text-[11px] text-slate-500">{it.srcDir}</div>
                 </div>
-                <div className="shrink-0 text-right text-slate-400">
-                  <div>{it.episodeCount} 集</div>
-                  <div className="text-[11px] text-slate-500">{formatBytes(it.totalSize)}</div>
+                <div className="flex shrink-0 items-center gap-3">
+                  <div className="text-right text-slate-400">
+                    <div>{it.episodeCount} 集</div>
+                    <div className="text-[11px] text-slate-500">{formatBytes(it.totalSize)}</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setResolveTarget({
+                        srcDir: it.srcDir,
+                        dirName: it.dirName,
+                        displayName: it.displayName,
+                        guessTitle: it.guessTitle,
+                        guessAuthor: it.guessAuthor,
+                        guessNarrator: it.guessNarrator,
+                      })
+                    }
+                    className="cursor-pointer rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-slate-200 hover:bg-white/10"
+                  >
+                    手动归档
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void toggleIgnore(it.srcDir, true)}
+                    className="cursor-pointer rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-slate-400 hover:bg-white/10 hover:text-slate-200"
+                  >
+                    忽略
+                  </button>
                 </div>
               </div>
             ))}
           </div>
         )}
       </div>
+
+      {/* Ignored Directories */}
+      {ignoredItems.length > 0 && (
+        <div className="rounded-2xl border border-white/8 bg-[#141923] p-5">
+          <button
+            type="button"
+            onClick={() => setShowIgnored((v) => !v)}
+            className="flex w-full cursor-pointer items-center justify-between text-left text-sm font-semibold text-slate-300 hover:text-white"
+          >
+            <span className="flex items-center gap-2">
+              {showIgnored ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+              <span>已忽略目录（{ignoredItems.length}）</span>
+            </span>
+            <span className="text-xs font-normal text-slate-500">点击展开或恢复自动整理</span>
+          </button>
+
+          {showIgnored && (
+            <div className="mt-3 space-y-2">
+              {ignoredItems.map((it) => (
+                <div
+                  key={it.srcDir}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/8 bg-black/20 px-4 py-2.5 text-xs"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate font-medium text-slate-300">{it.displayName || it.dirName}</div>
+                    <div className="mt-0.5 truncate font-mono text-[11px] text-slate-500">{it.srcDir}</div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <span className="text-slate-500">{it.episodeCount} 集</span>
+                    <button
+                      type="button"
+                      onClick={() => void toggleIgnore(it.srcDir, false)}
+                      className="cursor-pointer rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-slate-200 hover:bg-white/10"
+                    >
+                      恢复
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Scrape Logs */}
       <div className="rounded-2xl border border-white/8 bg-[#141923] p-5">
@@ -213,12 +409,18 @@ export function AdminScraperPage() {
                         className={`rounded px-1.5 py-0.5 text-[10px] ${
                           l.status === 'matched'
                             ? 'bg-emerald-500/15 text-emerald-300'
-                            : l.status === 'failed'
-                              ? 'bg-red-500/15 text-red-300'
-                              : 'bg-amber-500/15 text-amber-300'
+                            : l.status === 'manual'
+                              ? 'bg-sky-500/15 text-sky-300'
+                              : l.status === 'needs_review'
+                                ? 'bg-orange-500/20 text-orange-300'
+                                : l.status === 'failed'
+                                  ? 'bg-red-500/15 text-red-300'
+                                  : 'bg-amber-500/15 text-amber-300'
                         }`}
                       >
-                        {l.status} {l.source ? `(${l.source})` : ''}
+                        {l.status === 'needs_review'
+                          ? '待人工确认'
+                          : `${l.status}${l.source ? ` (${l.source})` : ''}`}
                       </span>
                     </td>
                     <td className="py-2.5 text-slate-400">{l.message}</td>
@@ -229,6 +431,12 @@ export function AdminScraperPage() {
           </div>
         )}
       </div>
+
+      <DownloadResolveModal
+        target={resolveTarget}
+        onClose={() => setResolveTarget(null)}
+        onResolved={onResolvedBook}
+      />
     </div>
   )
 }

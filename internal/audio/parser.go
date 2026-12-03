@@ -38,12 +38,33 @@ var (
 	reURLOrSite      = regexp.MustCompile(`(?i)(?:https?://)?(?:www\.)?[a-z0-9\-]+\.(?:com|cn|net|org|top|vip)`)
 	reDirSuffixNoise = regexp.MustCompile(`(?i)(?:[-_\s]*(?:全集|完结版|完整版|有声小说|有声书|mp3|m4a))+$`)
 
+	reDirEpCountBracket = regexp.MustCompile(`[\[\(（【]\s*(?:共|全)?\s*\d{1,5}\s*[回集章讲节话期](?:完|完结)?\s*[\]\)）】]|[\[\(（【]\s*(?:共|全)\s*\d{1,5}\s*[部卷册]?\s*(?:完|完结)?\s*[\]\)）】]`)
+	reDirEpCountSuffix  = regexp.MustCompile(`([-_\s]+(?:共|全)?\s*\d{1,5}\s*[回集章讲节话期](?:完|完结)?)($|[-_\s.])`)
+
 	reNarratorParen  = regexp.MustCompile(`[\(（【\[]\s*([^\(（【\[\)）】\]]{1,24}?)\s*(?:演播|播讲|主播|配音|朗读|播音|有声)\s*[\)）】\]]`)
 	reNarratorField  = regexp.MustCompile(`(?:演播|播讲|主播|配音|朗读)\s*[:：]\s*([^\s\-_|/\\(\)（）【】\[\]]{1,24})`)
+	reNarratorPrefix = regexp.MustCompile(`(?:^|[-_\s]+)(?:演播|播讲|主播|配音|朗读)\s*[:：]?\s*([^\s\-_|/\\(\)（）【】\[\].]{2,20})`)
 	reNarratorSuffix = regexp.MustCompile(`[-_\s]+([^\s\-_]{2,16}?)(?:演播|播讲|主播|配音|朗读)$`)
+	reTrailingParen  = regexp.MustCompile(`\s*[\(（]\s*([^\(\)（）]{2,8})\s*[\)）]\s*$`)
+	reNonPersonParen = regexp.MustCompile(`(?i)(?:季|部|卷|集|回|册|上|中|下|全|完|版|合集|精校|未删减|有声|广播剧|多人|单播|双播|配音|演播|播讲|原著|作者)`)
 
 	reAuthorParen = regexp.MustCompile(`[\(（【\[]\s*([^\(（【\[\)）】\]]{1,24}?)\s*(?:著|原著)\s*[\)）】\]]`)
 	reAuthorField = regexp.MustCompile(`(?:作者|原著)\s*[:：]\s*([^\s\-_|/\\(\)（）【】\[\]]{1,24})`)
+
+	reDotReleaseHint = regexp.MustCompile(`(?i)(?:^|\.)(?:(?:19|20)\d{2}|aac|mp3|m4a|m4b|flac|ogg|opus|wma|\d+(?:[~-]\d+)?k(?:bps)?|(?:演播|播讲|主播|配音|朗读)[^.]{1,24})(?:\.|$)`)
+	reTechYear       = regexp.MustCompile(`^(?:19|20)\d{2}$`)
+	reTechCodec      = regexp.MustCompile(`(?i)^(?:aac|mp3|m4a|m4b|flac|ogg|opus|wma|alac|wav|ape|ac3|dts|mono|stereo|hires|hq|sq)$`)
+	reTechBitrate    = regexp.MustCompile(`(?i)^(?:\d+(?:[~-]\d+)?k(?:bps)?|\d+(?:\.\d+)?khz|\d+bit)$`)
+	reTechEpCount    = regexp.MustCompile(`^(?:共|全)?\d{1,5}[回集章讲节话期](?:完|完结)?$`)
+	reDotNarrPref    = regexp.MustCompile(`^(?:演播|播讲|主播|配音|朗读)[:：\s]*(.+)$`)
+	reDotNarrSuff    = regexp.MustCompile(`^(.{2,16}?)(?:演播|播讲|主播|配音|朗读)$`)
+	reDotAuthorPref  = regexp.MustCompile(`^(?:作者|原著)[:：\s]*(.+)$`)
+	reDotAuthorSuff  = regexp.MustCompile(`^(.{2,16}?)(?:著|原著)$`)
+	reShortAsciiTag  = regexp.MustCompile(`^[A-Za-z0-9_-]{1,8}$`)
+
+	reGenericSeasonZH  = regexp.MustCompile(`^第\s*[0-9零〇一二两三四五六七八九十百千万]+\s*[季部卷辑篇册期](?:[\s\-_·|｜:：].*)?$`)
+	reGenericSeasonEN  = regexp.MustCompile(`(?i)^(?:season|vol|volume|part|book|cd|disc|disk)\s*0*\d+(?:[\s\-_·|｜:：].*)?$`)
+	reGenericSeasonSub = regexp.MustCompile(`^(?:上[部卷册篇]|中[部卷册篇]|下[部卷册篇]|全集|音频|正片|番外)$`)
 
 	reEpWatermark = regexp.MustCompile(`(?i)[\[\(【][^\]\)】]*(?:喜马拉雅|懒人听书|蜻蜓\s*fm|公众号|免费|试听|关注|www\.|\.com|\.cn|\.net|mp3|m4a|320k|128k)[^\]\)】]*[\]\)】]`)
 
@@ -58,11 +79,43 @@ var (
 	reSubOrder = regexp.MustCompile(`(?:[\(（\[【\s\-_]|^)([上中下])(?:集|篇|部|卷)?(?:[\)）\]】\s]|$)`)
 )
 
+// IsGenericSeasonDirName reports whether name looks like a generic season/part/disc subfolder without a book title.
+func IsGenericSeasonDirName(name string) bool {
+	s := strings.TrimSpace(FixMojibake(name))
+	if s == "" {
+		return false
+	}
+	return reGenericSeasonZH.MatchString(s) || reGenericSeasonEN.MatchString(s) || reGenericSeasonSub.MatchString(s)
+}
+
+// ParseBookDirWithParent parses a directory name and falls back to its parent directory when the folder is a generic season/part name.
+func ParseBookDirWithParent(dirName, parentDirName string) (ParsedBookName, bool) {
+	if !IsGenericSeasonDirName(dirName) {
+		return ParseBookDirName(dirName), false
+	}
+	cleanSub := strings.TrimSpace(FixMojibake(dirName))
+	if parent := strings.TrimSpace(FixMojibake(parentDirName)); parent != "" && !IsGenericSeasonDirName(parent) {
+		parentParsed := ParseBookDirName(parent)
+		if parentParsed.Title != "" {
+			parentParsed.Title = strings.TrimSpace(parentParsed.Title + " " + cleanSub)
+			return parentParsed, false
+		}
+	}
+	return ParseBookDirName(dirName), true
+}
+
 // ParseBookDirName extracts clean book title, author, and narrator from a directory name.
 func ParseBookDirName(dirName string) ParsedBookName {
 	s := strings.TrimSpace(FixMojibake(dirName))
 	s = reURLOrSite.ReplaceAllString(s, " ")
 	s = reDirPlatformTag.ReplaceAllString(s, " ")
+	s = reDirEpCountBracket.ReplaceAllString(s, " ")
+
+	if strings.Count(s, ".") >= 2 && reDotReleaseHint.MatchString(s) {
+		if parsed, ok := parseDotReleaseBookName(s); ok {
+			return parsed
+		}
+	}
 
 	var narrator, author string
 
@@ -83,13 +136,34 @@ func ParseBookDirName(dirName string) ParsedBookName {
 	}
 
 	s = reMultiSpace.ReplaceAllString(strings.TrimSpace(s), " ")
+	s = reDirEpCountSuffix.ReplaceAllString(s, "$2")
 	s = reDirSuffixNoise.ReplaceAllString(s, "")
 	s = strings.Trim(s, " -_·|")
+
+	if narrator == "" {
+		if m := reNarratorPrefix.FindStringSubmatch(s); len(m) == 2 {
+			candNarr := strings.TrimSpace(m[1])
+			if candNarr != "" && candNarr != s {
+				narrator = candNarr
+				s = strings.TrimSpace(strings.Replace(s, m[0], " ", 1))
+			}
+		}
+	}
 
 	if narrator == "" {
 		if m := reNarratorSuffix.FindStringSubmatch(s); len(m) == 2 {
 			narrator = strings.TrimSpace(m[1])
 			s = strings.TrimSpace(strings.TrimSuffix(s, m[0]))
+		}
+	}
+
+	if narrator == "" {
+		if m := reTrailingParen.FindStringSubmatch(s); len(m) == 2 {
+			candNarr := strings.TrimSpace(m[1])
+			if isLikelyPersonParen(candNarr) {
+				narrator = candNarr
+				s = strings.TrimSpace(strings.TrimSuffix(s, m[0]))
+			}
 		}
 	}
 
@@ -108,6 +182,8 @@ func ParseBookDirName(dirName string) ParsedBookName {
 		}
 	}
 
+	s = reMultiSpace.ReplaceAllString(strings.TrimSpace(s), " ")
+	s = strings.Trim(s, " -_·|")
 	if s == "" {
 		s = strings.TrimSpace(dirName)
 	}
@@ -116,6 +192,76 @@ func ParseBookDirName(dirName string) ParsedBookName {
 		Author:   strings.TrimSpace(author),
 		Narrator: strings.TrimSpace(narrator),
 	}
+}
+
+func parseDotReleaseBookName(s string) (ParsedBookName, bool) {
+	parts := strings.Split(s, ".")
+	var author, narrator string
+	var rest []string
+	seenTech := false
+
+	for _, raw := range parts {
+		tok := strings.TrimSpace(raw)
+		if tok == "" {
+			continue
+		}
+		if reTechYear.MatchString(tok) || reTechCodec.MatchString(tok) || reTechBitrate.MatchString(tok) || reTechEpCount.MatchString(tok) {
+			seenTech = true
+			continue
+		}
+		if seenTech && reShortAsciiTag.MatchString(tok) {
+			continue
+		}
+		if m := reDotNarrPref.FindStringSubmatch(tok); len(m) == 2 {
+			narrator = strings.TrimSpace(m[1])
+			continue
+		}
+		if m := reDotNarrSuff.FindStringSubmatch(tok); len(m) == 2 {
+			narrator = strings.TrimSpace(m[1])
+			continue
+		}
+		if m := reDotAuthorPref.FindStringSubmatch(tok); len(m) == 2 {
+			author = strings.TrimSpace(m[1])
+			continue
+		}
+		if m := reDotAuthorSuff.FindStringSubmatch(tok); len(m) == 2 {
+			author = strings.TrimSpace(m[1])
+			continue
+		}
+		rest = append(rest, tok)
+	}
+
+	if len(rest) == 0 {
+		return ParsedBookName{}, false
+	}
+	title := strings.TrimSpace(rest[0])
+	if author == "" && len(rest) >= 2 {
+		candAuthor := strings.TrimSpace(rest[1])
+		if runeLen(candAuthor) >= 2 && runeLen(candAuthor) <= 16 && !containsDigit(candAuthor) {
+			author = candAuthor
+		}
+	}
+	if title == "" {
+		return ParsedBookName{}, false
+	}
+	return ParsedBookName{
+		Title:    title,
+		Author:   strings.TrimSpace(author),
+		Narrator: strings.TrimSpace(narrator),
+	}, true
+}
+
+func isLikelyPersonParen(s string) bool {
+	if s == "" || containsDigit(s) || reNonPersonParen.MatchString(s) {
+		return false
+	}
+	for _, r := range s {
+		if unicode.IsPunct(r) || unicode.IsSymbol(r) || unicode.IsSpace(r) {
+			return false
+		}
+	}
+	l := runeLen(s)
+	return l >= 2 && l <= 8
 }
 
 // ParseChineseNumber parses Arabic or Chinese numeral strings (e.g. "十二", "一百零五", "123") into an integer.

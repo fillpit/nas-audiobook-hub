@@ -21,6 +21,7 @@ export function BookEditModal({
   const [description, setDescription] = useState('')
   const [skipIntroSec, setSkipIntroSec] = useState(0)
   const [skipOutroSec, setSkipOutroSec] = useState(0)
+  const [renameDir, setRenameDir] = useState(false)
   const [saving, setSaving] = useState(false)
   const [err, setErr] = useState('')
 
@@ -36,10 +37,17 @@ export function BookEditModal({
     setDescription(book.description)
     setSkipIntroSec(book.skipIntroSec || 0)
     setSkipOutroSec(book.skipOutroSec || 0)
+    setRenameDir(false)
     setErr('')
   }, [book?.id])
 
   if (!book) return null
+
+  const cleanSeg = (s: string, fallback: string) => {
+    const t = s.trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/^[. ]+|[. ]+$/g, '')
+    return t || fallback
+  }
+  const targetRelDir = `${cleanSeg(author || '未知作者', '未知作者')}/${cleanSeg(title, '未命名有声书')}`
 
   const save = async () => {
     setSaving(true)
@@ -56,6 +64,7 @@ export function BookEditModal({
         description,
         skipIntroSec,
         skipOutroSec,
+        renameDir,
       })
       onSaved(res.book)
       onClose()
@@ -172,6 +181,24 @@ export function BookEditModal({
               className="w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-white"
             />
           </label>
+
+          <div className="rounded-xl border border-white/10 bg-black/20 p-3 space-y-1.5">
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-200">
+              <input
+                type="checkbox"
+                checked={renameDir}
+                onChange={(e) => setRenameDir(e.target.checked)}
+                className="accent-amber-500"
+              />
+              <span>保存时同步重命名书库磁盘目录</span>
+            </label>
+            <div className="truncate font-mono text-[11px] text-slate-500">当前：{book.relDir}</div>
+            {targetRelDir === book.relDir ? (
+              <div className="text-[11px] text-emerald-400/80">当前目录已与作者/书名一致</div>
+            ) : (
+              <div className="truncate font-mono text-[11px] text-amber-300/90">目标：{targetRelDir}</div>
+            )}
+          </div>
 
           <div className="flex items-center justify-between rounded-xl border border-white/10 bg-black/20 p-3">
             <span className="text-xs text-slate-400">上传自定义封面（JPG / PNG / WebP）</span>
