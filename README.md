@@ -21,10 +21,11 @@
 ## 快速启动
 
 ### 方式一：NAS Docker Compose 部署
-修改 `docker-compose.yml` 中的宿主机目录映射及 `PUID` / `PGID` / `UMASK` 后运行：
+默认直接拉取 GitHub Container Registry（GHCR）的多架构预构建镜像（支持 `linux/amd64` 与 `linux/arm64`，`latest` 为最新稳定版，`dev` 为最新开发版）。修改 `docker-compose.yml` 中的宿主机目录映射及 `PUID` / `PGID` / `UMASK` 后运行：
 ```bash
-docker compose up -d --build
+docker compose up -d
 ```
+如需从本地源码构建，可在 `docker-compose.yml` 中注释 `image` 并取消 `build: .` 的注释后执行 `docker compose up -d --build`。
 
 ### 方式二：本地构建单二进制运行
 ```bash
@@ -105,3 +106,14 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o bin
 curl http://localhost:4534/healthz
 curl http://localhost:4534/ping
 ```
+
+---
+
+## 自动化镜像构建与发版
+
+仓库已配置 GitHub Actions 多架构（`linux/amd64`、`linux/arm64`）自动化构建流水线，通过测试门禁（前端构建 + `go vet` + `go test`）后自动推送至 `ghcr.io/fillpit/nas-audiobook-hub`：
+
+- **开发版（`dev`）**：推送代码到 `main` 分支（忽略纯文档等非代码改动）自动构建并推送 `:dev` 与 `:sha-<短哈希>`；Pull Request 到 `main` 时仅运行测试与校验，不推送镜像。
+- **正式版（`latest`）**：推送 `v*` 标签（例如 `git tag v1.0.0 && git push origin v1.0.0`）或在 GitHub 创建 Release 时自动构建并推送 `:latest`、`:1.0.0` 与 `:1.0`；若为预发布标签（如 `v1.0.0-beta.1`），仅推送对应版本标签，不会覆盖 `:latest`。
+
+> **提示**：首次推送镜像后，请前往 GitHub 仓库右侧 **Packages -> `nas-audiobook-hub` -> Package settings**，将包可见性设为 **Public**，以便 NAS 设备无需登录即可直接拉取。

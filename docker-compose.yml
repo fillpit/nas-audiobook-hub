@@ -1,6 +1,11 @@
 services:
   storyhub:
-    build: .
+    # 默认拉取 GitHub Container Registry 多架构预构建稳定版镜像（支持 amd64 / arm64）
+    image: ghcr.io/fillpit/nas-audiobook-hub:latest
+    # 如需体验最新开发版，可改用：
+    # image: ghcr.io/fillpit/nas-audiobook-hub:dev
+    # 如需从本地源码构建，请注释上面的 image 并取消下一行注释：
+    # build: .
     container_name: storyhub
     restart: unless-stopped
     ports:
