@@ -19,10 +19,13 @@ type DoubanClient struct {
 
 func NewDoubanClient() *DoubanClient {
 	return &DoubanClient{
-		http:    &http.Client{Timeout: 8 * time.Second},
+		http:    &http.Client{Timeout: 6 * time.Second},
 		baseURL: "https://book.douban.com",
 	}
 }
+
+func (c *DoubanClient) ID() string   { return "douban" }
+func (c *DoubanClient) Name() string { return "豆瓣读书" }
 
 type doubanSuggestItem struct {
 	ID         string `json:"id"`
@@ -34,17 +37,18 @@ type doubanSuggestItem struct {
 	Type       string `json:"type"`
 }
 
-func (c *DoubanClient) Search(ctx context.Context, query string, limit int) ([]BookCandidate, error) {
+func (c *DoubanClient) Search(ctx context.Context, q SearchQuery) ([]BookCandidate, error) {
+	limit := q.Limit
 	if limit <= 0 {
 		limit = 5
 	}
 	base := strings.TrimRight(c.baseURL, "/")
-	u := fmt.Sprintf("%s/j/subject_suggest?q=%s", base, url.QueryEscape(query))
+	u := fmt.Sprintf("%s/j/subject_suggest?q=%s", base, url.QueryEscape(q.Title))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+	req.Header.Set("User-Agent", defaultBrowserUA)
 	req.Header.Set("Referer", "https://book.douban.com/")
 
 	resp, err := c.http.Do(req)

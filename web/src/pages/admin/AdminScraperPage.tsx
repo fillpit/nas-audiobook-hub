@@ -104,7 +104,7 @@ export function AdminScraperPage() {
         <div>
           <h2 className="text-2xl font-bold text-white">整理刮削中心</h2>
           <p className="mt-1 text-xs text-slate-400">
-            整书目录防抖检测 · 中文集数自然排序 · 多源元数据刮削（喜马拉雅 / Apple Books / 豆瓣）
+            整书目录防抖检测 · 中文集数自然排序 · 多源并发刮削（可在系统设置中按需开关）
           </p>
         </div>
 

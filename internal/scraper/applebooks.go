@@ -18,10 +18,13 @@ type AppleBooksClient struct {
 
 func NewAppleBooksClient() *AppleBooksClient {
 	return &AppleBooksClient{
-		http:    &http.Client{Timeout: 8 * time.Second},
+		http:    &http.Client{Timeout: 6 * time.Second},
 		baseURL: "https://itunes.apple.com",
 	}
 }
+
+func (c *AppleBooksClient) ID() string   { return "applebooks" }
+func (c *AppleBooksClient) Name() string { return "Apple Books" }
 
 type itunesBookResp struct {
 	ResultCount int `json:"resultCount"`
@@ -39,9 +42,14 @@ type itunesBookResp struct {
 	} `json:"results"`
 }
 
-func (c *AppleBooksClient) Search(ctx context.Context, query string, limit int) ([]BookCandidate, error) {
+func (c *AppleBooksClient) Search(ctx context.Context, q SearchQuery) ([]BookCandidate, error) {
+	limit := q.Limit
 	if limit <= 0 {
 		limit = 5
+	}
+	query := q.Title
+	if q.Author != "" {
+		query = q.Author + " " + q.Title
 	}
 	var all []BookCandidate
 	for _, mediaType := range []string{"audiobook", "ebook"} {

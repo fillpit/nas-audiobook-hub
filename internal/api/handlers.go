@@ -604,22 +604,38 @@ func (s *Server) handleScraperSearch(w http.ResponseWriter, r *http.Request) {
 		title = strings.TrimSpace(q.Get("q"))
 	}
 	if title == "" {
-		writeJSON(w, http.StatusOK, map[string]any{"items": []any{}})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"items":          []any{},
+			"queriedSources": []string{},
+		})
 		return
 	}
 	if s.Scraper == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"items": []any{}})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"items":          []any{},
+			"queriedSources": []string{},
+		})
 		return
 	}
-	items, err := s.Scraper.SearchCandidates(r.Context(), title, q.Get("author"), q.Get("narrator"))
+	if s.DB != nil {
+		if st, err := s.DB.GetRuntimeSettings(r.Context()); err == nil {
+			s.Scraper.SetEnabledSources(st.ScraperSources)
+		}
+	}
+	var sourceFilter []string
+	if rawSources := strings.TrimSpace(q.Get("sources")); rawSources != "" {
+		for _, part := range strings.Split(rawSources, ",") {
+			if t := strings.TrimSpace(part); t != "" {
+				sourceFilter = append(sourceFilter, t)
+			}
+		}
+	}
+	rep, err := s.Scraper.SearchWithReport(r.Context(), title, q.Get("author"), q.Get("narrator"), sourceFilter)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	if items == nil {
-		items = []scraper.BookCandidate{}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeJSON(w, http.StatusOK, rep)
 }
 
 func (s *Server) handleScraperStatus(w http.ResponseWriter, r *http.Request) {
@@ -806,11 +822,12 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	requireWritable := st.TransferMode != config.TransferModeCopy
 	statuses := library.CheckDownloadDirStatuses(st.DownloadDirs, requireWritable)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"settings":            st,
-		"downloadDirStatuses": statuses,
-		"bookDir":             s.Cfg.BookDir,
-		"dataDir":             s.Cfg.DataDir,
-		"port":                s.Cfg.Port,
+		"settings":             st,
+		"downloadDirStatuses":  statuses,
+		"scraperSourceCatalog": scraper.AllSources(),
+		"bookDir":              s.Cfg.BookDir,
+		"dataDir":              s.Cfg.DataDir,
+		"port":                 s.Cfg.Port,
 	})
 }
 
@@ -821,14 +838,15 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var rawReq struct {
-		AutoScrapeEnabled     bool     `json:"autoScrapeEnabled"`
-		AutoScrapeIntervalSec int      `json:"autoScrapeIntervalSec"`
-		DirSettleSec          int      `json:"dirSettleSec"`
-		TrashRetentionDays    int      `json:"trashRetentionDays"`
-		DownloadDirs          []string `json:"downloadDirs"`
-		TransferMode          string   `json:"transferMode"`
-		AbsCompatEnabled      bool     `json:"absCompatEnabled"`
-		PauseUnmatchedScrape  *bool    `json:"pauseUnmatchedScrape"`
+		AutoScrapeEnabled     bool      `json:"autoScrapeEnabled"`
+		AutoScrapeIntervalSec int       `json:"autoScrapeIntervalSec"`
+		DirSettleSec          int       `json:"dirSettleSec"`
+		TrashRetentionDays    int       `json:"trashRetentionDays"`
+		DownloadDirs          []string  `json:"downloadDirs"`
+		TransferMode          string    `json:"transferMode"`
+		AbsCompatEnabled      bool      `json:"absCompatEnabled"`
+		PauseUnmatchedScrape  *bool     `json:"pauseUnmatchedScrape"`
+		ScraperSources        *[]string `json:"scraperSources"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&rawReq); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
@@ -837,6 +855,10 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 	pauseUnmatched := cur.PauseUnmatchedScrape
 	if rawReq.PauseUnmatchedScrape != nil {
 		pauseUnmatched = *rawReq.PauseUnmatchedScrape
+	}
+	scraperSources := cur.ScraperSources
+	if rawReq.ScraperSources != nil {
+		scraperSources = config.NormalizeScraperSources(*rawReq.ScraperSources)
 	}
 	req := config.RuntimeSettings{
 		AutoScrapeEnabled:     rawReq.AutoScrapeEnabled,
@@ -847,6 +869,7 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 		TransferMode:          rawReq.TransferMode,
 		AbsCompatEnabled:      rawReq.AbsCompatEnabled,
 		PauseUnmatchedScrape:  pauseUnmatched,
+		ScraperSources:        scraperSources,
 	}
 
 	mode, ok := config.NormalizeTransferMode(req.TransferMode)
@@ -871,6 +894,9 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	saved, _ := s.DB.GetRuntimeSettings(r.Context())
+	if s.Scraper != nil {
+		s.Scraper.SetEnabledSources(saved.ScraperSources)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"settings":            saved,
 		"downloadDirStatuses": library.CheckDownloadDirStatuses(saved.DownloadDirs, requireWritable),

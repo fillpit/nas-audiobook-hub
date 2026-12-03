@@ -185,6 +185,28 @@ export interface BookCandidate {
   confidence: number
 }
 
+export interface ScraperSourceInfo {
+  id: string
+  name: string
+  description: string
+  category: string
+}
+
+const SCRAPER_SOURCE_LABELS: Record<string, string> = {
+  ximalaya: '喜马拉雅',
+  dedao: '得到',
+  qingting: '蜻蜓 FM',
+  fandeng: '樊登读书',
+  maoer: '猫耳 FM',
+  lanren: '懒人听书',
+  douban: '豆瓣读书',
+  applebooks: 'Apple Books',
+}
+
+export function scraperSourceLabel(source: string): string {
+  return SCRAPER_SOURCE_LABELS[source] || source
+}
+
 export interface RuntimeSettings {
   autoScrapeEnabled: boolean
   autoScrapeIntervalSec: number
@@ -194,6 +216,7 @@ export interface RuntimeSettings {
   transferMode: 'move' | 'copy'
   absCompatEnabled: boolean
   pauseUnmatchedScrape: boolean
+  scraperSources: string[]
 }
 
 export interface DownloadDirStatus {
@@ -367,11 +390,16 @@ export const api = {
       body: JSON.stringify({ bookIds }),
     }),
 
-  scraperSearch: (title: string, author = '', narrator = '') => {
+  scraperSearch: (title: string, author = '', narrator = '', sources?: string[]) => {
     const sp = new URLSearchParams({ title })
     if (author) sp.set('author', author)
     if (narrator) sp.set('narrator', narrator)
-    return request<{ items: BookCandidate[] }>(`/scraper/search?${sp.toString()}`)
+    if (sources && sources.length > 0) sp.set('sources', sources.join(','))
+    return request<{
+      items: BookCandidate[]
+      queriedSources?: string[]
+      sourceErrors?: Record<string, string>
+    }>(`/scraper/search?${sp.toString()}`)
   },
   scraperStatus: () => request<DownloadProcessProgress>('/scraper/status'),
   triggerDownloads: (sync = false) =>
@@ -433,6 +461,7 @@ export const api = {
     request<{
       settings: RuntimeSettings
       downloadDirStatuses: DownloadDirStatus[]
+      scraperSourceCatalog?: ScraperSourceInfo[]
       bookDir: string
       dataDir: string
       port: string

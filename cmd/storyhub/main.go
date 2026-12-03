@@ -47,6 +47,9 @@ func main() {
 	mediaMgr := media.NewManager(cfg)
 	libMgr := &library.Manager{Cfg: cfg, Store: store, Media: mediaMgr, BaseCtx: bgCtx}
 	sc := scraper.NewCoordinator()
+	if st, err := store.GetRuntimeSettings(bgCtx); err == nil {
+		sc.SetEnabledSources(st.ScraperSources)
+	}
 
 	// Initial scan of existing audiobook library
 	go func() {
@@ -126,6 +129,9 @@ func runBackgroundLoops(ctx context.Context, store *db.Store, libMgr *library.Ma
 			st, err := store.GetRuntimeSettings(ctx)
 			if err != nil {
 				continue
+			}
+			if sc != nil {
+				sc.SetEnabledSources(st.ScraperSources)
 			}
 			if st.AutoScrapeEnabled {
 				interval := time.Duration(st.AutoScrapeIntervalSec) * time.Second

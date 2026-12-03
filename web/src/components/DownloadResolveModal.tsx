@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Edit3, Search, Sparkles, X } from 'lucide-react'
-import { api, type Book, type BookCandidate } from '../api/client'
+import { api, scraperSourceLabel, type Book, type BookCandidate } from '../api/client'
 
 export interface DownloadResolveTarget {
   srcDir: string
@@ -29,6 +29,8 @@ export function DownloadResolveModal({
   const [searchNarrator, setSearchNarrator] = useState('')
   const [searching, setSearching] = useState(false)
   const [candidates, setCandidates] = useState<BookCandidate[]>([])
+  const [queriedSources, setQueriedSources] = useState<string[] | null>(null)
+  const [sourceErrors, setSourceErrors] = useState<Record<string, string>>({})
 
   // Manual form state
   const [title, setTitle] = useState('')
@@ -49,9 +51,12 @@ export function DownloadResolveModal({
     }
     setSearching(true)
     setError('')
+    setSourceErrors({})
     try {
       const res = await api.scraperSearch(t.trim(), a.trim(), n.trim())
       setCandidates(res.items || [])
+      setQueriedSources(res.queriedSources ?? null)
+      setSourceErrors(res.sourceErrors || {})
     } catch (e) {
       setError(e instanceof Error ? e.message : '搜索失败')
     } finally {
@@ -76,6 +81,8 @@ export function DownloadResolveModal({
     setYear(0)
     setDescription('')
     setCandidates([])
+    setQueriedSources(null)
+    setSourceErrors({})
     setError('')
     if (t.trim()) {
       void runSearch(t, a, n)
@@ -219,11 +226,18 @@ export function DownloadResolveModal({
             </div>
 
             {error && <div className="px-4 pt-3 text-xs text-red-400">{error}</div>}
+            {Object.keys(sourceErrors).length > 0 && !searching && (
+              <div className="mx-4 mt-3 rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+                部分刮削源请求异常：{Object.entries(sourceErrors).map(([k, v]) => `${scraperSourceLabel(k)}（${v}）`).join('；')}
+              </div>
+            )}
 
             <div className="sh-scroll flex-1 space-y-2.5 p-4">
               {candidates.length === 0 && !searching && (
                 <div className="py-10 text-center text-sm text-slate-500">
-                  未找到匹配结果，请精简书名关键词重新搜索，或切换到「手工填写信息归档」
+                  {queriedSources !== null && queriedSources.length === 0
+                    ? '当前未启用任何在线刮削源，请前往「系统设置」开启'
+                    : '未找到匹配结果，请精简书名关键词重新搜索，或切换到「手工填写信息归档」'}
                 </div>
               )}
               {candidates.map((c, i) => (
@@ -240,8 +254,8 @@ export function DownloadResolveModal({
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
                         <span className="truncate text-sm font-semibold text-white">{c.title}</span>
-                        <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300">
-                          {c.source} · {c.confidence}%
+                        <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300">
+                          {scraperSourceLabel(c.source)} · {c.confidence}%
                         </span>
                       </div>
                       <div className="mt-0.5 text-xs text-slate-400">

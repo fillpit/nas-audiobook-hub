@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Search, X } from 'lucide-react'
-import { api, type Book, type BookCandidate } from '../api/client'
+import { api, scraperSourceLabel, type Book, type BookCandidate } from '../api/client'
 
 export function BookScrapeModal({
   book,
@@ -18,15 +18,20 @@ export function BookScrapeModal({
   const [applying, setApplying] = useState(false)
   const [renameDir, setRenameDir] = useState(true)
   const [items, setItems] = useState<BookCandidate[]>([])
+  const [queriedSources, setQueriedSources] = useState<string[] | null>(null)
+  const [sourceErrors, setSourceErrors] = useState<Record<string, string>>({})
   const [error, setError] = useState('')
 
   const runSearch = async (t: string, a: string, n: string) => {
     if (!t.trim()) return
     setLoading(true)
     setError('')
+    setSourceErrors({})
     try {
       const res = await api.scraperSearch(t, a, n)
       setItems(res.items || [])
+      setQueriedSources(res.queriedSources ?? null)
+      setSourceErrors(res.sourceErrors || {})
     } catch (e) {
       setError(e instanceof Error ? e.message : '搜索失败')
     } finally {
@@ -116,11 +121,18 @@ export function BookScrapeModal({
         </div>
 
         {error && <div className="px-4 pt-3 text-xs text-red-400">{error}</div>}
+        {Object.keys(sourceErrors).length > 0 && !loading && (
+          <div className="mx-4 mt-3 rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+            部分刮削源请求异常：{Object.entries(sourceErrors).map(([k, v]) => `${scraperSourceLabel(k)}（${v}）`).join('；')}
+          </div>
+        )}
 
         <div className="sh-scroll flex-1 space-y-2.5 p-4">
           {items.length === 0 && !loading && (
             <div className="py-10 text-center text-sm text-slate-500">
-              未找到在线结果，可调整关键词重试或使用「编辑信息」手工填写
+              {queriedSources !== null && queriedSources.length === 0
+                ? '当前未启用任何在线刮削源，请前往「系统设置」开启'
+                : '未找到在线结果，可调整关键词重试或使用「编辑信息」手工填写'}
             </div>
           )}
           {items.map((c, i) => (
@@ -137,8 +149,8 @@ export function BookScrapeModal({
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <span className="truncate text-sm font-semibold text-white">{c.title}</span>
-                    <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300">
-                      {c.source} · {c.confidence}%
+                    <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300">
+                      {scraperSourceLabel(c.source)} · {c.confidence}%
                     </span>
                   </div>
                   <div className="mt-0.5 text-xs text-slate-400">

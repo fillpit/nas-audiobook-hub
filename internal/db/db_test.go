@@ -58,6 +58,33 @@ func TestStoreDefaultsAndBookProgress(t *testing.T) {
 	if !rt.AutoScrapeEnabled || !rt.AbsCompatEnabled || rt.DirSettleSec != 15 {
 		t.Fatalf("unexpected default settings: %+v", rt)
 	}
+	if len(rt.ScraperSources) != len(config.DefaultScraperSources()) {
+		t.Fatalf("expected %d default scraper sources, got %v", len(config.DefaultScraperSources()), rt.ScraperSources)
+	}
+
+	// Save custom subset and empty list of scraper sources
+	rt.ScraperSources = []string{"dedao", "unknown_src", "ximalaya", "dedao"}
+	if err := st.SaveRuntimeSettings(ctx, rt); err != nil {
+		t.Fatalf("SaveRuntimeSettings subset: %v", err)
+	}
+	rt2, err := st.GetRuntimeSettings(ctx)
+	if err != nil {
+		t.Fatalf("GetRuntimeSettings after subset: %v", err)
+	}
+	if len(rt2.ScraperSources) != 2 || rt2.ScraperSources[0] != "ximalaya" || rt2.ScraperSources[1] != "dedao" {
+		t.Fatalf("expected normalized [ximalaya dedao], got %v", rt2.ScraperSources)
+	}
+	rt2.ScraperSources = []string{}
+	if err := st.SaveRuntimeSettings(ctx, rt2); err != nil {
+		t.Fatalf("SaveRuntimeSettings empty: %v", err)
+	}
+	rt3, err := st.GetRuntimeSettings(ctx)
+	if err != nil {
+		t.Fatalf("GetRuntimeSettings after empty: %v", err)
+	}
+	if len(rt3.ScraperSources) != 0 {
+		t.Fatalf("expected empty scraper sources persisted, got %v", rt3.ScraperSources)
+	}
 
 	book := Book{
 		ID:           "book-santi",

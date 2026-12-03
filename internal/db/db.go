@@ -229,6 +229,10 @@ func (s *Store) ensureDefaults(ctx context.Context, cfg config.Config) error {
 	if err != nil {
 		return err
 	}
+	defaultSourcesJSON, err := json.Marshal(defaults.ScraperSources)
+	if err != nil {
+		return err
+	}
 	defaultMap := map[string]string{
 		"auto_scrape_enabled":      fmt.Sprintf("%v", defaults.AutoScrapeEnabled),
 		"auto_scrape_interval_sec": fmt.Sprintf("%d", defaults.AutoScrapeIntervalSec),
@@ -238,6 +242,7 @@ func (s *Store) ensureDefaults(ctx context.Context, cfg config.Config) error {
 		"transfer_mode":            cfg.DefaultTransferMode(),
 		"abs_compat_enabled":       fmt.Sprintf("%v", defaults.AbsCompatEnabled),
 		"pause_unmatched_scrape":   fmt.Sprintf("%v", defaults.PauseUnmatchedScrape),
+		"scraper_sources":          string(defaultSourcesJSON),
 	}
 	for k, v := range defaultMap {
 		if _, err := s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)`, k, v); err != nil {
@@ -263,6 +268,7 @@ func (s *Store) GetRuntimeSettings(ctx context.Context) (config.RuntimeSettings,
 
 	foundDownloadDirs := false
 	foundTransferMode := false
+	foundScraperSources := false
 	for rows.Next() {
 		var k, v string
 		if err := rows.Scan(&k, &v); err != nil {
@@ -301,6 +307,15 @@ func (s *Store) GetRuntimeSettings(ctx context.Context) (config.RuntimeSettings,
 				res.TransferMode = mode
 				foundTransferMode = true
 			}
+		case "scraper_sources":
+			var sources []string
+			if uErr := json.Unmarshal([]byte(v), &sources); uErr == nil {
+				foundScraperSources = true
+				if sources == nil {
+					sources = []string{}
+				}
+				res.ScraperSources = config.NormalizeScraperSources(sources)
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -315,6 +330,9 @@ func (s *Store) GetRuntimeSettings(ctx context.Context) (config.RuntimeSettings,
 		} else {
 			res.TransferMode = config.TransferModeMove
 		}
+	}
+	if !foundScraperSources {
+		res.ScraperSources = config.DefaultScraperSources()
 	}
 	return res, nil
 }
@@ -339,6 +357,13 @@ func (s *Store) SaveRuntimeSettings(ctx context.Context, st config.RuntimeSettin
 		if mode, ok := config.NormalizeTransferMode(st.TransferMode); ok {
 			pairs["transfer_mode"] = mode
 		}
+	}
+	if st.ScraperSources != nil {
+		b, err := json.Marshal(config.NormalizeScraperSources(st.ScraperSources))
+		if err != nil {
+			return err
+		}
+		pairs["scraper_sources"] = string(b)
 	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {

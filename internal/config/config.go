@@ -37,6 +37,42 @@ type Config struct {
 	TranscodeCacheMaxMB int
 }
 
+// DefaultScraperSources returns the ordered list of built-in online scraper source IDs.
+func DefaultScraperSources() []string {
+	return []string{
+		"ximalaya",
+		"dedao",
+		"qingting",
+		"fandeng",
+		"maoer",
+		"lanren",
+		"douban",
+		"applebooks",
+	}
+}
+
+// NormalizeScraperSources filters unknown source IDs, deduplicates them, and preserves canonical order.
+// A non-nil empty slice is preserved as []string{} (meaning all sources disabled).
+func NormalizeScraperSources(ids []string) []string {
+	if ids == nil {
+		return DefaultScraperSources()
+	}
+	allowed := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		clean := strings.ToLower(strings.TrimSpace(id))
+		if clean != "" {
+			allowed[clean] = true
+		}
+	}
+	out := make([]string, 0, len(allowed))
+	for _, std := range DefaultScraperSources() {
+		if allowed[std] {
+			out = append(out, std)
+		}
+	}
+	return out
+}
+
 // RuntimeSettings holds dynamic settings persisted in SQLite.
 type RuntimeSettings struct {
 	AutoScrapeEnabled     bool     `json:"autoScrapeEnabled"`
@@ -47,6 +83,7 @@ type RuntimeSettings struct {
 	TransferMode          string   `json:"transferMode"`
 	AbsCompatEnabled      bool     `json:"absCompatEnabled"`
 	PauseUnmatchedScrape  bool     `json:"pauseUnmatchedScrape"`
+	ScraperSources        []string `json:"scraperSources"`
 }
 
 func DefaultRuntimeSettings() RuntimeSettings {
@@ -58,6 +95,7 @@ func DefaultRuntimeSettings() RuntimeSettings {
 		TransferMode:          TransferModeMove,
 		AbsCompatEnabled:      true,
 		PauseUnmatchedScrape:  true,
+		ScraperSources:        DefaultScraperSources(),
 	}
 }
 

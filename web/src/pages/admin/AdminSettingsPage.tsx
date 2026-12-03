@@ -1,11 +1,23 @@
 import { useEffect, useState } from 'react'
-import { FolderPlus, KeyRound, Save, Trash2 } from 'lucide-react'
-import { api, type DownloadDirStatus, type RuntimeSettings } from '../../api/client'
+import { FolderPlus, KeyRound, Save, Sparkles, Trash2 } from 'lucide-react'
+import { api, type DownloadDirStatus, type RuntimeSettings, type ScraperSourceInfo } from '../../api/client'
 import { DirectoryBrowserModal } from '../../components/DirectoryBrowserModal'
+
+const FALLBACK_SCRAPER_SOURCES: ScraperSourceInfo[] = [
+  { id: 'ximalaya', name: '喜马拉雅', description: '综合中文有声书、多人有声剧与知识课程主力源', category: 'audio' },
+  { id: 'dedao', name: '得到', description: '得到听书、知识课程与电子书', category: 'course' },
+  { id: 'qingting', name: '蜻蜓 FM', description: '传统中文有声书、专栏节目与广播剧', category: 'audio' },
+  { id: 'fandeng', name: '樊登读书', description: '讲书解读、经管励志、心理社科类书籍', category: 'course' },
+  { id: 'maoer', name: '猫耳 FM', description: '广播剧与二次元有声剧', category: 'drama' },
+  { id: 'lanren', name: '懒人听书', description: '网文小说与传统有声书源', category: 'audio' },
+  { id: 'douban', name: '豆瓣读书', description: '出版图书原著作者、年份补全源', category: 'book' },
+  { id: 'applebooks', name: 'Apple Books', description: '出版图书与外文有声书补全源', category: 'book' },
+]
 
 export function AdminSettingsPage() {
   const [settings, setSettings] = useState<RuntimeSettings | null>(null)
   const [statuses, setStatuses] = useState<DownloadDirStatus[]>([])
+  const [sourceCatalog, setSourceCatalog] = useState<ScraperSourceInfo[]>(FALLBACK_SCRAPER_SOURCES)
   const [bookDir, setBookDir] = useState('')
   const [dataDir, setDataDir] = useState('')
   const [saving, setSaving] = useState(false)
@@ -19,8 +31,14 @@ export function AdminSettingsPage() {
 
   useEffect(() => {
     api.getSettings().then((res) => {
-      setSettings(res.settings)
+      setSettings({
+        ...res.settings,
+        scraperSources: res.settings.scraperSources ?? FALLBACK_SCRAPER_SOURCES.map((s) => s.id),
+      })
       setStatuses(res.downloadDirStatuses || [])
+      if (res.scraperSourceCatalog && res.scraperSourceCatalog.length > 0) {
+        setSourceCatalog(res.scraperSourceCatalog)
+      }
       setBookDir(res.bookDir)
       setDataDir(res.dataDir)
     })
@@ -60,6 +78,15 @@ export function AdminSettingsPage() {
   }
 
   const statusByPath = new Map(statuses.map((s) => [s.path, s]))
+  const enabledSources = settings.scraperSources ?? []
+  const enabledSet = new Set(enabledSources)
+
+  const toggleScraperSource = (id: string) => {
+    const next = enabledSet.has(id)
+      ? enabledSources.filter((s) => s !== id)
+      : sourceCatalog.map((s) => s.id).filter((sid) => sid === id || enabledSet.has(sid))
+    setSettings({ ...settings, scraperSources: next })
+  }
 
   return (
     <div className="space-y-6">
@@ -230,6 +257,78 @@ export function AdminSettingsPage() {
             />
             <span>开启 Audiobookshelf 兼容接口（支持 Plappa / ShelfPlayer 直连）</span>
           </label>
+        </div>
+      </div>
+
+      {/* Online Scraper Sources */}
+      <div className="rounded-2xl border border-white/8 bg-[#141923] p-5 space-y-4 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-2 text-sm font-semibold text-white">
+              <Sparkles className="h-4 w-4 text-amber-400" />
+              <span>在线刮削源配置</span>
+              <span className="rounded bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-300">
+                已启用 {enabledSources.length} / {sourceCatalog.length}
+              </span>
+            </div>
+            <p className="mt-1 text-slate-400">
+              勾选参与自动入库刮削与手动在线搜索的元数据来源（修改后需点击右上角「保存设置」生效）
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSettings({ ...settings, scraperSources: sourceCatalog.map((s) => s.id) })}
+              className="cursor-pointer rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-slate-300 hover:bg-white/10"
+            >
+              全选
+            </button>
+            <button
+              type="button"
+              onClick={() => setSettings({ ...settings, scraperSources: [] })}
+              className="cursor-pointer rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-slate-300 hover:bg-white/10"
+            >
+              全不选
+            </button>
+          </div>
+        </div>
+
+        {enabledSources.length === 0 && (
+          <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-amber-200">
+            当前未启用任何在线刮削源，自动整理入库与手动在线搜索将不会请求外部站点。
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          {sourceCatalog.map((src) => {
+            const checked = enabledSet.has(src.id)
+            return (
+              <label
+                key={src.id}
+                className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 transition ${
+                  checked
+                    ? 'border-amber-500/35 bg-amber-500/8'
+                    : 'border-white/8 bg-black/20 opacity-75 hover:opacity-100'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={() => toggleScraperSource(src.id)}
+                  className="mt-0.5 accent-amber-500"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold text-white">{src.name}</span>
+                    <span className="rounded bg-white/8 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                      {src.id}
+                    </span>
+                  </div>
+                  <div className="mt-1 text-[11px] text-slate-400">{src.description}</div>
+                </div>
+              </label>
+            )
+          })}
         </div>
       </div>
 
