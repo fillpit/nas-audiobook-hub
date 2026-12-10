@@ -48,7 +48,7 @@ export function AdminConnectPage() {
             <span>自研 iOS 客户端 API（/api/v1）</span>
           </div>
           <p className="text-xs leading-relaxed text-slate-400">
-            为后续原生 SwiftUI 商业化客户端设计的轻量接口，针对千集中文有声书优化：
+            为后续原生 SwiftUI 商业化客户端设计的轻量接口，统一支持千集中文有声书与播客订阅：
           </p>
           <div className="space-y-1.5 rounded-xl border border-white/8 bg-black/30 p-3.5 font-mono text-[11px] text-slate-300">
             <div>POST /api/v1/auth/login</div>
@@ -56,7 +56,10 @@ export function AdminConnectPage() {
             <div>GET  /api/v1/books/{'{id}'}/episodes?offset=0&amp;limit=50</div>
             <div>GET  /api/v1/episodes/{'{id}'}/stream</div>
             <div>PUT  /api/v1/books/{'{id}'}/progress</div>
-            <div>PUT  /api/v1/books/{'{id}'}/playback-prefs</div>
+            <div>GET  /api/v1/podcasts</div>
+            <div>GET  /api/v1/podcast-episodes/latest?filter=unplayed</div>
+            <div>GET  /api/v1/podcast-episodes/{'{id}'}/stream</div>
+            <div>PUT  /api/v1/podcast-episodes/{'{id}'}/progress</div>
           </div>
           <p className="text-xs text-slate-400">
             原生支持每本书独立的 <code className="text-amber-300">skipIntroSec</code> /{' '}

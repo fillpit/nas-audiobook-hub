@@ -15,6 +15,9 @@
 3. **双协议单端口接入（Web + 自有客户端 + iOS 现成客户端）**
    - 单端口（默认 `4534`）同时提供 Web 听书/管理后台、自有客户端 REST API（`/api/v1/*`）与 **Audiobookshelf 核心兼容子集**。
    - 支持 iOS 上的 **Plappa / ShelfPlayer** 直连听书与断点同步，同时为未来自研 SwiftUI 商业化 iOS 客户端提供干净的 `/api/v1` 分段选集、跳过片头片尾配置同步与书签接口。
+4. **播客订阅与 NAS 防下架永久归档**
+   - 支持直接 RSS 订阅（含自建 RSSHub）、Apple Podcasts 链接自动解析、iTunes 多地区搜索与 OPML 批量导入/导出，并支持全局 HTTP/HTTPS/SOCKS5 代理。
+   - 新单集自动下载归档到独立 `PODCAST_DIR` 目录，RSS 刷新仅增量同步，绝不删除已归档历史单集；未下载单集也支持代理流直听，与有声书共用统一 Web 播放器并按单集独立同步收听进度。
 
 ---
 
@@ -75,6 +78,7 @@ cd web && npm run dev
 | `DOWNLOAD_DIRS` | - | - | 多下载监控目录（`:` 或换行分隔） |
 | `TRANSFER_MODE` | `move` | `move` | `move`（移动）或 `copy`（复制保留源文件） |
 | `BOOK_DIR` | `./data/audiobooks` | `/audiobooks` | 正式有声书库目录（含 `.trash` 回收站） |
+| `PODCAST_DIR` | `./data/podcasts` | `/podcasts` | 播客订阅归档目录（存放已下载播客单集与封面） |
 | `DATA_DIR` | `./data/db` | `/data` | SQLite 数据库（`storyhub.db`）、密钥与封面缓存目录 |
 | `ADMIN_USER` | `admin` | `admin` | 初始管理员用户名 |
 | `ADMIN_PASS` | `admin123` | `admin123` | 初始管理员密码 |

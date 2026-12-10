@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { FolderPlus, KeyRound, Save, Sparkles, Trash2 } from 'lucide-react'
+import { FolderPlus, KeyRound, Radio, Save, Sparkles, Trash2 } from 'lucide-react'
 import { api, type DownloadDirStatus, type RuntimeSettings, type ScraperSourceInfo } from '../../api/client'
 import { DirectoryBrowserModal } from '../../components/DirectoryBrowserModal'
 
@@ -19,6 +19,7 @@ export function AdminSettingsPage() {
   const [statuses, setStatuses] = useState<DownloadDirStatus[]>([])
   const [sourceCatalog, setSourceCatalog] = useState<ScraperSourceInfo[]>(FALLBACK_SCRAPER_SOURCES)
   const [bookDir, setBookDir] = useState('')
+  const [podcastDir, setPodcastDir] = useState('')
   const [dataDir, setDataDir] = useState('')
   const [saving, setSaving] = useState(false)
   const [msg, setMsg] = useState('')
@@ -40,6 +41,7 @@ export function AdminSettingsPage() {
         setSourceCatalog(res.scraperSourceCatalog)
       }
       setBookDir(res.bookDir)
+      setPodcastDir(res.podcastDir || '')
       setDataDir(res.dataDir)
     })
   }, [])
@@ -158,10 +160,14 @@ export function AdminSettingsPage() {
           })}
         </div>
 
-        <div className="grid grid-cols-1 gap-3 pt-2 text-xs text-slate-400 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3 pt-2 text-xs text-slate-400 sm:grid-cols-3">
           <div className="rounded-xl border border-white/5 bg-black/20 p-3">
             <div>正式有声书库目录 (BOOK_DIR)</div>
             <div className="mt-1 truncate font-mono text-slate-200">{bookDir}</div>
+          </div>
+          <div className="rounded-xl border border-white/5 bg-black/20 p-3">
+            <div>播客归档目录 (PODCAST_DIR)</div>
+            <div className="mt-1 truncate font-mono text-slate-200">{podcastDir || '-'}</div>
           </div>
           <div className="rounded-xl border border-white/5 bg-black/20 p-3">
             <div>数据库与封面缓存目录 (DATA_DIR)</div>
@@ -256,6 +262,84 @@ export function AdminSettingsPage() {
               className="accent-amber-500"
             />
             <span>开启 Audiobookshelf 兼容接口（支持 Plappa / ShelfPlayer 直连）</span>
+          </label>
+        </div>
+      </div>
+
+      {/* Podcast Subscription & Archival */}
+      <div className="rounded-2xl border border-white/8 bg-[#141923] p-5 space-y-4 text-xs">
+        <div className="flex items-center gap-2 text-sm font-semibold text-white">
+          <Radio className="h-4 w-4 text-amber-400" />
+          <span>播客订阅与归档设置</span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <label className="block">
+            <span className="mb-1 block text-slate-400">自动刷新订阅间隔（分钟，最小 10）</span>
+            <input
+              type="number"
+              min={10}
+              value={settings.podcastRefreshIntervalMin}
+              onChange={(e) =>
+                setSettings({
+                  ...settings,
+                  podcastRefreshIntervalMin: Math.max(10, Number(e.target.value) || 60),
+                })
+              }
+              className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-white"
+            />
+          </label>
+
+          <label className="block">
+            <span className="mb-1 block text-slate-400">同时下载并发数（1 ~ 5）</span>
+            <input
+              type="number"
+              min={1}
+              max={5}
+              value={settings.podcastMaxConcurrentDownloads}
+              onChange={(e) =>
+                setSettings({
+                  ...settings,
+                  podcastMaxConcurrentDownloads: Math.min(5, Math.max(1, Number(e.target.value) || 2)),
+                })
+              }
+              className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-white"
+            />
+          </label>
+
+          <label className="block sm:col-span-2">
+            <span className="mb-1 block text-slate-400">
+              播客网络代理（可选，支持 http://、https://、socks5://，用于访问海外或受限 RSS）
+            </span>
+            <input
+              type="text"
+              value={settings.podcastProxyUrl}
+              onChange={(e) => setSettings({ ...settings, podcastProxyUrl: e.target.value })}
+              placeholder="例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:7891（留空直连）"
+              className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 font-mono text-white placeholder-slate-500"
+            />
+          </label>
+        </div>
+
+        <div className="flex flex-wrap gap-6 pt-1">
+          <label className="flex cursor-pointer items-center gap-2 text-slate-200">
+            <input
+              type="checkbox"
+              checked={settings.podcastAutoRefreshEnabled}
+              onChange={(e) => setSettings({ ...settings, podcastAutoRefreshEnabled: e.target.checked })}
+              className="accent-amber-500"
+            />
+            <span>启用后台定时刷新播客 RSS</span>
+          </label>
+
+          <label className="flex cursor-pointer items-center gap-2 text-slate-200">
+            <input
+              type="checkbox"
+              checked={settings.podcastAutoDownload}
+              onChange={(e) => setSettings({ ...settings, podcastAutoDownload: e.target.checked })}
+              className="accent-amber-500"
+            />
+            <span>新订阅默认开启自动归档下载</span>
           </label>
         </div>
       </div>

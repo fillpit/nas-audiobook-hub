@@ -1,6 +1,8 @@
 package config
 
 import (
+	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -31,6 +33,7 @@ type Config struct {
 	DownloadDirs        []string
 	TransferMode        string
 	BookDir             string
+	PodcastDir          string
 	DataDir             string
 	AdminUser           string
 	AdminPass           string
@@ -75,28 +78,60 @@ func NormalizeScraperSources(ids []string) []string {
 
 // RuntimeSettings holds dynamic settings persisted in SQLite.
 type RuntimeSettings struct {
-	AutoScrapeEnabled     bool     `json:"autoScrapeEnabled"`
-	AutoScrapeIntervalSec int      `json:"autoScrapeIntervalSec"`
-	DirSettleSec          int      `json:"dirSettleSec"`
-	TrashRetentionDays    int      `json:"trashRetentionDays"`
-	DownloadDirs          []string `json:"downloadDirs"`
-	TransferMode          string   `json:"transferMode"`
-	AbsCompatEnabled      bool     `json:"absCompatEnabled"`
-	PauseUnmatchedScrape  bool     `json:"pauseUnmatchedScrape"`
-	ScraperSources        []string `json:"scraperSources"`
+	AutoScrapeEnabled             bool     `json:"autoScrapeEnabled"`
+	AutoScrapeIntervalSec         int      `json:"autoScrapeIntervalSec"`
+	DirSettleSec                  int      `json:"dirSettleSec"`
+	TrashRetentionDays            int      `json:"trashRetentionDays"`
+	DownloadDirs                  []string `json:"downloadDirs"`
+	TransferMode                  string   `json:"transferMode"`
+	AbsCompatEnabled              bool     `json:"absCompatEnabled"`
+	PauseUnmatchedScrape          bool     `json:"pauseUnmatchedScrape"`
+	ScraperSources                []string `json:"scraperSources"`
+	PodcastAutoRefreshEnabled     bool     `json:"podcastAutoRefreshEnabled"`
+	PodcastRefreshIntervalMin     int      `json:"podcastRefreshIntervalMin"`
+	PodcastAutoDownload           bool     `json:"podcastAutoDownload"`
+	PodcastMaxConcurrentDownloads int      `json:"podcastMaxConcurrentDownloads"`
+	PodcastProxyURL               string   `json:"podcastProxyUrl"`
 }
 
 func DefaultRuntimeSettings() RuntimeSettings {
 	return RuntimeSettings{
-		AutoScrapeEnabled:     true,
-		AutoScrapeIntervalSec: 30,
-		DirSettleSec:          15,
-		TrashRetentionDays:    30,
-		TransferMode:          TransferModeMove,
-		AbsCompatEnabled:      true,
-		PauseUnmatchedScrape:  true,
-		ScraperSources:        DefaultScraperSources(),
+		AutoScrapeEnabled:             true,
+		AutoScrapeIntervalSec:         30,
+		DirSettleSec:                  15,
+		TrashRetentionDays:            30,
+		TransferMode:                  TransferModeMove,
+		AbsCompatEnabled:              true,
+		PauseUnmatchedScrape:          true,
+		ScraperSources:                DefaultScraperSources(),
+		PodcastAutoRefreshEnabled:     true,
+		PodcastRefreshIntervalMin:     60,
+		PodcastAutoDownload:           true,
+		PodcastMaxConcurrentDownloads: 2,
+		PodcastProxyURL:               "",
 	}
+}
+
+// ValidateProxyURL validates an optional proxy URL supporting http, https, socks5, and socks5h schemes.
+func ValidateProxyURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("代理地址格式无效: %w", err)
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	switch scheme {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return "", fmt.Errorf("代理协议仅支持 http、https、socks5 或 socks5h")
+	}
+	if strings.TrimSpace(u.Host) == "" {
+		return "", fmt.Errorf("代理地址缺少主机或端口")
+	}
+	return u.String(), nil
 }
 
 func Load() Config {
@@ -113,6 +148,7 @@ func Load() Config {
 		DownloadDir:         getEnv("DOWNLOAD_DIR", "./data/downloads"),
 		TransferMode:        transferMode,
 		BookDir:             getEnv("BOOK_DIR", "./data/audiobooks"),
+		PodcastDir:          getEnv("PODCAST_DIR", "./data/podcasts"),
 		DataDir:             getEnv("DATA_DIR", "./data/db"),
 		AdminUser:           getEnv("ADMIN_USER", "admin"),
 		AdminPass:           getEnv("ADMIN_PASS", "admin123"),
@@ -123,6 +159,9 @@ func Load() Config {
 	}
 	if p, err := filepath.Abs(cfg.BookDir); err == nil {
 		cfg.BookDir = filepath.Clean(p)
+	}
+	if p, err := filepath.Abs(cfg.PodcastDir); err == nil {
+		cfg.PodcastDir = filepath.Clean(p)
 	}
 	if p, err := filepath.Abs(cfg.DataDir); err == nil {
 		cfg.DataDir = filepath.Clean(p)
@@ -162,10 +201,22 @@ func (c Config) DefaultDownloadDirs() []string {
 	return []string{}
 }
 
+// EffectivePodcastDir returns the configured podcast archive directory or falls back inside DataDir.
+func (c Config) EffectivePodcastDir() string {
+	if strings.TrimSpace(c.PodcastDir) != "" {
+		return filepath.Clean(c.PodcastDir)
+	}
+	if strings.TrimSpace(c.DataDir) != "" {
+		return filepath.Join(filepath.Clean(c.DataDir), "podcasts")
+	}
+	return filepath.Clean("./data/podcasts")
+}
+
 func (c Config) EnsureDirs() error {
 	dirs := append([]string{}, c.DefaultDownloadDirs()...)
 	dirs = append(dirs,
 		c.BookDir,
+		c.EffectivePodcastDir(),
 		c.TrashDir(),
 		c.DataDir,
 		c.CoversDir(),

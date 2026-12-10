@@ -6,6 +6,7 @@ PGID="${PGID:-100}"
 UMASK="${UMASK:-022}"
 DATA_DIR="${DATA_DIR:-/data}"
 BOOK_DIR="${BOOK_DIR:-/audiobooks}"
+PODCAST_DIR="${PODCAST_DIR:-/podcasts}"
 DOWNLOAD_DIR="${DOWNLOAD_DIR:-/downloads}"
 
 case "${PUID}" in
@@ -59,6 +60,16 @@ if ! su-exec "${PUID}:${PGID}" test -w "${BOOK_DIR}"; then
 elif [ -d "${BOOK_DIR}/.trash" ] && ! su-exec "${PUID}:${PGID}" test -w "${BOOK_DIR}/.trash"; then
     STAT_INFO="$(stat -c '%u:%g %a' "${BOOK_DIR}/.trash" 2>/dev/null || echo 'unknown')"
     echo "[entrypoint] WARNING: BOOK_DIR trash (${BOOK_DIR}/.trash) is not writable by ${PUID}:${PGID} (current owner/mode: ${STAT_INFO})." >&2
+fi
+
+if [ ! -d "${PODCAST_DIR}" ]; then
+    mkdir -p "${PODCAST_DIR}"
+    chown "${PUID}:${PGID}" "${PODCAST_DIR}"
+fi
+
+if ! su-exec "${PUID}:${PGID}" test -w "${PODCAST_DIR}"; then
+    STAT_INFO="$(stat -c '%u:%g %a' "${PODCAST_DIR}" 2>/dev/null || echo 'unknown')"
+    echo "[entrypoint] WARNING: PODCAST_DIR (${PODCAST_DIR}) is not writable by ${PUID}:${PGID} (current owner/mode: ${STAT_INFO})." >&2
 fi
 
 if [ ! -d "${DOWNLOAD_DIR}" ]; then

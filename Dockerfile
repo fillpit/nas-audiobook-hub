@@ -24,8 +24,8 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
 # Stage 3: Minimal NAS runtime image
 FROM alpine:3.21
 RUN apk add --no-cache ffmpeg tzdata ca-certificates su-exec \
-    && mkdir -p /downloads /audiobooks /audiobooks/.trash /data/covers \
-    && chown -R 99:100 /downloads /audiobooks /data
+    && mkdir -p /downloads /audiobooks /audiobooks/.trash /podcasts /data/covers \
+    && chown -R 99:100 /downloads /audiobooks /podcasts /data
 ENV TZ=Asia/Shanghai \
     PUID=99 \
     PGID=100 \
@@ -33,9 +33,10 @@ ENV TZ=Asia/Shanghai \
     PORT=4534 \
     DOWNLOAD_DIR=/downloads \
     BOOK_DIR=/audiobooks \
+    PODCAST_DIR=/podcasts \
     DATA_DIR=/data
 EXPOSE 4534
-VOLUME ["/downloads", "/audiobooks", "/data"]
+VOLUME ["/downloads", "/audiobooks", "/podcasts", "/data"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD wget -qO- http://127.0.0.1:${PORT}/healthz >/dev/null 2>&1 || exit 1
 COPY --from=go-builder /storyhub /usr/local/bin/storyhub

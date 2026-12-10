@@ -193,6 +193,91 @@ func (s *Store) migrate(ctx context.Context) error {
 			updated_at INTEGER NOT NULL
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_download_reviews_status ON download_reviews(status);`,
+		`CREATE TABLE IF NOT EXISTS podcasts (
+			id TEXT PRIMARY KEY,
+			feed_url TEXT UNIQUE NOT NULL,
+			title TEXT NOT NULL,
+			author TEXT NOT NULL DEFAULT '',
+			description TEXT NOT NULL DEFAULT '',
+			link TEXT NOT NULL DEFAULT '',
+			language TEXT NOT NULL DEFAULT '',
+			category TEXT NOT NULL DEFAULT '',
+			explicit INTEGER NOT NULL DEFAULT 0,
+			image_url TEXT NOT NULL DEFAULT '',
+			cover_art_id TEXT NOT NULL DEFAULT '',
+			rel_dir TEXT NOT NULL DEFAULT '',
+			auto_download INTEGER NOT NULL DEFAULT 1,
+			auto_download_limit INTEGER NOT NULL DEFAULT 0,
+			retention_count INTEGER NOT NULL DEFAULT 0,
+			skip_intro_sec INTEGER NOT NULL DEFAULT 0,
+			skip_outro_sec INTEGER NOT NULL DEFAULT 0,
+			etag TEXT NOT NULL DEFAULT '',
+			last_modified TEXT NOT NULL DEFAULT '',
+			last_fetched_at INTEGER NOT NULL DEFAULT 0,
+			last_episode_at INTEGER NOT NULL DEFAULT 0,
+			last_error TEXT NOT NULL DEFAULT '',
+			episode_count INTEGER NOT NULL DEFAULT 0,
+			downloaded_count INTEGER NOT NULL DEFAULT 0,
+			total_size INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_podcasts_last_episode ON podcasts(last_episode_at DESC);`,
+		`CREATE TABLE IF NOT EXISTS podcast_episodes (
+			id TEXT PRIMARY KEY,
+			podcast_id TEXT NOT NULL,
+			guid TEXT NOT NULL,
+			title TEXT NOT NULL,
+			subtitle TEXT NOT NULL DEFAULT '',
+			summary TEXT NOT NULL DEFAULT '',
+			description_html TEXT NOT NULL DEFAULT '',
+			link TEXT NOT NULL DEFAULT '',
+			audio_url TEXT NOT NULL DEFAULT '',
+			image_url TEXT NOT NULL DEFAULT '',
+			published_at INTEGER NOT NULL DEFAULT 0,
+			duration INTEGER NOT NULL DEFAULT 0,
+			season INTEGER NOT NULL DEFAULT 0,
+			episode_num INTEGER NOT NULL DEFAULT 0,
+			episode_type TEXT NOT NULL DEFAULT '',
+			explicit INTEGER NOT NULL DEFAULT 0,
+			enclosure_type TEXT NOT NULL DEFAULT '',
+			enclosure_length INTEGER NOT NULL DEFAULT 0,
+			download_status TEXT NOT NULL DEFAULT 'none',
+			download_error TEXT NOT NULL DEFAULT '',
+			downloaded_at INTEGER NOT NULL DEFAULT 0,
+			file_name TEXT NOT NULL DEFAULT '',
+			rel_path TEXT NOT NULL DEFAULT '',
+			size INTEGER NOT NULL DEFAULT 0,
+			bit_rate INTEGER NOT NULL DEFAULT 0,
+			sample_rate INTEGER NOT NULL DEFAULT 0,
+			channels INTEGER NOT NULL DEFAULT 0,
+			suffix TEXT NOT NULL DEFAULT '',
+			content_type TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL,
+			UNIQUE(podcast_id, guid),
+			FOREIGN KEY(podcast_id) REFERENCES podcasts(id) ON DELETE CASCADE
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_podcast_episodes_pod_pub ON podcast_episodes(podcast_id, published_at DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_podcast_episodes_dl_status ON podcast_episodes(download_status);`,
+		`CREATE INDEX IF NOT EXISTS idx_podcast_episodes_pub ON podcast_episodes(published_at DESC);`,
+		`CREATE TABLE IF NOT EXISTS podcast_progress (
+			username TEXT NOT NULL,
+			podcast_id TEXT NOT NULL,
+			episode_id TEXT NOT NULL,
+			position_sec REAL NOT NULL DEFAULT 0,
+			duration_sec REAL NOT NULL DEFAULT 0,
+			progress_ratio REAL NOT NULL DEFAULT 0,
+			playback_speed REAL NOT NULL DEFAULT 1.0,
+			is_finished INTEGER NOT NULL DEFAULT 0,
+			last_played_at INTEGER NOT NULL DEFAULT 0,
+			updated_at INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY(username, episode_id),
+			FOREIGN KEY(podcast_id) REFERENCES podcasts(id) ON DELETE CASCADE,
+			FOREIGN KEY(episode_id) REFERENCES podcast_episodes(id) ON DELETE CASCADE
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_podcast_progress_user_played ON podcast_progress(username, last_played_at DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_podcast_progress_user_pod ON podcast_progress(username, podcast_id);`,
 	}
 
 	for _, stmt := range stmts {
@@ -234,15 +319,20 @@ func (s *Store) ensureDefaults(ctx context.Context, cfg config.Config) error {
 		return err
 	}
 	defaultMap := map[string]string{
-		"auto_scrape_enabled":      fmt.Sprintf("%v", defaults.AutoScrapeEnabled),
-		"auto_scrape_interval_sec": fmt.Sprintf("%d", defaults.AutoScrapeIntervalSec),
-		"dir_settle_sec":           fmt.Sprintf("%d", defaults.DirSettleSec),
-		"trash_retention_days":     fmt.Sprintf("%d", defaults.TrashRetentionDays),
-		"download_dirs":            string(defaultDirsJSON),
-		"transfer_mode":            cfg.DefaultTransferMode(),
-		"abs_compat_enabled":       fmt.Sprintf("%v", defaults.AbsCompatEnabled),
-		"pause_unmatched_scrape":   fmt.Sprintf("%v", defaults.PauseUnmatchedScrape),
-		"scraper_sources":          string(defaultSourcesJSON),
+		"auto_scrape_enabled":              fmt.Sprintf("%v", defaults.AutoScrapeEnabled),
+		"auto_scrape_interval_sec":         fmt.Sprintf("%d", defaults.AutoScrapeIntervalSec),
+		"dir_settle_sec":                   fmt.Sprintf("%d", defaults.DirSettleSec),
+		"trash_retention_days":             fmt.Sprintf("%d", defaults.TrashRetentionDays),
+		"download_dirs":                    string(defaultDirsJSON),
+		"transfer_mode":                    cfg.DefaultTransferMode(),
+		"abs_compat_enabled":               fmt.Sprintf("%v", defaults.AbsCompatEnabled),
+		"pause_unmatched_scrape":           fmt.Sprintf("%v", defaults.PauseUnmatchedScrape),
+		"scraper_sources":                  string(defaultSourcesJSON),
+		"podcast_auto_refresh_enabled":     fmt.Sprintf("%v", defaults.PodcastAutoRefreshEnabled),
+		"podcast_refresh_interval_min":     fmt.Sprintf("%d", defaults.PodcastRefreshIntervalMin),
+		"podcast_auto_download":            fmt.Sprintf("%v", defaults.PodcastAutoDownload),
+		"podcast_max_concurrent_downloads": fmt.Sprintf("%d", defaults.PodcastMaxConcurrentDownloads),
+		"podcast_proxy_url":                defaults.PodcastProxyURL,
 	}
 	for k, v := range defaultMap {
 		if _, err := s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)`, k, v); err != nil {
@@ -316,6 +406,20 @@ func (s *Store) GetRuntimeSettings(ctx context.Context) (config.RuntimeSettings,
 				}
 				res.ScraperSources = config.NormalizeScraperSources(sources)
 			}
+		case "podcast_auto_refresh_enabled":
+			res.PodcastAutoRefreshEnabled = config.ParseBool(v, res.PodcastAutoRefreshEnabled)
+		case "podcast_refresh_interval_min":
+			if n := config.ParseInt(v, res.PodcastRefreshIntervalMin); n >= 10 {
+				res.PodcastRefreshIntervalMin = n
+			}
+		case "podcast_auto_download":
+			res.PodcastAutoDownload = config.ParseBool(v, res.PodcastAutoDownload)
+		case "podcast_max_concurrent_downloads":
+			if n := config.ParseInt(v, res.PodcastMaxConcurrentDownloads); n >= 1 && n <= 5 {
+				res.PodcastMaxConcurrentDownloads = n
+			}
+		case "podcast_proxy_url":
+			res.PodcastProxyURL = strings.TrimSpace(v)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -338,13 +442,25 @@ func (s *Store) GetRuntimeSettings(ctx context.Context) (config.RuntimeSettings,
 }
 
 func (s *Store) SaveRuntimeSettings(ctx context.Context, st config.RuntimeSettings) error {
+	refreshMin := maxInt(10, st.PodcastRefreshIntervalMin)
+	conc := st.PodcastMaxConcurrentDownloads
+	if conc < 1 {
+		conc = 1
+	} else if conc > 5 {
+		conc = 5
+	}
 	pairs := map[string]string{
-		"auto_scrape_enabled":      fmt.Sprintf("%v", st.AutoScrapeEnabled),
-		"auto_scrape_interval_sec": fmt.Sprintf("%d", maxInt(5, st.AutoScrapeIntervalSec)),
-		"dir_settle_sec":           fmt.Sprintf("%d", maxInt(0, st.DirSettleSec)),
-		"trash_retention_days":     fmt.Sprintf("%d", maxInt(0, st.TrashRetentionDays)),
-		"abs_compat_enabled":       fmt.Sprintf("%v", st.AbsCompatEnabled),
-		"pause_unmatched_scrape":   fmt.Sprintf("%v", st.PauseUnmatchedScrape),
+		"auto_scrape_enabled":              fmt.Sprintf("%v", st.AutoScrapeEnabled),
+		"auto_scrape_interval_sec":         fmt.Sprintf("%d", maxInt(5, st.AutoScrapeIntervalSec)),
+		"dir_settle_sec":                   fmt.Sprintf("%d", maxInt(0, st.DirSettleSec)),
+		"trash_retention_days":             fmt.Sprintf("%d", maxInt(0, st.TrashRetentionDays)),
+		"abs_compat_enabled":               fmt.Sprintf("%v", st.AbsCompatEnabled),
+		"pause_unmatched_scrape":           fmt.Sprintf("%v", st.PauseUnmatchedScrape),
+		"podcast_auto_refresh_enabled":     fmt.Sprintf("%v", st.PodcastAutoRefreshEnabled),
+		"podcast_refresh_interval_min":     fmt.Sprintf("%d", refreshMin),
+		"podcast_auto_download":            fmt.Sprintf("%v", st.PodcastAutoDownload),
+		"podcast_max_concurrent_downloads": fmt.Sprintf("%d", conc),
+		"podcast_proxy_url":                strings.TrimSpace(st.PodcastProxyURL),
 	}
 	if st.DownloadDirs != nil {
 		b, err := json.Marshal(st.DownloadDirs)

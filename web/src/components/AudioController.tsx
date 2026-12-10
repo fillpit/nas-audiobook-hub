@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { streamUrl } from '../api/client'
+import { podcastEpisodeStreamUrl, streamUrl } from '../api/client'
 import { usePlayerStore } from '../stores/usePlayerStore'
 
 export function AudioController() {
@@ -7,8 +7,11 @@ export function AudioController() {
   const lastSyncRef = useRef(0)
   const outroTriggeredRef = useRef<string>('')
 
+  const mode = usePlayerStore((s) => s.mode)
   const book = usePlayerStore((s) => s.book)
   const currentEpisode = usePlayerStore((s) => s.currentEpisode)
+  const podcast = usePlayerStore((s) => s.podcast)
+  const currentPodcastEpisode = usePlayerStore((s) => s.currentPodcastEpisode)
   const playing = usePlayerStore((s) => s.playing)
   const speed = usePlayerStore((s) => s.speed)
   const pendingSeekSec = usePlayerStore((s) => s.pendingSeekSec)
@@ -17,30 +20,33 @@ export function AudioController() {
   const setDuration = usePlayerStore((s) => s.setDuration)
   const setBuffering = usePlayerStore((s) => s.setBuffering)
   const clearPendingSeek = usePlayerStore((s) => s.clearPendingSeek)
-  const nextEpisode = usePlayerStore((s) => s.nextEpisode)
+  const onAudioEnded = usePlayerStore((s) => s.onAudioEnded)
   const syncProgressNow = usePlayerStore((s) => s.syncProgressNow)
+
+  const activeId = mode === 'podcast' ? currentPodcastEpisode?.id || '' : currentEpisode?.id || ''
+  const activeKey = activeId ? `${mode}:${activeId}` : ''
 
   // Load new episode source
   useEffect(() => {
     const audio = audioRef.current
     if (!audio) return
-    if (!currentEpisode) {
+    if (!activeId) {
       audio.pause()
       audio.removeAttribute('src')
       return
     }
     outroTriggeredRef.current = ''
-    audio.src = streamUrl(currentEpisode.id)
+    audio.src = mode === 'podcast' ? podcastEpisodeStreamUrl(activeId) : streamUrl(activeId)
     audio.playbackRate = speed
     if (playing) {
       void audio.play().catch(() => setPlaying(false))
     }
-  }, [currentEpisode?.id])
+  }, [activeKey])
 
   // Sync play/pause
   useEffect(() => {
     const audio = audioRef.current
-    if (!audio || !currentEpisode) return
+    if (!audio || !activeId) return
     if (playing) {
       if (audio.paused) {
         void audio.play().catch(() => setPlaying(false))
@@ -48,7 +54,7 @@ export function AudioController() {
     } else if (!audio.paused) {
       audio.pause()
     }
-  }, [playing, currentEpisode?.id])
+  }, [playing, activeKey])
 
   // Sync speed
   useEffect(() => {
@@ -98,16 +104,18 @@ export function AudioController() {
       }}
       onTimeUpdate={() => {
         const audio = audioRef.current
-        if (!audio || !currentEpisode) return
+        if (!audio || !activeId) return
         const cur = audio.currentTime || 0
-        const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : currentEpisode.duration
+        const fallbackDur =
+          mode === 'podcast' ? currentPodcastEpisode?.duration || 0 : currentEpisode?.duration || 0
+        const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : fallbackDur
         setCurrentTime(cur)
 
         // Auto skip outro when configured
-        const outro = book?.skipOutroSec || 0
-        if (outro > 0 && dur > outro + 5 && dur - cur <= outro && outroTriggeredRef.current !== currentEpisode.id) {
-          outroTriggeredRef.current = currentEpisode.id
-          void nextEpisode()
+        const outro = mode === 'podcast' ? podcast?.skipOutroSec || 0 : book?.skipOutroSec || 0
+        if (outro > 0 && dur > outro + 5 && dur - cur <= outro && outroTriggeredRef.current !== activeKey) {
+          outroTriggeredRef.current = activeKey
+          void onAudioEnded()
           return
         }
 
@@ -119,7 +127,7 @@ export function AudioController() {
         }
       }}
       onEnded={() => {
-        void nextEpisode()
+        void onAudioEnded()
       }}
     />
   )

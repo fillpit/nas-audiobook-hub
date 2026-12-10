@@ -20,6 +20,7 @@ import (
 	"nas-audiobook-hub/internal/db"
 	"nas-audiobook-hub/internal/library"
 	"nas-audiobook-hub/internal/media"
+	"nas-audiobook-hub/internal/podcast"
 	"nas-audiobook-hub/internal/scraper"
 	"nas-audiobook-hub/internal/webui"
 )
@@ -46,6 +47,7 @@ func main() {
 
 	mediaMgr := media.NewManager(cfg)
 	libMgr := &library.Manager{Cfg: cfg, Store: store, Media: mediaMgr, BaseCtx: bgCtx}
+	podMgr := podcast.NewManager(cfg, store, mediaMgr, bgCtx)
 	sc := scraper.NewCoordinator()
 	if st, err := store.GetRuntimeSettings(bgCtx); err == nil {
 		sc.SetEnabledSources(st.ScraperSources)
@@ -62,9 +64,9 @@ func main() {
 		}
 	}()
 
-	go runBackgroundLoops(bgCtx, store, libMgr, sc)
+	go runBackgroundLoops(bgCtx, store, libMgr, podMgr, sc)
 
-	router := NewRouter(cfg, store, libMgr, sc, mediaMgr)
+	router := NewRouterWithPodcast(cfg, store, libMgr, sc, mediaMgr, podMgr)
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
@@ -75,7 +77,7 @@ func main() {
 	go func() {
 		activeDirs := libMgr.EffectiveDownloadDirs(context.Background())
 		log.Printf("StoryHub 已启动: http://0.0.0.0:%s", cfg.Port)
-		log.Printf("下载监控目录: %s | 有声书库目录: %s", strings.Join(activeDirs, ", "), cfg.BookDir)
+		log.Printf("下载监控目录: %s | 有声书库目录: %s | 播客归档目录: %s", strings.Join(activeDirs, ", "), cfg.BookDir, cfg.EffectivePodcastDir())
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("HTTP 服务异常退出: %v", err)
 		}
@@ -93,6 +95,10 @@ func main() {
 }
 
 func NewRouter(cfg config.Config, store *db.Store, libMgr *library.Manager, sc *scraper.Coordinator, mediaMgr *media.Manager) http.Handler {
+	return NewRouterWithPodcast(cfg, store, libMgr, sc, mediaMgr, nil)
+}
+
+func NewRouterWithPodcast(cfg config.Config, store *db.Store, libMgr *library.Manager, sc *scraper.Coordinator, mediaMgr *media.Manager, podMgr *podcast.Manager) http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.RealIP)
@@ -100,7 +106,10 @@ func NewRouter(cfg config.Config, store *db.Store, libMgr *library.Manager, sc *
 	if mediaMgr == nil {
 		mediaMgr = media.NewManager(cfg)
 	}
-	apiSrv := &api.Server{Cfg: cfg, DB: store, Lib: libMgr, Scraper: sc, Media: mediaMgr}
+	if podMgr == nil {
+		podMgr = podcast.NewManager(cfg, store, mediaMgr, context.Background())
+	}
+	apiSrv := &api.Server{Cfg: cfg, DB: store, Lib: libMgr, Scraper: sc, Media: mediaMgr, Podcast: podMgr}
 	absSrv := abs.NewServer(cfg, store, mediaMgr)
 
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -114,9 +123,10 @@ func NewRouter(cfg config.Config, store *db.Store, libMgr *library.Manager, sc *
 	return r
 }
 
-func runBackgroundLoops(ctx context.Context, store *db.Store, libMgr *library.Manager, sc *scraper.Coordinator) {
+func runBackgroundLoops(ctx context.Context, store *db.Store, libMgr *library.Manager, podMgr *podcast.Manager, sc *scraper.Coordinator) {
 	lastScrape := time.Time{}
 	lastTrashClean := time.Time{}
+	lastPodcastRefresh := time.Now()
 
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
@@ -145,6 +155,22 @@ func runBackgroundLoops(ctx context.Context, store *db.Store, libMgr *library.Ma
 						log.Printf("自动整理刮削完成: 处理 %d 本 (匹配 %d, 暂停待确认 %d, 未匹配归档 %d, 失败 %d)",
 							sum.Processed, sum.Matched, sum.Paused, sum.Unmatched, sum.Failed)
 					}
+				}
+			}
+			if podMgr != nil && st.PodcastAutoRefreshEnabled {
+				podInterval := time.Duration(st.PodcastRefreshIntervalMin) * time.Minute
+				if podInterval < 10*time.Minute {
+					podInterval = 10 * time.Minute
+				}
+				if time.Since(lastPodcastRefresh) >= podInterval {
+					lastPodcastRefresh = time.Now()
+					go func() {
+						rCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+						defer cancel()
+						if res, rErr := podMgr.RefreshAll(rCtx); rErr == nil && res.NewEpisodes > 0 {
+							log.Printf("播客定时刷新完成: 刷新 %d 档节目, 新增 %d 期单集", res.Refreshed, res.NewEpisodes)
+						}
+					}()
 				}
 			}
 			if st.TrashRetentionDays > 0 && time.Since(lastTrashClean) >= 6*time.Hour {

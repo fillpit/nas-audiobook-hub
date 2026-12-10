@@ -7,6 +7,8 @@ import {
   LogOut,
   Menu,
   Mic2,
+  Radio,
+  Rss,
   Settings,
   Smartphone,
   Sparkles,
@@ -26,6 +28,9 @@ import { BookDetailPage } from './pages/user/BookDetailPage'
 import { DiscoverPage } from './pages/user/DiscoverPage'
 import { FacetsPage } from './pages/user/FacetsPage'
 import { LibraryPage } from './pages/user/LibraryPage'
+import { PodcastDetailPage } from './pages/user/PodcastDetailPage'
+import { PodcastInboxPage } from './pages/user/PodcastInboxPage'
+import { PodcastsPage } from './pages/user/PodcastsPage'
 import { useAuthStore } from './stores/useAuthStore'
 
 type PageKey =
@@ -33,6 +38,8 @@ type PageKey =
   | 'library'
   | 'authors'
   | 'narrators'
+  | 'podcasts'
+  | 'podcast-inbox'
   | 'admin-scraper'
   | 'admin-library'
   | 'admin-connect'
@@ -47,6 +54,7 @@ export default function App() {
 
   const [page, setPage] = useState<PageKey>('discover')
   const [selectedBookId, setSelectedBookId] = useState<string | null>(null)
+  const [selectedPodcastId, setSelectedPodcastId] = useState<string | null>(null)
   const [facetFilter, setFacetFilter] = useState<{ author?: string; narrator?: string }>({})
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
 
@@ -72,6 +80,7 @@ export default function App() {
   const navigate = (next: PageKey) => {
     setPage(next)
     setSelectedBookId(null)
+    setSelectedPodcastId(null)
     setMobileMenuOpen(false)
     if (next !== 'library') {
       setFacetFilter({})
@@ -79,12 +88,19 @@ export default function App() {
   }
 
   const openBook = (bookId: string) => {
+    setSelectedPodcastId(null)
     setSelectedBookId(bookId)
     setMobileMenuOpen(false)
   }
 
+  const openPodcast = (podcastId: string) => {
+    setSelectedBookId(null)
+    setSelectedPodcastId(podcastId)
+    setMobileMenuOpen(false)
+  }
+
   const navItem = (key: PageKey, label: string, Icon: typeof BookOpen) => {
-    const active = page === key && !selectedBookId
+    const active = page === key && !selectedBookId && !selectedPodcastId
     return (
       <button
         key={key}
@@ -123,6 +139,8 @@ export default function App() {
           {navItem('library', '全部书架', Library)}
           {navItem('authors', '原著作者', Users)}
           {navItem('narrators', '演播主播', Mic2)}
+          {navItem('podcasts', '播客订阅', Radio)}
+          {navItem('podcast-inbox', '最新单集', Rss)}
         </div>
 
         {user.isAdmin && (
@@ -197,9 +215,15 @@ export default function App() {
                   bookId={selectedBookId}
                   onBack={() => setSelectedBookId(null)}
                 />
+              ) : selectedPodcastId ? (
+                <PodcastDetailPage
+                  podcastId={selectedPodcastId}
+                  onBack={() => setSelectedPodcastId(null)}
+                />
               ) : page === 'discover' ? (
                 <DiscoverPage
                   onOpenBook={openBook}
+                  onOpenPodcast={openPodcast}
                   onGoLibrary={() => navigate('library')}
                 />
               ) : page === 'library' ? (
@@ -225,6 +249,10 @@ export default function App() {
                     setPage('library')
                   }}
                 />
+              ) : page === 'podcasts' ? (
+                <PodcastsPage onOpenPodcast={openPodcast} />
+              ) : page === 'podcast-inbox' ? (
+                <PodcastInboxPage onOpenPodcast={openPodcast} />
               ) : page === 'admin-scraper' ? (
                 <AdminScraperPage />
               ) : page === 'admin-library' ? (
@@ -241,7 +269,7 @@ export default function App() {
         </div>
       </div>
 
-      <PlayerBar onOpenBook={openBook} />
+      <PlayerBar onOpenBook={openBook} onOpenPodcast={openPodcast} />
     </div>
   )
 }

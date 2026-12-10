@@ -2,16 +2,21 @@ import { Loader2, Pause, Play, RotateCcw, RotateCw, SkipBack, SkipForward } from
 import { formatDuration } from '../api/client'
 import { usePlayerStore, type PlaybackSpeed } from '../stores/usePlayerStore'
 import { BookCover } from './BookCover'
+import { PodcastCover } from './PodcastCover'
 
 const SPEEDS: PlaybackSpeed[] = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.5]
 
 interface PlayerBarProps {
   onOpenBook: (bookId: string) => void
+  onOpenPodcast: (podcastId: string) => void
 }
 
-export function PlayerBar({ onOpenBook }: PlayerBarProps) {
+export function PlayerBar({ onOpenBook, onOpenPodcast }: PlayerBarProps) {
+  const mode = usePlayerStore((s) => s.mode)
   const book = usePlayerStore((s) => s.book)
   const currentEpisode = usePlayerStore((s) => s.currentEpisode)
+  const podcast = usePlayerStore((s) => s.podcast)
+  const currentPodcastEpisode = usePlayerStore((s) => s.currentPodcastEpisode)
   const playing = usePlayerStore((s) => s.playing)
   const currentTime = usePlayerStore((s) => s.currentTime)
   const duration = usePlayerStore((s) => s.duration)
@@ -24,34 +29,78 @@ export function PlayerBar({ onOpenBook }: PlayerBarProps) {
   const nextEpisode = usePlayerStore((s) => s.nextEpisode)
   const prevEpisode = usePlayerStore((s) => s.prevEpisode)
 
-  if (!book || !currentEpisode) {
-    return null
+  const isPodcast = mode === 'podcast'
+  if (isPodcast) {
+    if (!podcast || !currentPodcastEpisode) return null
+  } else {
+    if (!book || !currentEpisode) return null
   }
 
-  const maxDur = duration > 0 ? duration : Math.max(1, currentEpisode.duration)
+  const epDuration = isPodcast ? currentPodcastEpisode?.duration || 0 : currentEpisode?.duration || 0
+  const maxDur = duration > 0 ? duration : Math.max(1, epDuration)
+
+  const epTitle = isPodcast ? currentPodcastEpisode!.title : currentEpisode!.title
+  const pubDateLabel =
+    isPodcast && currentPodcastEpisode!.publishedAt > 0
+      ? new Date(currentPodcastEpisode!.publishedAt * 1000).toLocaleDateString('zh-CN')
+      : ''
 
   return (
     <footer className="border-t border-white/10 bg-[#0e121a]/95 backdrop-blur-xl px-4 py-2.5 shrink-0">
       <div className="mx-auto max-w-7xl flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
-        {/* Left: Cover & Book/Episode Title */}
+        {/* Left: Cover & Title */}
         <button
           type="button"
-          onClick={() => onOpenBook(book.id)}
+          onClick={() => {
+            if (isPodcast && podcast) {
+              onOpenPodcast(podcast.id)
+            } else if (book) {
+              onOpenBook(book.id)
+            }
+          }}
           className="flex items-center gap-3 min-w-0 text-left group cursor-pointer md:w-72"
         >
-          <BookCover
-            bookId={book.id}
-            title={book.title}
-            coverArtId={book.coverArtId}
-            size={128}
-            className="w-11 h-11 rounded-lg shrink-0 border border-white/10"
-          />
+          {isPodcast && podcast ? (
+            <PodcastCover
+              podcastId={podcast.id}
+              title={podcast.title}
+              coverArtId={podcast.coverArtId}
+              size={128}
+              className="w-11 h-11 rounded-lg shrink-0 border border-white/10 object-cover"
+            />
+          ) : (
+            <BookCover
+              bookId={book!.id}
+              title={book!.title}
+              coverArtId={book!.coverArtId}
+              size={128}
+              className="w-11 h-11 rounded-lg shrink-0 border border-white/10"
+            />
+          )}
           <div className="min-w-0">
             <div className="text-sm font-medium text-white truncate group-hover:text-amber-300 transition">
-              {currentEpisode.title}
+              {epTitle}
             </div>
-            <div className="text-xs text-slate-400 truncate">
-              {book.title} · 第 {currentEpisode.indexNum}/{book.episodeCount} 集
+            <div className="flex items-center gap-1.5 text-xs text-slate-400 truncate">
+              {isPodcast && podcast ? (
+                <>
+                  <span className="truncate">{podcast.title}</span>
+                  {pubDateLabel && <span className="shrink-0">· {pubDateLabel}</span>}
+                  <span
+                    className={`shrink-0 rounded px-1 py-0.5 text-[10px] ${
+                      currentPodcastEpisode?.downloadStatus === 'downloaded'
+                        ? 'bg-emerald-500/15 text-emerald-300'
+                        : 'bg-sky-500/15 text-sky-300'
+                    }`}
+                  >
+                    {currentPodcastEpisode?.downloadStatus === 'downloaded' ? 'NAS已归档' : '在线流'}
+                  </span>
+                </>
+              ) : (
+                <span>
+                  {book!.title} · 第 {currentEpisode!.indexNum}/{book!.episodeCount} 集
+                </span>
+              )}
             </div>
           </div>
         </button>

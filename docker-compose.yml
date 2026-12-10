@@ -20,6 +20,7 @@ services:
       - PORT=4534
       - DOWNLOAD_DIR=/downloads
       - BOOK_DIR=/audiobooks
+      - PODCAST_DIR=/podcasts
       - DATA_DIR=/data
       - ADMIN_USER=admin
       - ADMIN_PASS=admin123
@@ -28,5 +29,7 @@ services:
       - /volume1/downloads/audiobooks:/downloads
       # 挂载正式有声书库目录（回收站 .trash 位于其内部，删除与恢复秒级完成）
       - /volume1/audiobooks:/audiobooks
+      # 挂载播客订阅归档目录（永久保留已下载的播客单集音频与封面）
+      - /volume1/podcasts:/podcasts
       # 挂载数据库与封面缓存目录
       - ./data:/data

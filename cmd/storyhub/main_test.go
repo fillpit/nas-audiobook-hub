@@ -4,17 +4,22 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"nas-audiobook-hub/internal/config"
 	"nas-audiobook-hub/internal/crypto"
 	"nas-audiobook-hub/internal/db"
 	"nas-audiobook-hub/internal/library"
 	"nas-audiobook-hub/internal/media"
+	"nas-audiobook-hub/internal/podcast"
 )
 
 func TestDualProtocolEndToEnd(t *testing.T) {
@@ -341,4 +346,161 @@ func TestReviewFlowAndBookRelocateHTTP(t *testing.T) {
 		t.Fatalf("expected 206 stream after relocate, got err=%v status=%v", err, streamRes)
 	}
 	streamRes.Body.Close()
+}
+
+func TestPodcastEndToEnd(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.Config{
+		Port:         "4534",
+		DownloadDir:  filepath.Join(tmp, "downloads"),
+		DownloadDirs: []string{filepath.Join(tmp, "downloads")},
+		TransferMode: config.TransferModeMove,
+		BookDir:      filepath.Join(tmp, "audiobooks"),
+		PodcastDir:   filepath.Join(tmp, "podcasts"),
+		DataDir:      filepath.Join(tmp, "data"),
+		AdminUser:    "admin",
+		AdminPass:    "admin123",
+	}
+	if err := cfg.EnsureDirs(); err != nil {
+		t.Fatalf("EnsureDirs: %v", err)
+	}
+	key, err := crypto.LoadOrCreateKey(cfg.SecretKeyPath())
+	if err != nil {
+		t.Fatalf("LoadOrCreateKey: %v", err)
+	}
+	store, err := db.Open(cfg.DBPath(), key, cfg)
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	audioBytes := bytes.Repeat([]byte("PODCASTMP3"), 200)
+	var feedSrvURL string
+	feedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/feed.xml":
+			w.Header().Set("Content-Type", "application/rss+xml")
+			_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+  <channel>
+    <title>集成测试播客</title>
+    <itunes:author>主播测试</itunes:author>
+    <item>
+      <guid>ep-e2e-1</guid>
+      <title>第 1 期</title>
+      <pubDate>Tue, 03 Dec 2024 12:00:00 +0800</pubDate>
+      <itunes:duration>120</itunes:duration>
+      <enclosure url="%s/audio.mp3" length="%d" type="audio/mpeg" />
+    </item>
+  </channel>
+</rss>`, feedSrvURL, len(audioBytes))
+		case "/audio.mp3":
+			w.Header().Set("Content-Type", "audio/mpeg")
+			http.ServeContent(w, r, "audio.mp3", time.Unix(1700000000, 0), bytes.NewReader(audioBytes))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer feedSrv.Close()
+	feedSrvURL = feedSrv.URL
+
+	bgCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mm := media.NewManager(cfg)
+	libMgr := &library.Manager{Cfg: cfg, Store: store, Media: mm}
+	podMgr := podcast.NewManager(cfg, store, mm, bgCtx)
+
+	router := NewRouterWithPodcast(cfg, store, libMgr, nil, mm, podMgr)
+	ts := httptest.NewServer(router)
+	defer ts.Close()
+
+	loginRes, err := http.Post(ts.URL+"/api/v1/auth/login", "application/json",
+		bytes.NewBufferString(`{"username":"admin","password":"admin123"}`))
+	if err != nil || loginRes.StatusCode != 200 {
+		t.Fatalf("login failed: %v", err)
+	}
+	var loginData struct {
+		Token string `json:"token"`
+	}
+	_ = json.NewDecoder(loginRes.Body).Decode(&loginData)
+	loginRes.Body.Close()
+
+	doJSON := func(method, path, body string) (*http.Response, []byte) {
+		var rBody io.Reader
+		if body != "" {
+			rBody = strings.NewReader(body)
+		}
+		req, _ := http.NewRequest(method, ts.URL+"/api/v1"+path, rBody)
+		req.Header.Set("Authorization", "Bearer "+loginData.Token)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s failed: %v", method, path, err)
+		}
+		raw, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		return res, raw
+	}
+
+	// 1. Subscribe
+	res, raw := doJSON(http.MethodPost, "/podcasts", fmt.Sprintf(`{"feedUrl":"%s/feed.xml","autoDownload":true,"initialDownloadCount":1}`, feedSrv.URL))
+	if res.StatusCode != 200 {
+		t.Fatalf("subscribe failed: %d %s", res.StatusCode, string(raw))
+	}
+	var subBody struct {
+		Podcast db.Podcast `json:"podcast"`
+	}
+	_ = json.Unmarshal(raw, &subBody)
+	podID := subBody.Podcast.ID
+
+	// 2. Wait for episode download
+	var epID string
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		_, epsRaw := doJSON(http.MethodGet, "/podcasts/"+podID+"/episodes", "")
+		var epsBody struct {
+			Items []db.PodcastEpisode `json:"items"`
+		}
+		_ = json.Unmarshal(epsRaw, &epsBody)
+		if len(epsBody.Items) == 1 && epsBody.Items[0].DownloadStatus == "downloaded" {
+			epID = epsBody.Items[0].ID
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if epID == "" {
+		t.Fatalf("podcast episode did not finish downloading")
+	}
+
+	// 3. Verify HTTP Range stream
+	sReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/podcast-episodes/"+epID+"/stream", nil)
+	sReq.Header.Set("Authorization", "Bearer "+loginData.Token)
+	sReq.Header.Set("Range", "bytes=0-9")
+	sRes, err := http.DefaultClient.Do(sReq)
+	if err != nil || sRes.StatusCode != http.StatusPartialContent {
+		t.Fatalf("expected 206 podcast stream, got err=%v status=%v", err, sRes)
+	}
+	sRes.Body.Close()
+
+	// 4. Upsert episode progress & verify in-progress / latest
+	res, _ = doJSON(http.MethodPut, "/podcast-episodes/"+epID+"/progress", `{"positionSec":45,"durationSec":120,"playbackSpeed":1.25}`)
+	if res.StatusCode != 200 {
+		t.Fatalf("upsert progress failed: %d", res.StatusCode)
+	}
+	_, inProgRaw := doJSON(http.MethodGet, "/podcast-episodes/in-progress", "")
+	if !strings.Contains(string(inProgRaw), epID) {
+		t.Fatalf("expected %s in in-progress response: %s", epID, string(inProgRaw))
+	}
+	_, latestRaw := doJSON(http.MethodGet, "/podcast-episodes/latest", "")
+	if !strings.Contains(string(latestRaw), epID) {
+		t.Fatalf("expected %s in latest response: %s", epID, string(latestRaw))
+	}
+
+	// 5. Export OPML
+	opmlRes, opmlRaw := doJSON(http.MethodGet, "/podcasts/export-opml", "")
+	if opmlRes.StatusCode != 200 || !strings.Contains(string(opmlRaw), feedSrv.URL+"/feed.xml") {
+		t.Fatalf("export opml failed: %d %s", opmlRes.StatusCode, string(opmlRaw))
+	}
 }

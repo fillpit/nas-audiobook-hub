@@ -1,0 +1,596 @@
+import { Fragment, useEffect, useState } from 'react'
+import {
+  ArrowLeft,
+  CheckCircle2,
+  Download,
+  FileText,
+  HardDrive,
+  Loader2,
+  Pause,
+  Play,
+  RefreshCw,
+  Search,
+  Settings,
+  Trash2,
+} from 'lucide-react'
+import {
+  api,
+  formatBytes,
+  formatDuration,
+  type Podcast,
+  type PodcastDownloadStatus,
+  type PodcastEpisode,
+} from '../../api/client'
+import { PodcastCover } from '../../components/PodcastCover'
+import { PodcastSettingsModal } from '../../components/PodcastSettingsModal'
+import { usePlayerStore } from '../../stores/usePlayerStore'
+
+function renderSafeShowNotes(text: string) {
+  const urlRe = /(https?:\/\/[^\s<>"']+)/g
+  const parts = text.split(urlRe)
+  return parts.map((part, idx) => {
+    if (part.startsWith('http://') || part.startsWith('https://')) {
+      return (
+        <a
+          key={idx}
+          href={part}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-amber-300 underline decoration-amber-500/40 hover:text-amber-200 break-all"
+        >
+          {part}
+        </a>
+      )
+    }
+    return <Fragment key={idx}>{part}</Fragment>
+  })
+}
+
+export function PodcastDetailPage({
+  podcastId,
+  onBack,
+}: {
+  podcastId: string
+  onBack: () => void
+}) {
+  const [podcast, setPodcast] = useState<Podcast | null>(null)
+  const [episodes, setEpisodes] = useState<PodcastEpisode[]>([])
+  const [total, setTotal] = useState(0)
+  const [page, setPage] = useState(0)
+  const pageSize = 30
+  const [statusFilter, setStatusFilter] = useState('all')
+  const [order, setOrder] = useState<'desc' | 'asc'>('desc')
+  const [query, setQuery] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
+  const [queuingAll, setQueuingAll] = useState(false)
+  const [showSettings, setShowSettings] = useState(false)
+  const [expandedNotes, setExpandedNotes] = useState<Record<string, boolean>>({})
+  const [dlStatus, setDlStatus] = useState<PodcastDownloadStatus | null>(null)
+  const [msg, setMsg] = useState('')
+  const [err, setErr] = useState('')
+
+  const mode = usePlayerStore((s) => s.mode)
+  const currentPodcastEpisode = usePlayerStore((s) => s.currentPodcastEpisode)
+  const playing = usePlayerStore((s) => s.playing)
+  const playPodcastEpisode = usePlayerStore((s) => s.playPodcastEpisode)
+  const togglePlay = usePlayerStore((s) => s.togglePlay)
+  const updatePodcastPrefsLocally = usePlayerStore((s) => s.updatePodcastPrefsLocally)
+
+  const loadPodcast = async () => {
+    const res = await api.getPodcast(podcastId)
+    setPodcast(res.podcast)
+  }
+
+  const loadEpisodes = async (targetPage = page) => {
+    const res = await api.listPodcastEpisodes(podcastId, {
+      q: query.trim(),
+      status: statusFilter,
+      order,
+      offset: targetPage * pageSize,
+      limit: pageSize,
+    })
+    setEpisodes(res.items || [])
+    setTotal(res.total || 0)
+  }
+
+  const loadAll = async (targetPage = 0) => {
+    setLoading(true)
+    setErr('')
+    try {
+      await Promise.all([loadPodcast(), loadEpisodes(targetPage)])
+      const st = await api.podcastDownloadStatus()
+      setDlStatus(st)
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '加载播客详情失败')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    setPage(0)
+    void loadAll(0)
+  }, [podcastId])
+
+  useEffect(() => {
+    if (!podcast) return
+    void loadEpisodes(page)
+  }, [page, statusFilter, order])
+
+  useEffect(() => {
+    const hasPending =
+      episodes.some((ep) => ep.downloadStatus === 'queued' || ep.downloadStatus === 'downloading') ||
+      (dlStatus && (dlStatus.activeDownloads.length > 0 || dlStatus.queuedCount > 0))
+    if (!hasPending) return
+    const timer = setInterval(() => {
+      void api.podcastDownloadStatus().then((st) => {
+        setDlStatus(st)
+        void Promise.all([loadPodcast(), loadEpisodes(page)])
+      })
+    }, 2000)
+    return () => clearInterval(timer)
+  }, [
+    episodes.map((e) => e.downloadStatus).join(','),
+    dlStatus?.activeDownloads.length,
+    dlStatus?.queuedCount,
+    page,
+  ])
+
+  const handleRefresh = async () => {
+    setRefreshing(true)
+    setMsg('')
+    setErr('')
+    try {
+      const res = await api.refreshPodcast(podcastId)
+      if (res.result.notModified) {
+        setMsg('远端 RSS 无更新（304 Not Modified）')
+      } else {
+        setMsg(`刷新完成：新增 ${res.result.newEpisodes} 期，入队下载 ${res.result.queuedCount} 期`)
+      }
+      if (res.podcast) setPodcast(res.podcast)
+      await loadEpisodes(0)
+      setPage(0)
+      setDlStatus(await api.podcastDownloadStatus())
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '刷新失败')
+    } finally {
+      setRefreshing(false)
+    }
+  }
+
+  const handleDownloadAll = async () => {
+    setQueuingAll(true)
+    setMsg('')
+    try {
+      const res = await api.downloadAllPodcastEpisodes(podcastId)
+      setMsg(`已将 ${res.queued} 期未归档单集加入本地下载队列`)
+      await loadEpisodes(page)
+      setDlStatus(await api.podcastDownloadStatus())
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '入队下载失败')
+    } finally {
+      setQueuingAll(false)
+    }
+  }
+
+  const handleDownloadOne = async (epId: string) => {
+    try {
+      await api.downloadPodcastEpisode(epId)
+      await loadEpisodes(page)
+      setDlStatus(await api.podcastDownloadStatus())
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '加入下载队列失败')
+    }
+  }
+
+  const handleDeleteLocalFile = async (epId: string) => {
+    try {
+      await api.deletePodcastEpisodeFile(epId)
+      await Promise.all([loadPodcast(), loadEpisodes(page)])
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '删除本地音频失败')
+    }
+  }
+
+  const handleToggleFinished = async (ep: PodcastEpisode) => {
+    const nextFin = !(ep.progress?.isFinished ?? false)
+    try {
+      await api.updatePodcastEpisodeProgress(ep.id, {
+        positionSec: nextFin ? ep.duration || ep.progress?.positionSec || 0 : 0,
+        durationSec: ep.duration || 0,
+        isFinished: nextFin,
+      })
+      await loadEpisodes(page)
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '更新收听状态失败')
+    }
+  }
+
+  if (loading && !podcast) {
+    return <div className="py-16 text-center text-xs text-slate-500">正在加载播客详情...</div>
+  }
+
+  if (!podcast) {
+    return (
+      <div className="space-y-4">
+        <button
+          type="button"
+          onClick={onBack}
+          className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-slate-400 hover:text-white"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          <span>返回播客列表</span>
+        </button>
+        <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-xs text-red-300">
+          {err || '播客不存在'}
+        </div>
+      </div>
+    )
+  }
+
+  const activeMap = new Map((dlStatus?.activeDownloads || []).map((ad) => [ad.episodeId, ad]))
+  const totalPages = Math.max(1, Math.ceil(total / pageSize))
+
+  return (
+    <div className="space-y-6">
+      <button
+        type="button"
+        onClick={onBack}
+        className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-white"
+      >
+        <ArrowLeft className="h-4 w-4" />
+        <span>返回播客订阅</span>
+      </button>
+
+      {/* Show Header */}
+      <div className="flex flex-col gap-5 rounded-2xl border border-white/8 bg-[#141923] p-5 sm:flex-row">
+        <PodcastCover
+          podcastId={podcast.id}
+          title={podcast.title}
+          coverArtId={podcast.coverArtId}
+          size={512}
+          className="h-40 w-40 shrink-0 rounded-2xl border border-white/10 object-cover shadow-xl"
+        />
+
+        <div className="min-w-0 flex-1 flex flex-col justify-between gap-4">
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-xl font-bold text-white sm:text-2xl">{podcast.title}</h1>
+              {podcast.autoDownload && (
+                <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+                  自动归档
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400">
+              {podcast.author && <span>主播：{podcast.author}</span>}
+              {podcast.category && <span>分类：{podcast.category}</span>}
+              <span>共 {podcast.episodeCount} 期</span>
+              <span>已归档 {podcast.downloadedCount} 期</span>
+              {podcast.totalSize > 0 && <span>占用 {formatBytes(podcast.totalSize)}</span>}
+            </div>
+            {podcast.description && (
+              <p className="line-clamp-3 text-xs leading-relaxed text-slate-300">{podcast.description}</p>
+            )}
+            {podcast.lastError && (
+              <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200">
+                最近刷新提示：{podcast.lastError}
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <button
+              type="button"
+              disabled={refreshing}
+              onClick={() => void handleRefresh()}
+              className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              <span>{refreshing ? '刷新中...' : '立即刷新'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={queuingAll}
+              onClick={() => void handleDownloadAll()}
+              className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/8 px-3.5 py-2 font-medium text-white hover:bg-white/15 disabled:opacity-50"
+            >
+              {queuingAll ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+              <span>一键归档全部未下载</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowSettings(true)}
+              className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2 text-slate-200 hover:bg-white/10"
+            >
+              <Settings className="h-3.5 w-3.5" />
+              <span>节目设置</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {msg && (
+        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-300">
+          {msg}
+        </div>
+      )}
+      {err && (
+        <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-300">
+          {err}
+        </div>
+      )}
+
+      {/* Episode Filter Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-1.5 text-xs">
+          {[
+            { id: 'all', label: '全部' },
+            { id: 'downloaded', label: '已归档' },
+            { id: 'unplayed', label: '未听' },
+            { id: 'in_progress', label: '收听中' },
+            { id: 'finished', label: '已听完' },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => {
+                setStatusFilter(tab.id)
+                setPage(0)
+              }}
+              className={`cursor-pointer rounded-xl px-3 py-1.5 font-medium transition ${
+                statusFilter === tab.id
+                  ? 'bg-amber-500/20 text-amber-300'
+                  : 'bg-white/5 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            setPage(0)
+            void loadEpisodes(0)
+          }}
+          className="flex items-center gap-2 text-xs"
+        >
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="搜索单集标题/简介..."
+              className="w-48 rounded-xl border border-white/10 bg-[#141923] py-1.5 pl-8 pr-3 text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+            />
+          </div>
+          <select
+            value={order}
+            onChange={(e) => {
+              setOrder(e.target.value as 'desc' | 'asc')
+              setPage(0)
+            }}
+            className="rounded-xl border border-white/10 bg-[#141923] px-2.5 py-1.5 text-slate-200"
+          >
+            <option value="desc">最新优先</option>
+            <option value="asc">最早优先</option>
+          </select>
+        </form>
+      </div>
+
+      {/* Episode List */}
+      <div className="space-y-3">
+        {episodes.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-white/10 bg-[#141923]/60 py-12 text-center text-xs text-slate-500">
+            没有符合条件的单集
+          </div>
+        ) : (
+          episodes.map((ep) => {
+            const isCurrent = mode === 'podcast' && currentPodcastEpisode?.id === ep.id
+            const isPlaying = isCurrent && playing
+            const activeDl = activeMap.get(ep.id)
+            const dlPct =
+              activeDl && activeDl.bytesTotal > 0
+                ? Math.min(100, Math.round((activeDl.bytesDownloaded / activeDl.bytesTotal) * 100))
+                : 0
+            const pct = ep.progress ? Math.round((ep.progress.progressRatio || 0) * 100) : 0
+            const notesOpen = !!expandedNotes[ep.id]
+
+            return (
+              <div
+                key={ep.id}
+                className={`rounded-2xl border p-4 transition ${
+                  isCurrent
+                    ? 'border-amber-500/40 bg-amber-500/8'
+                    : 'border-white/8 bg-[#141923] hover:border-white/15'
+                }`}
+              >
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold text-white">{ep.title}</span>
+                      {ep.downloadStatus === 'downloaded' && (
+                        <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+                          <HardDrive className="h-2.5 w-2.5" />
+                          NAS已归档 {ep.size > 0 ? formatBytes(ep.size) : ''}
+                        </span>
+                      )}
+                      {ep.downloadStatus === 'queued' && (
+                        <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300">
+                          排队下载中
+                        </span>
+                      )}
+                      {ep.downloadStatus === 'downloading' && (
+                        <span className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-300">
+                          <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                          归档中 {activeDl && activeDl.bytesTotal > 0 ? `${dlPct}%` : ''}
+                        </span>
+                      )}
+                      {ep.downloadStatus === 'failed' && (
+                        <span
+                          title={ep.downloadError}
+                          className="rounded bg-red-500/15 px-1.5 py-0.5 text-[10px] text-red-300"
+                        >
+                          下载失败
+                        </span>
+                      )}
+                      {ep.progress?.isFinished && (
+                        <span className="inline-flex items-center gap-1 rounded bg-white/8 px-1.5 py-0.5 text-[10px] text-slate-300">
+                          <CheckCircle2 className="h-2.5 w-2.5 text-emerald-400" />
+                          已听完
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
+                      {ep.publishedAt > 0 && (
+                        <span>{new Date(ep.publishedAt * 1000).toLocaleDateString('zh-CN')}</span>
+                      )}
+                      {ep.duration > 0 && <span>时长 {formatDuration(ep.duration)}</span>}
+                      {!ep.progress?.isFinished && pct > 0 && (
+                        <span className="text-amber-300">
+                          已播 {formatDuration(ep.progress?.positionSec || 0)} ({pct}%)
+                        </span>
+                      )}
+                    </div>
+
+                    {ep.summary && !notesOpen && (
+                      <p className="line-clamp-2 text-xs text-slate-400">{ep.summary}</p>
+                    )}
+                  </div>
+
+                  {/* Actions */}
+                  <div className="flex shrink-0 flex-wrap items-center gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isCurrent) {
+                          togglePlay()
+                        } else {
+                          void playPodcastEpisode(podcast, ep, undefined, episodes)
+                        }
+                      }}
+                      className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-amber-500 px-3 py-1.5 font-semibold text-slate-950 hover:bg-amber-400"
+                    >
+                      {isPlaying ? (
+                        <Pause className="h-3.5 w-3.5 fill-current" />
+                      ) : (
+                        <Play className="h-3.5 w-3.5 fill-current" />
+                      )}
+                      <span>
+                        {isPlaying
+                          ? '暂停'
+                          : ep.progress && !ep.progress.isFinished && ep.progress.positionSec > 0
+                            ? '续播'
+                            : '播放'}
+                      </span>
+                    </button>
+
+                    {(ep.downloadStatus === 'none' || ep.downloadStatus === 'failed') && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDownloadOne(ep.id)}
+                        title="下载归档到 NAS"
+                        className="flex cursor-pointer items-center gap-1 rounded-xl border border-white/10 bg-white/5 px-2.5 py-1.5 text-slate-200 hover:bg-white/10"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>归档</span>
+                      </button>
+                    )}
+
+                    {ep.downloadStatus === 'downloaded' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteLocalFile(ep.id)}
+                        title="仅删除本地音频文件（保留订阅单集记录）"
+                        className="flex cursor-pointer items-center gap-1 rounded-xl border border-white/10 bg-white/5 px-2.5 py-1.5 text-slate-400 hover:border-red-500/30 hover:text-red-300"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleFinished(ep)}
+                      title={ep.progress?.isFinished ? '标记为未听' : '标记为已听完'}
+                      className={`flex cursor-pointer items-center gap-1 rounded-xl border px-2.5 py-1.5 ${
+                        ep.progress?.isFinished
+                          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                          : 'border-white/10 bg-white/5 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                    </button>
+
+                    {ep.summary && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedNotes((prev) => ({ ...prev, [ep.id]: !prev[ep.id] }))
+                        }
+                        className="flex cursor-pointer items-center gap-1 rounded-xl border border-white/10 bg-white/5 px-2.5 py-1.5 text-slate-300 hover:bg-white/10"
+                      >
+                        <FileText className="h-3.5 w-3.5" />
+                        <span>{notesOpen ? '收起简介' : 'Show Notes'}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {notesOpen && ep.summary && (
+                  <div className="mt-3 border-t border-white/8 pt-3 text-xs leading-relaxed text-slate-300 whitespace-pre-line">
+                    {renderSafeShowNotes(ep.summary)}
+                  </div>
+                )}
+              </div>
+            )
+          })
+        )}
+      </div>
+
+      {/* Pagination */}
+      {total > pageSize && (
+        <div className="flex items-center justify-between text-xs text-slate-400">
+          <span>
+            共 {total} 期 · 第 {page + 1} / {totalPages} 页
+          </span>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={page <= 0}
+              onClick={() => setPage((p) => Math.max(0, p - 1))}
+              className="cursor-pointer rounded-xl border border-white/10 bg-white/5 px-3 py-1.5 text-slate-200 hover:bg-white/10 disabled:opacity-40"
+            >
+              上一页
+            </button>
+            <button
+              type="button"
+              disabled={page + 1 >= totalPages}
+              onClick={() => setPage((p) => p + 1)}
+              className="cursor-pointer rounded-xl border border-white/10 bg-white/5 px-3 py-1.5 text-slate-200 hover:bg-white/10 disabled:opacity-40"
+            >
+              下一页
+            </button>
+          </div>
+        </div>
+      )}
+
+      <PodcastSettingsModal
+        open={showSettings}
+        podcast={podcast}
+        onClose={() => setShowSettings(false)}
+        onUpdated={(updated) => {
+          setPodcast(updated)
+          updatePodcastPrefsLocally(updated.id, updated.skipIntroSec, updated.skipOutroSec)
+        }}
+        onUnsubscribed={onBack}
+      />
+    </div>
+  )
+}

@@ -17,6 +17,7 @@ import (
 	"nas-audiobook-hub/internal/db"
 	"nas-audiobook-hub/internal/library"
 	"nas-audiobook-hub/internal/media"
+	"nas-audiobook-hub/internal/podcast"
 	"nas-audiobook-hub/internal/scraper"
 )
 
@@ -26,9 +27,12 @@ type Server struct {
 	Lib     *library.Manager
 	Scraper *scraper.Coordinator
 	Media   *media.Manager
+	Podcast *podcast.Manager
 
-	mediaOnce     sync.Once
-	fallbackMedia *media.Manager
+	mediaOnce       sync.Once
+	fallbackMedia   *media.Manager
+	podcastOnce     sync.Once
+	fallbackPodcast *podcast.Manager
 }
 
 func (s *Server) mediaManager() *media.Manager {
@@ -50,6 +54,8 @@ func (s *Server) Routes() http.Handler {
 		mr.Use(s.AuthMiddleware)
 		mr.Get("/books/{id}/cover", s.handleBookCover)
 		mr.Get("/episodes/{id}/stream", s.handleEpisodeStream)
+		mr.Get("/podcasts/{id}/cover", s.handlePodcastCover)
+		mr.Get("/podcast-episodes/{id}/stream", s.handlePodcastEpisodeStream)
 	})
 
 	r.Group(func(pr chi.Router) {
@@ -98,6 +104,28 @@ func (s *Server) Routes() http.Handler {
 		pr.Get("/settings", s.handleGetSettings)
 		pr.Put("/settings", s.handleSaveSettings)
 		pr.Get("/fs/dirs", s.handleBrowseDirs)
+
+		// Podcasts & archival
+		pr.Get("/podcasts/search", s.handlePodcastSearch)
+		pr.Post("/podcasts/preview", s.handlePodcastPreview)
+		pr.Post("/podcasts/import-opml", s.handleImportOPML)
+		pr.Get("/podcasts/export-opml", s.handleExportOPML)
+		pr.Get("/podcasts/download-status", s.handlePodcastDownloadStatus)
+		pr.Post("/podcasts/refresh-all", s.handleRefreshAllPodcasts)
+		pr.Get("/podcasts", s.handleListPodcasts)
+		pr.Post("/podcasts", s.handleSubscribePodcast)
+		pr.Get("/podcasts/{id}", s.handleGetPodcast)
+		pr.Put("/podcasts/{id}", s.handleUpdatePodcast)
+		pr.Delete("/podcasts/{id}", s.handleDeletePodcast)
+		pr.Post("/podcasts/{id}/refresh", s.handleRefreshPodcast)
+		pr.Post("/podcasts/{id}/download-all", s.handleDownloadAllPodcastEpisodes)
+		pr.Get("/podcasts/{id}/episodes", s.handleListPodcastEpisodes)
+		pr.Get("/podcast-episodes/latest", s.handleLatestPodcastEpisodes)
+		pr.Get("/podcast-episodes/in-progress", s.handleInProgressPodcastEpisodes)
+		pr.Get("/podcast-episodes/{id}", s.handleGetPodcastEpisode)
+		pr.Post("/podcast-episodes/{id}/download", s.handleDownloadPodcastEpisode)
+		pr.Delete("/podcast-episodes/{id}/file", s.handleDeletePodcastEpisodeFile)
+		pr.Put("/podcast-episodes/{id}/progress", s.handleUpsertPodcastProgress)
 	})
 
 	return r
@@ -826,6 +854,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		"downloadDirStatuses":  statuses,
 		"scraperSourceCatalog": scraper.AllSources(),
 		"bookDir":              s.Cfg.BookDir,
+		"podcastDir":           s.Cfg.EffectivePodcastDir(),
 		"dataDir":              s.Cfg.DataDir,
 		"port":                 s.Cfg.Port,
 	})
@@ -838,15 +867,20 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var rawReq struct {
-		AutoScrapeEnabled     bool      `json:"autoScrapeEnabled"`
-		AutoScrapeIntervalSec int       `json:"autoScrapeIntervalSec"`
-		DirSettleSec          int       `json:"dirSettleSec"`
-		TrashRetentionDays    int       `json:"trashRetentionDays"`
-		DownloadDirs          []string  `json:"downloadDirs"`
-		TransferMode          string    `json:"transferMode"`
-		AbsCompatEnabled      bool      `json:"absCompatEnabled"`
-		PauseUnmatchedScrape  *bool     `json:"pauseUnmatchedScrape"`
-		ScraperSources        *[]string `json:"scraperSources"`
+		AutoScrapeEnabled             bool      `json:"autoScrapeEnabled"`
+		AutoScrapeIntervalSec         int       `json:"autoScrapeIntervalSec"`
+		DirSettleSec                  int       `json:"dirSettleSec"`
+		TrashRetentionDays            int       `json:"trashRetentionDays"`
+		DownloadDirs                  []string  `json:"downloadDirs"`
+		TransferMode                  string    `json:"transferMode"`
+		AbsCompatEnabled              bool      `json:"absCompatEnabled"`
+		PauseUnmatchedScrape          *bool     `json:"pauseUnmatchedScrape"`
+		ScraperSources                *[]string `json:"scraperSources"`
+		PodcastAutoRefreshEnabled     *bool     `json:"podcastAutoRefreshEnabled"`
+		PodcastRefreshIntervalMin     *int      `json:"podcastRefreshIntervalMin"`
+		PodcastAutoDownload           *bool     `json:"podcastAutoDownload"`
+		PodcastMaxConcurrentDownloads *int      `json:"podcastMaxConcurrentDownloads"`
+		PodcastProxyURL               *string   `json:"podcastProxyUrl"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&rawReq); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
@@ -860,16 +894,46 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 	if rawReq.ScraperSources != nil {
 		scraperSources = config.NormalizeScraperSources(*rawReq.ScraperSources)
 	}
+	podAutoRefresh := cur.PodcastAutoRefreshEnabled
+	if rawReq.PodcastAutoRefreshEnabled != nil {
+		podAutoRefresh = *rawReq.PodcastAutoRefreshEnabled
+	}
+	podRefreshMin := cur.PodcastRefreshIntervalMin
+	if rawReq.PodcastRefreshIntervalMin != nil {
+		podRefreshMin = *rawReq.PodcastRefreshIntervalMin
+	}
+	podAutoDl := cur.PodcastAutoDownload
+	if rawReq.PodcastAutoDownload != nil {
+		podAutoDl = *rawReq.PodcastAutoDownload
+	}
+	podConc := cur.PodcastMaxConcurrentDownloads
+	if rawReq.PodcastMaxConcurrentDownloads != nil {
+		podConc = *rawReq.PodcastMaxConcurrentDownloads
+	}
+	podProxy := cur.PodcastProxyURL
+	if rawReq.PodcastProxyURL != nil {
+		validatedProxy, pErr := config.ValidateProxyURL(*rawReq.PodcastProxyURL)
+		if pErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": pErr.Error()})
+			return
+		}
+		podProxy = validatedProxy
+	}
 	req := config.RuntimeSettings{
-		AutoScrapeEnabled:     rawReq.AutoScrapeEnabled,
-		AutoScrapeIntervalSec: rawReq.AutoScrapeIntervalSec,
-		DirSettleSec:          rawReq.DirSettleSec,
-		TrashRetentionDays:    rawReq.TrashRetentionDays,
-		DownloadDirs:          rawReq.DownloadDirs,
-		TransferMode:          rawReq.TransferMode,
-		AbsCompatEnabled:      rawReq.AbsCompatEnabled,
-		PauseUnmatchedScrape:  pauseUnmatched,
-		ScraperSources:        scraperSources,
+		AutoScrapeEnabled:             rawReq.AutoScrapeEnabled,
+		AutoScrapeIntervalSec:         rawReq.AutoScrapeIntervalSec,
+		DirSettleSec:                  rawReq.DirSettleSec,
+		TrashRetentionDays:            rawReq.TrashRetentionDays,
+		DownloadDirs:                  rawReq.DownloadDirs,
+		TransferMode:                  rawReq.TransferMode,
+		AbsCompatEnabled:              rawReq.AbsCompatEnabled,
+		PauseUnmatchedScrape:          pauseUnmatched,
+		ScraperSources:                scraperSources,
+		PodcastAutoRefreshEnabled:     podAutoRefresh,
+		PodcastRefreshIntervalMin:     podRefreshMin,
+		PodcastAutoDownload:           podAutoDl,
+		PodcastMaxConcurrentDownloads: podConc,
+		PodcastProxyURL:               podProxy,
 	}
 
 	mode, ok := config.NormalizeTransferMode(req.TransferMode)

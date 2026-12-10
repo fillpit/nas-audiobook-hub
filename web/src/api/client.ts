@@ -217,6 +217,151 @@ export interface RuntimeSettings {
   absCompatEnabled: boolean
   pauseUnmatchedScrape: boolean
   scraperSources: string[]
+  podcastAutoRefreshEnabled: boolean
+  podcastRefreshIntervalMin: number
+  podcastAutoDownload: boolean
+  podcastMaxConcurrentDownloads: number
+  podcastProxyUrl: string
+}
+
+export interface PodcastProgress {
+  username: string
+  podcastId: string
+  episodeId: string
+  positionSec: number
+  durationSec: number
+  progressRatio: number
+  playbackSpeed: number
+  isFinished: boolean
+  lastPlayedAt: number
+  updatedAt: number
+}
+
+export interface Podcast {
+  id: string
+  feedUrl: string
+  title: string
+  author: string
+  description: string
+  link: string
+  language: string
+  category: string
+  explicit: boolean
+  imageUrl: string
+  coverArtId: string
+  relDir: string
+  autoDownload: boolean
+  autoDownloadLimit: number
+  retentionCount: number
+  skipIntroSec: number
+  skipOutroSec: number
+  lastFetchedAt: number
+  lastEpisodeAt: number
+  lastError: string
+  episodeCount: number
+  downloadedCount: number
+  totalSize: number
+  createdAt: number
+  updatedAt: number
+}
+
+export interface PodcastEpisode {
+  id: string
+  podcastId: string
+  guid: string
+  title: string
+  subtitle: string
+  summary: string
+  descriptionHtml: string
+  link: string
+  audioUrl: string
+  imageUrl: string
+  publishedAt: number
+  duration: number
+  season: number
+  episodeNum: number
+  episodeType: string
+  explicit: boolean
+  enclosureType: string
+  enclosureLength: number
+  downloadStatus: 'none' | 'queued' | 'downloading' | 'downloaded' | 'failed' | string
+  downloadError: string
+  downloadedAt: number
+  fileName: string
+  relPath: string
+  size: number
+  bitRate: number
+  sampleRate: number
+  channels: number
+  suffix: string
+  contentType: string
+  createdAt: number
+  updatedAt: number
+  progress?: PodcastProgress
+  podcastTitle?: string
+  podcastAuthor?: string
+  podcastCoverArtId?: string
+}
+
+export interface PodcastSearchResult {
+  trackId: number
+  title: string
+  author: string
+  feedUrl: string
+  imageUrl: string
+  genre: string
+  episodeCount: number
+  country: string
+  collectionViewUrl: string
+}
+
+export interface PodcastFeedPreview {
+  feedUrl: string
+  title: string
+  author: string
+  description: string
+  language: string
+  category: string
+  imageUrl: string
+  episodeCount: number
+  alreadyAdded: boolean
+  existingId?: string
+  episodes: {
+    guid: string
+    title: string
+    summary: string
+    publishedAt: number
+    duration: number
+    audioUrl: string
+  }[]
+}
+
+export interface PodcastDownloadStatus {
+  refreshing: boolean
+  lastRefreshAt: number
+  queuedCount: number
+  activeDownloads: {
+    episodeId: string
+    podcastId: string
+    podcastTitle: string
+    episodeTitle: string
+    bytesDownloaded: number
+    bytesTotal: number
+    startedAt: number
+  }[]
+}
+
+export interface OPMLImportResult {
+  total: number
+  added: number
+  skipped: number
+  failed: number
+  items: {
+    title: string
+    feedUrl: string
+    status: string
+    error?: string
+  }[]
 }
 
 export interface DownloadDirStatus {
@@ -278,6 +423,23 @@ export function streamUrl(episodeId: string, quality = 'original'): string {
 
 export function episodeStreamUrl(episodeId: string, quality = 'original'): string {
   return streamUrl(episodeId, quality)
+}
+
+export function podcastCoverUrl(podcastId: string, size = 320, cacheBust?: string | number): string {
+  const tok = encodeURIComponent(getToken())
+  const bust = cacheBust ? `&v=${encodeURIComponent(String(cacheBust))}` : ''
+  return `/api/v1/podcasts/${encodeURIComponent(podcastId)}/cover?size=${size}&token=${tok}${bust}`
+}
+
+export function podcastEpisodeStreamUrl(episodeId: string, quality = 'original'): string {
+  const tok = encodeURIComponent(getToken())
+  const q = quality && quality !== 'original' ? `&quality=${encodeURIComponent(quality)}` : ''
+  return `/api/v1/podcast-episodes/${encodeURIComponent(episodeId)}/stream?token=${tok}${q}`
+}
+
+export function podcastExportOpmlUrl(): string {
+  const tok = encodeURIComponent(getToken())
+  return `/api/v1/podcasts/export-opml?token=${tok}`
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -463,6 +625,7 @@ export const api = {
       downloadDirStatuses: DownloadDirStatus[]
       scraperSourceCatalog?: ScraperSourceInfo[]
       bookDir: string
+      podcastDir: string
       dataDir: string
       port: string
     }>('/settings'),
@@ -473,6 +636,121 @@ export const api = {
     }),
   browseDirs: (path = '') =>
     request<BrowseDirsResult>(`/fs/dirs${path ? `?path=${encodeURIComponent(path)}` : ''}`),
+
+  // Podcasts
+  searchPodcasts: (q: string, country = 'cn', limit = 20) =>
+    request<{ items: PodcastSearchResult[] }>(
+      `/podcasts/search?q=${encodeURIComponent(q)}&country=${encodeURIComponent(country)}&limit=${limit}`,
+    ),
+  previewPodcastFeed: (url: string) =>
+    request<{ preview: PodcastFeedPreview }>('/podcasts/preview', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    }),
+  listPodcasts: (q = '', sort: 'recent' | 'title' | 'added' = 'recent') => {
+    const sp = new URLSearchParams()
+    if (q) sp.set('q', q)
+    if (sort) sp.set('sort', sort)
+    return request<{ items: Podcast[] }>(`/podcasts?${sp.toString()}`)
+  },
+  subscribePodcast: (payload: {
+    feedUrl: string
+    autoDownload?: boolean
+    initialDownloadCount?: number
+    autoDownloadLimit?: number
+    retentionCount?: number
+  }) =>
+    request<{ podcast: Podcast; alreadyExists: boolean }>('/podcasts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getPodcast: (id: string) =>
+    request<{ podcast: Podcast }>(`/podcasts/${encodeURIComponent(id)}`),
+  updatePodcast: (
+    id: string,
+    payload: {
+      autoDownload?: boolean
+      autoDownloadLimit?: number
+      retentionCount?: number
+      skipIntroSec?: number
+      skipOutroSec?: number
+    },
+  ) =>
+    request<{ podcast: Podcast }>(`/podcasts/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  unsubscribePodcast: (id: string, deleteFiles = false) =>
+    request<{ ok: boolean }>(
+      `/podcasts/${encodeURIComponent(id)}?deleteFiles=${deleteFiles ? 'true' : 'false'}`,
+      { method: 'DELETE' },
+    ),
+  refreshPodcast: (id: string) =>
+    request<{
+      result: { podcastId: string; title: string; notModified: boolean; newEpisodes: number; queuedCount: number }
+      podcast: Podcast
+    }>(`/podcasts/${encodeURIComponent(id)}/refresh`, { method: 'POST' }),
+  refreshAllPodcasts: () =>
+    request<{ result: { total: number; refreshed: number; newEpisodes: number; errors: number } }>(
+      '/podcasts/refresh-all',
+      { method: 'POST' },
+    ),
+  downloadAllPodcastEpisodes: (id: string) =>
+    request<{ queued: number }>(`/podcasts/${encodeURIComponent(id)}/download-all`, {
+      method: 'POST',
+    }),
+  listPodcastEpisodes: (
+    podcastId: string,
+    params: { q?: string; status?: string; order?: 'desc' | 'asc'; offset?: number; limit?: number } = {},
+  ) => {
+    const sp = new URLSearchParams()
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== '') sp.set(k, String(v))
+    })
+    return request<{ items: PodcastEpisode[]; total: number; offset: number; limit: number }>(
+      `/podcasts/${encodeURIComponent(podcastId)}/episodes?${sp.toString()}`,
+    )
+  },
+  latestPodcastEpisodes: (filter: 'all' | 'unplayed' | 'downloaded' = 'all', offset = 0, limit = 50) =>
+    request<{ items: PodcastEpisode[]; total: number }>(
+      `/podcast-episodes/latest?filter=${filter}&offset=${offset}&limit=${limit}`,
+    ),
+  inProgressPodcastEpisodes: (limit = 12) =>
+    request<{ items: PodcastEpisode[] }>(`/podcast-episodes/in-progress?limit=${limit}`),
+  getPodcastEpisode: (id: string) =>
+    request<{ episode: PodcastEpisode }>(`/podcast-episodes/${encodeURIComponent(id)}`),
+  downloadPodcastEpisode: (id: string) =>
+    request<{ ok: boolean }>(`/podcast-episodes/${encodeURIComponent(id)}/download`, {
+      method: 'POST',
+    }),
+  deletePodcastEpisodeFile: (id: string) =>
+    request<{ ok: boolean }>(`/podcast-episodes/${encodeURIComponent(id)}/file`, {
+      method: 'DELETE',
+    }),
+  updatePodcastEpisodeProgress: (
+    id: string,
+    payload: {
+      positionSec: number
+      durationSec?: number
+      playbackSpeed?: number
+      isFinished?: boolean
+    },
+  ) =>
+    request<{ progress: PodcastProgress }>(`/podcast-episodes/${encodeURIComponent(id)}/progress`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  podcastDownloadStatus: () => request<PodcastDownloadStatus>('/podcasts/download-status'),
+  importOPML: (file: File, autoDownload = true, initialDownloadCount = 5) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    fd.append('autoDownload', String(autoDownload))
+    fd.append('initialDownloadCount', String(initialDownloadCount))
+    return request<OPMLImportResult>('/podcasts/import-opml', {
+      method: 'POST',
+      body: fd,
+    })
+  },
 }
 
 export function formatDuration(sec: number): string {

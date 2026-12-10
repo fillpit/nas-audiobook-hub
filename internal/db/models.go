@@ -161,3 +161,103 @@ type EpisodeQuery struct {
 	Limit  int
 	Order  string // "asc" | "desc"
 }
+
+type Podcast struct {
+	ID                string `json:"id"`
+	FeedURL           string `json:"feedUrl"`
+	Title             string `json:"title"`
+	Author            string `json:"author"`
+	Description       string `json:"description"`
+	Link              string `json:"link"`
+	Language          string `json:"language"`
+	Category          string `json:"category"`
+	Explicit          bool   `json:"explicit"`
+	ImageURL          string `json:"imageUrl"`
+	CoverArtID        string `json:"coverArtId"`
+	RelDir            string `json:"relDir"`
+	AutoDownload      bool   `json:"autoDownload"`
+	AutoDownloadLimit int    `json:"autoDownloadLimit"`
+	RetentionCount    int    `json:"retentionCount"`
+	SkipIntroSec      int    `json:"skipIntroSec"`
+	SkipOutroSec      int    `json:"skipOutroSec"`
+	ETag              string `json:"etag,omitempty"`
+	LastModified      string `json:"lastModified,omitempty"`
+	LastFetchedAt     int64  `json:"lastFetchedAt"`
+	LastEpisodeAt     int64  `json:"lastEpisodeAt"`
+	LastError         string `json:"lastError"`
+	EpisodeCount      int    `json:"episodeCount"`
+	DownloadedCount   int    `json:"downloadedCount"`
+	TotalSize         int64  `json:"totalSize"`
+	CreatedAt         int64  `json:"createdAt"`
+	UpdatedAt         int64  `json:"updatedAt"`
+}
+
+type PodcastProgress struct {
+	Username      string  `json:"username"`
+	PodcastID     string  `json:"podcastId"`
+	EpisodeID     string  `json:"episodeId"`
+	PositionSec   float64 `json:"positionSec"`
+	DurationSec   float64 `json:"durationSec"`
+	ProgressRatio float64 `json:"progressRatio"`
+	PlaybackSpeed float64 `json:"playbackSpeed"`
+	IsFinished    bool    `json:"isFinished"`
+	LastPlayedAt  int64   `json:"lastPlayedAt"`
+	UpdatedAt     int64   `json:"updatedAt"`
+}
+
+type PodcastEpisode struct {
+	ID              string           `json:"id"`
+	PodcastID       string           `json:"podcastId"`
+	GUID            string           `json:"guid"`
+	Title           string           `json:"title"`
+	Subtitle        string           `json:"subtitle"`
+	Summary         string           `json:"summary"`
+	DescriptionHTML string           `json:"descriptionHtml"`
+	Link            string           `json:"link"`
+	AudioURL        string           `json:"audioUrl"`
+	ImageURL        string           `json:"imageUrl"`
+	PublishedAt     int64            `json:"publishedAt"`
+	Duration        int              `json:"duration"`
+	Season          int              `json:"season"`
+	EpisodeNum      int              `json:"episodeNum"`
+	EpisodeType     string           `json:"episodeType"`
+	Explicit        bool             `json:"explicit"`
+	EnclosureType   string           `json:"enclosureType"`
+	EnclosureLength int64            `json:"enclosureLength"`
+	DownloadStatus  string           `json:"downloadStatus"` // "none" | "queued" | "downloading" | "downloaded" | "failed"
+	DownloadError   string           `json:"downloadError"`
+	DownloadedAt    int64            `json:"downloadedAt"`
+	FileName        string           `json:"fileName"`
+	RelPath         string           `json:"relPath"`
+	Size            int64            `json:"size"`
+	BitRate         int              `json:"bitRate"`
+	SampleRate      int              `json:"sampleRate"`
+	Channels        int              `json:"channels"`
+	Suffix          string           `json:"suffix"`
+	ContentType     string           `json:"contentType"`
+	CreatedAt       int64            `json:"createdAt"`
+	UpdatedAt       int64            `json:"updatedAt"`
+	Progress        *PodcastProgress `json:"progress,omitempty"`
+	PodcastTitle    string           `json:"podcastTitle,omitempty"`
+	PodcastAuthor   string           `json:"podcastAuthor,omitempty"`
+	PodcastCoverID  string           `json:"podcastCoverArtId,omitempty"`
+}
+
+type PodcastFilter struct {
+	Query string
+	Sort  string // "recent" | "title" | "added"
+}
+
+type PodcastEpisodeQuery struct {
+	Query  string
+	Status string // "all" | "downloaded" | "unplayed" | "in_progress" | "finished"
+	Order  string // "desc" | "asc"
+	Offset int
+	Limit  int
+}
+
+type PodcastLatestFilter struct {
+	Filter string // "all" | "unplayed" | "downloaded"
+	Offset int
+	Limit  int
+}
