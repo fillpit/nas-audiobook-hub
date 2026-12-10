@@ -764,6 +764,35 @@ func (s *Store) GetPodcastProgress(ctx context.Context, username, episodeID stri
 	return &p, nil
 }
 
+func (s *Store) ListPodcastProgressByUser(ctx context.Context, username string) ([]PodcastProgress, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT username, podcast_id, episode_id, position_sec, duration_sec,
+			progress_ratio, playback_speed, is_finished, last_played_at, updated_at
+		FROM podcast_progress
+		WHERE username = ?
+		ORDER BY updated_at DESC`, username,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	res := make([]PodcastProgress, 0)
+	for rows.Next() {
+		var p PodcastProgress
+		var isFin int
+		if err := rows.Scan(
+			&p.Username, &p.PodcastID, &p.EpisodeID, &p.PositionSec, &p.DurationSec,
+			&p.ProgressRatio, &p.PlaybackSpeed, &isFin, &p.LastPlayedAt, &p.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		p.IsFinished = isFin == 1
+		res = append(res, p)
+	}
+	return res, rows.Err()
+}
+
 func (s *Store) UpsertPodcastProgress(ctx context.Context, username, episodeID string, posSec, durSec, speed float64, isFinished *bool) (*PodcastProgress, error) {
 	var podcastID string
 	var epDur int

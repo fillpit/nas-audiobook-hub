@@ -110,7 +110,7 @@ func NewRouterWithPodcast(cfg config.Config, store *db.Store, libMgr *library.Ma
 		podMgr = podcast.NewManager(cfg, store, mediaMgr, context.Background())
 	}
 	apiSrv := &api.Server{Cfg: cfg, DB: store, Lib: libMgr, Scraper: sc, Media: mediaMgr, Podcast: podMgr}
-	absSrv := abs.NewServer(cfg, store, mediaMgr)
+	absSrv := abs.NewServerWithPodcast(cfg, store, mediaMgr, podMgr)
 
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)

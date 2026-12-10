@@ -504,3 +504,324 @@ func TestPodcastEndToEnd(t *testing.T) {
 		t.Fatalf("export opml failed: %d %s", opmlRes.StatusCode, string(opmlRaw))
 	}
 }
+
+func TestABSPodcastCompatEndToEnd(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.Config{
+		Port:         "4534",
+		DownloadDir:  filepath.Join(tmp, "downloads"),
+		DownloadDirs: []string{filepath.Join(tmp, "downloads")},
+		TransferMode: config.TransferModeMove,
+		BookDir:      filepath.Join(tmp, "audiobooks"),
+		PodcastDir:   filepath.Join(tmp, "podcasts"),
+		DataDir:      filepath.Join(tmp, "data"),
+		AdminUser:    "admin",
+		AdminPass:    "admin123",
+	}
+	if err := cfg.EnsureDirs(); err != nil {
+		t.Fatalf("EnsureDirs: %v", err)
+	}
+	key, err := crypto.LoadOrCreateKey(cfg.SecretKeyPath())
+	if err != nil {
+		t.Fatalf("LoadOrCreateKey: %v", err)
+	}
+	store, err := db.Open(cfg.DBPath(), key, cfg)
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	downloadedAudio := bytes.Repeat([]byte("PODLOCAL01"), 200)
+	remoteAudio := bytes.Repeat([]byte("PODREMOTE2"), 150)
+	var feedSrvURL string
+	feedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/feed.xml":
+			w.Header().Set("Content-Type", "application/rss+xml")
+			_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+  <channel>
+    <title>深夜电台兼容测试</title>
+    <itunes:author>夜听主播</itunes:author>
+    <itunes:category text="科技" />
+    <description>测试 ABS 播客兼容协议</description>
+    <item>
+      <guid>abs-ep-1</guid>
+      <title>第 1 期 已下载单集</title>
+      <pubDate>Wed, 04 Dec 2024 12:00:00 +0800</pubDate>
+      <itunes:duration>180</itunes:duration>
+      <enclosure url="%s/ep1.mp3" length="%d" type="audio/mpeg" />
+    </item>
+    <item>
+      <guid>abs-ep-2</guid>
+      <title>第 2 期 远程直听单集</title>
+      <pubDate>Tue, 03 Dec 2024 12:00:00 +0800</pubDate>
+      <itunes:duration>240</itunes:duration>
+      <enclosure url="%s/ep2.mp3" length="%d" type="audio/mpeg" />
+    </item>
+  </channel>
+</rss>`, feedSrvURL, len(downloadedAudio), feedSrvURL, len(remoteAudio))
+		case "/ep1.mp3":
+			w.Header().Set("Content-Type", "audio/mpeg")
+			http.ServeContent(w, r, "ep1.mp3", time.Unix(1700000000, 0), bytes.NewReader(downloadedAudio))
+		case "/ep2.mp3":
+			w.Header().Set("Content-Type", "audio/mpeg")
+			http.ServeContent(w, r, "ep2.mp3", time.Unix(1700000000, 0), bytes.NewReader(remoteAudio))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer feedSrv.Close()
+	feedSrvURL = feedSrv.URL
+
+	bgCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mm := media.NewManager(cfg)
+	libMgr := &library.Manager{Cfg: cfg, Store: store, Media: mm}
+	podMgr := podcast.NewManager(cfg, store, mm, bgCtx)
+
+	router := NewRouterWithPodcast(cfg, store, libMgr, nil, mm, podMgr)
+	ts := httptest.NewServer(router)
+	defer ts.Close()
+
+	// Subscribe via /api/v1 with initialDownloadCount=1 so ep1 downloads and ep2 stays remote
+	v1LoginRes, err := http.Post(ts.URL+"/api/v1/auth/login", "application/json",
+		bytes.NewBufferString(`{"username":"admin","password":"admin123"}`))
+	if err != nil || v1LoginRes.StatusCode != 200 {
+		t.Fatalf("v1 login failed: %v", err)
+	}
+	var v1Login struct {
+		Token string `json:"token"`
+	}
+	_ = json.NewDecoder(v1LoginRes.Body).Decode(&v1Login)
+	v1LoginRes.Body.Close()
+
+	doReq := func(token, method, path, body string) (*http.Response, []byte) {
+		var rBody io.Reader
+		if body != "" {
+			rBody = strings.NewReader(body)
+		}
+		req, _ := http.NewRequest(method, ts.URL+path, rBody)
+		req.Header.Set("Authorization", "Bearer "+token)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s failed: %v", method, path, err)
+		}
+		raw, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		return res, raw
+	}
+
+	res, raw := doReq(v1Login.Token, http.MethodPost, "/api/v1/podcasts",
+		fmt.Sprintf(`{"feedUrl":"%s/feed.xml","autoDownload":true,"initialDownloadCount":1}`, feedSrv.URL))
+	if res.StatusCode != 200 {
+		t.Fatalf("subscribe failed: %d %s", res.StatusCode, string(raw))
+	}
+	var subBody struct {
+		Podcast db.Podcast `json:"podcast"`
+	}
+	_ = json.Unmarshal(raw, &subBody)
+	podID := subBody.Podcast.ID
+
+	// Wait for ep1 to finish downloading
+	var downloadedEpID, remoteEpID string
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		_, epsRaw := doReq(v1Login.Token, http.MethodGet, "/api/v1/podcasts/"+podID+"/episodes", "")
+		var epsBody struct {
+			Items []db.PodcastEpisode `json:"items"`
+		}
+		_ = json.Unmarshal(epsRaw, &epsBody)
+		if len(epsBody.Items) == 2 && epsBody.Items[0].DownloadStatus == "downloaded" {
+			downloadedEpID = epsBody.Items[0].ID
+			remoteEpID = epsBody.Items[1].ID
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if downloadedEpID == "" || remoteEpID == "" {
+		t.Fatalf("episodes did not settle in time")
+	}
+
+	// 1. ABS login & GET /api/libraries
+	absLoginRes, err := http.Post(ts.URL+"/login", "application/json",
+		bytes.NewBufferString(`{"username":"admin","password":"admin123"}`))
+	if err != nil || absLoginRes.StatusCode != 200 {
+		t.Fatalf("ABS login failed: %v", err)
+	}
+	var absLoginBody struct {
+		User struct {
+			Token string `json:"token"`
+		} `json:"user"`
+	}
+	_ = json.NewDecoder(absLoginRes.Body).Decode(&absLoginBody)
+	absLoginRes.Body.Close()
+	absTok := absLoginBody.User.Token
+	if absTok == "" {
+		t.Fatal("empty ABS token")
+	}
+
+	res, raw = doReq(absTok, http.MethodGet, "/api/libraries", "")
+	if res.StatusCode != 200 {
+		t.Fatalf("GET /api/libraries failed: %d", res.StatusCode)
+	}
+	var libsBody struct {
+		Libraries []struct {
+			ID        string `json:"id"`
+			MediaType string `json:"mediaType"`
+		} `json:"libraries"`
+	}
+	_ = json.Unmarshal(raw, &libsBody)
+	if len(libsBody.Libraries) != 2 {
+		t.Fatalf("expected 2 libraries, got %d: %s", len(libsBody.Libraries), string(raw))
+	}
+	var hasBookLib, hasPodLib bool
+	for _, l := range libsBody.Libraries {
+		if l.ID == "lib-audiobooks" && l.MediaType == "book" {
+			hasBookLib = true
+		}
+		if l.ID == "lib-podcasts" && l.MediaType == "podcast" {
+			hasPodLib = true
+		}
+	}
+	if !hasBookLib || !hasPodLib {
+		t.Fatalf("missing expected libraries: %+v", libsBody.Libraries)
+	}
+
+	// 2. Library metadata, items, recent-episodes, personalized, search
+	res, raw = doReq(absTok, http.MethodGet, "/api/libraries/lib-podcasts?include=filterdata", "")
+	if res.StatusCode != 200 || !strings.Contains(string(raw), "科技") {
+		t.Fatalf("GET lib-podcasts filterdata failed: %d %s", res.StatusCode, string(raw))
+	}
+	res, raw = doReq(absTok, http.MethodGet, "/api/libraries/lib-podcasts/items", "")
+	if res.StatusCode != 200 || !strings.Contains(string(raw), podID) {
+		t.Fatalf("GET lib-podcasts items failed: %d %s", res.StatusCode, string(raw))
+	}
+	res, raw = doReq(absTok, http.MethodGet, "/api/libraries/lib-podcasts/recent-episodes", "")
+	if res.StatusCode != 200 || !strings.Contains(string(raw), downloadedEpID) || !strings.Contains(string(raw), remoteEpID) {
+		t.Fatalf("GET lib-podcasts recent-episodes failed: %d %s", res.StatusCode, string(raw))
+	}
+	res, raw = doReq(absTok, http.MethodGet, "/api/libraries/lib-podcasts/personalized", "")
+	if res.StatusCode != 200 || !strings.Contains(string(raw), "newest-episodes") {
+		t.Fatalf("GET lib-podcasts personalized failed: %d %s", res.StatusCode, string(raw))
+	}
+	res, raw = doReq(absTok, http.MethodGet, "/api/libraries/lib-podcasts/search?q=%E6%B7%B1%E5%A4%9C", "")
+	if res.StatusCode != 200 || !strings.Contains(string(raw), podID) {
+		t.Fatalf("GET lib-podcasts search failed: %d %s", res.StatusCode, string(raw))
+	}
+
+	// 3. GET /api/items/{podID} returns expanded 2 episodes
+	res, raw = doReq(absTok, http.MethodGet, "/api/items/"+podID, "")
+	if res.StatusCode != 200 {
+		t.Fatalf("GET /api/items/{podID} failed: %d %s", res.StatusCode, string(raw))
+	}
+	var itemBody struct {
+		MediaType string `json:"mediaType"`
+		Media     struct {
+			Episodes []map[string]any `json:"episodes"`
+		} `json:"media"`
+	}
+	_ = json.Unmarshal(raw, &itemBody)
+	if itemBody.MediaType != "podcast" || len(itemBody.Media.Episodes) != 2 {
+		t.Fatalf("expected podcast with 2 episodes, got mediaType=%s episodes=%d", itemBody.MediaType, len(itemBody.Media.Episodes))
+	}
+
+	// 4. Local downloaded file Range 206 & remote proxy stream
+	dlReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/items/"+podID+"/file/"+downloadedEpID, nil)
+	dlReq.Header.Set("Authorization", "Bearer "+absTok)
+	dlReq.Header.Set("Range", "bytes=0-9")
+	dlRes, err := http.DefaultClient.Do(dlReq)
+	if err != nil || dlRes.StatusCode != http.StatusPartialContent {
+		t.Fatalf("expected 206 for downloaded podcast episode, got err=%v status=%v", err, dlRes)
+	}
+	dlBytes, _ := io.ReadAll(dlRes.Body)
+	dlRes.Body.Close()
+	if string(dlBytes) != "PODLOCAL01" {
+		t.Fatalf("unexpected downloaded slice: %q", string(dlBytes))
+	}
+
+	remRes, remBytes := doReq(absTok, http.MethodGet, "/api/items/"+podID+"/file/"+remoteEpID, "")
+	if remRes.StatusCode != 200 || !bytes.Equal(remBytes, remoteAudio) {
+		t.Fatalf("remote proxy stream mismatch: status=%d len=%d", remRes.StatusCode, len(remBytes))
+	}
+
+	// 5. Play session -> sync -> close
+	res, raw = doReq(absTok, http.MethodPost, "/api/items/"+podID+"/play/"+downloadedEpID, `{}`)
+	if res.StatusCode != 200 {
+		t.Fatalf("POST play episode failed: %d %s", res.StatusCode, string(raw))
+	}
+	var playBody struct {
+		ID        string `json:"id"`
+		EpisodeID string `json:"episodeId"`
+		MediaType string `json:"mediaType"`
+	}
+	_ = json.Unmarshal(raw, &playBody)
+	if playBody.ID == "" || playBody.EpisodeID != downloadedEpID || playBody.MediaType != "podcast" {
+		t.Fatalf("unexpected play session response: %+v", playBody)
+	}
+
+	res, _ = doReq(absTok, http.MethodPost, "/api/sessions/"+playBody.ID+"/sync", `{"currentTime":55.5,"duration":180}`)
+	if res.StatusCode != 200 {
+		t.Fatalf("sync session failed: %d", res.StatusCode)
+	}
+	res, _ = doReq(absTok, http.MethodPost, "/api/sessions/"+playBody.ID+"/close", `{"currentTime":66.5,"duration":180}`)
+	if res.StatusCode != 200 {
+		t.Fatalf("close session failed: %d", res.StatusCode)
+	}
+
+	// 6. Progress GET, PATCH, batch update
+	res, raw = doReq(absTok, http.MethodGet, "/api/me/progress/"+podID+"/"+downloadedEpID, "")
+	if res.StatusCode != 200 {
+		t.Fatalf("GET podcast progress failed: %d %s", res.StatusCode, string(raw))
+	}
+	var progBody struct {
+		CurrentTime float64 `json:"currentTime"`
+		EpisodeID   string  `json:"episodeId"`
+		IsFinished  bool    `json:"isFinished"`
+	}
+	_ = json.Unmarshal(raw, &progBody)
+	if progBody.CurrentTime < 66.0 || progBody.EpisodeID != downloadedEpID {
+		t.Fatalf("unexpected podcast progress: %+v", progBody)
+	}
+
+	res, raw = doReq(absTok, http.MethodPatch, "/api/me/progress/"+podID+"/"+remoteEpID, `{"currentTime":120,"duration":240,"isFinished":true}`)
+	if res.StatusCode != 200 {
+		t.Fatalf("PATCH podcast progress failed: %d %s", res.StatusCode, string(raw))
+	}
+	_ = json.Unmarshal(raw, &progBody)
+	if !progBody.IsFinished || progBody.CurrentTime != 120 {
+		t.Fatalf("unexpected patched progress: %+v", progBody)
+	}
+
+	batchPayload := fmt.Sprintf(`[{"libraryItemId":"%s","episodeId":"%s","currentTime":75,"duration":180}]`, podID, downloadedEpID)
+	res, _ = doReq(absTok, http.MethodPatch, "/api/me/progress/batch/update", batchPayload)
+	if res.StatusCode != 200 {
+		t.Fatalf("batch update failed: %d", res.StatusCode)
+	}
+
+	// 7. /api/me & /api/me/items-in-progress
+	res, raw = doReq(absTok, http.MethodGet, "/api/me", "")
+	if res.StatusCode != 200 || !strings.Contains(string(raw), downloadedEpID) || !strings.Contains(string(raw), remoteEpID) {
+		t.Fatalf("GET /api/me missing podcast progress: %d %s", res.StatusCode, string(raw))
+	}
+	res, raw = doReq(absTok, http.MethodGet, "/api/me/items-in-progress", "")
+	if res.StatusCode != 200 || !strings.Contains(string(raw), "recentEpisode") || !strings.Contains(string(raw), downloadedEpID) {
+		t.Fatalf("GET /api/me/items-in-progress missing podcast episode: %d %s", res.StatusCode, string(raw))
+	}
+
+	// 8. Cross-protocol consistency with /api/v1/podcast-episodes/{epID}
+	res, raw = doReq(v1Login.Token, http.MethodGet, "/api/v1/podcast-episodes/"+downloadedEpID, "")
+	if res.StatusCode != 200 {
+		t.Fatalf("GET /api/v1/podcast-episodes failed: %d", res.StatusCode)
+	}
+	var v1EpBody struct {
+		Episode db.PodcastEpisode `json:"episode"`
+	}
+	_ = json.Unmarshal(raw, &v1EpBody)
+	if v1EpBody.Episode.Progress == nil || v1EpBody.Episode.Progress.PositionSec != 75 {
+		t.Fatalf("cross-protocol progress mismatch: %+v", v1EpBody.Episode.Progress)
+	}
+}

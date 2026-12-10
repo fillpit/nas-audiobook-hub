@@ -17,31 +17,44 @@ import (
 	"nas-audiobook-hub/internal/config"
 	"nas-audiobook-hub/internal/db"
 	"nas-audiobook-hub/internal/media"
+	"nas-audiobook-hub/internal/podcast"
 )
 
-const DefaultLibraryID = "lib-audiobooks"
+const (
+	DefaultLibraryID = "lib-audiobooks"
+	PodcastLibraryID = "lib-podcasts"
+)
 
 type playSession struct {
-	ID       string
-	Username string
-	BookID   string
-	Created  int64
+	ID        string
+	Username  string
+	MediaType string // "book" | "podcast"
+	BookID    string
+	PodcastID string
+	EpisodeID string
+	Created   int64
 }
 
 type Server struct {
-	Cfg   config.Config
-	DB    *db.Store
-	Media *media.Manager
+	Cfg     config.Config
+	DB      *db.Store
+	Media   *media.Manager
+	Podcast *podcast.Manager
 
 	sessMu   sync.RWMutex
 	sessions map[string]playSession
 }
 
 func NewServer(cfg config.Config, store *db.Store, mm *media.Manager) *Server {
+	return NewServerWithPodcast(cfg, store, mm, nil)
+}
+
+func NewServerWithPodcast(cfg config.Config, store *db.Store, mm *media.Manager, pm *podcast.Manager) *Server {
 	return &Server{
 		Cfg:      cfg,
 		DB:       store,
 		Media:    mm,
+		Podcast:  pm,
 		sessions: make(map[string]playSession),
 	}
 }
@@ -66,12 +79,14 @@ func (s *Server) MountRoutes(r chi.Router) {
 			ag.Get("/api/libraries/{id}/search", s.handleLibrarySearch)
 			ag.Get("/api/libraries/{id}/authors", s.handleLibraryAuthors)
 			ag.Get("/api/libraries/{id}/series", s.handleLibrarySeries)
+			ag.Get("/api/libraries/{id}/recent-episodes", s.handleLibraryRecentEpisodes)
 
 			ag.Get("/api/items/{id}", s.handleGetItem)
 			ag.Get("/api/items/{id}/cover", s.handleItemCover)
 			ag.Get("/api/items/{id}/file/{ino}", s.handleItemFile)
 			ag.Get("/api/items/{id}/file/{ino}/download", s.handleItemFile)
 			ag.Post("/api/items/{id}/play", s.handlePlayItem)
+			ag.Post("/api/items/{id}/play/{episodeId}", s.handlePlayPodcastEpisode)
 
 			ag.Post("/api/sessions/{id}/sync", s.handleSyncSession)
 			ag.Post("/api/sessions/{id}/close", s.handleCloseSession)
@@ -80,6 +95,9 @@ func (s *Server) MountRoutes(r chi.Router) {
 			ag.Get("/api/me/items-in-progress", s.handleMeItemsInProgress)
 			ag.Get("/api/me/progress/{id}", s.handleGetProgress)
 			ag.Patch("/api/me/progress/{id}", s.handlePatchProgress)
+			ag.Get("/api/me/progress/{id}/{episodeId}", s.handleGetPodcastProgress)
+			ag.Patch("/api/me/progress/{id}/{episodeId}", s.handlePatchPodcastProgress)
+			ag.Patch("/api/me/progress/batch/update", s.handleBatchUpdateProgress)
 			ag.Post("/api/me/item/{id}/bookmark", s.handleCreateBookmark)
 			ag.Delete("/api/me/item/{id}/bookmark/{time}", s.handleDeleteBookmark)
 		})
@@ -198,6 +216,11 @@ func (s *Server) buildABSUser(ctx context.Context, u *db.User, tok string) map[s
 	if bookmarks == nil {
 		bookmarks = []map[string]any{}
 	}
+	if podProgs, err := s.DB.ListPodcastProgressByUser(ctx, u.Username); err == nil {
+		for _, pp := range podProgs {
+			mediaProgress = append(mediaProgress, buildABSPodcastProgress(pp))
+		}
+	}
 	userType := "user"
 	if u.IsAdmin {
 		userType = "admin"
@@ -252,11 +275,53 @@ func (s *Server) absLibraryObject() map[string]any {
 
 func (s *Server) handleLibraries(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"libraries": []map[string]any{s.absLibraryObject()},
+		"libraries": []map[string]any{
+			s.absLibraryObject(),
+			s.absPodcastLibraryObject(),
+		},
 	})
 }
 
 func (s *Server) handleGetLibrary(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if id == PodcastLibraryID {
+		libObj := s.absPodcastLibraryObject()
+		if strings.Contains(r.URL.Query().Get("include"), "filterdata") {
+			pods, _ := s.DB.ListPodcasts(r.Context(), db.PodcastFilter{})
+			genreSet := make(map[string]struct{})
+			genres := make([]string, 0)
+			for _, p := range pods {
+				for _, part := range strings.Split(p.Category, ",") {
+					g := strings.TrimSpace(part)
+					if g == "" {
+						continue
+					}
+					if _, exists := genreSet[g]; !exists {
+						genreSet[g] = struct{}{}
+						genres = append(genres, g)
+					}
+				}
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"library": libObj,
+				"filterdata": map[string]any{
+					"authors":   []any{},
+					"narrators": []string{},
+					"genres":    genres,
+					"tags":      []string{},
+					"series":    []any{},
+				},
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, libObj)
+		return
+	}
+	if id != DefaultLibraryID {
+		http.NotFound(w, r)
+		return
+	}
+
 	libObj := s.absLibraryObject()
 	if strings.Contains(r.URL.Query().Get("include"), "filterdata") {
 		authors, _ := s.DB.ListFacets(r.Context(), "author")
@@ -297,6 +362,10 @@ func (s *Server) handleGetLibrary(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLibraryItems(w http.ResponseWriter, r *http.Request) {
+	if chi.URLParam(r, "id") == PodcastLibraryID {
+		s.handlePodcastLibraryItems(w, r)
+		return
+	}
 	u := auth.UserFromContext(r.Context())
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
@@ -339,6 +408,10 @@ func (s *Server) handleLibraryItems(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLibraryPersonalized(w http.ResponseWriter, r *http.Request) {
+	if chi.URLParam(r, "id") == PodcastLibraryID {
+		s.handlePodcastLibraryPersonalized(w, r)
+		return
+	}
 	u := auth.UserFromContext(r.Context())
 	inProg, _ := s.DB.ListInProgressBooks(r.Context(), u.Username, 12)
 	recent, _, _ := s.DB.ListBooks(r.Context(), db.BookFilter{Limit: 12, Sort: "recent", Username: u.Username})
@@ -372,6 +445,10 @@ func (s *Server) handleLibraryPersonalized(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
+	if chi.URLParam(r, "id") == PodcastLibraryID {
+		s.handlePodcastLibrarySearch(w, r)
+		return
+	}
 	u := auth.UserFromContext(r.Context())
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 	books, _, _ := s.DB.ListBooks(r.Context(), db.BookFilter{
@@ -429,15 +506,24 @@ func (s *Server) handleGetItem(w http.ResponseWriter, r *http.Request) {
 	u := auth.UserFromContext(r.Context())
 	id := chi.URLParam(r, "id")
 	book, err := s.DB.GetBookByID(r.Context(), id)
-	if err != nil || book == nil {
+	if err == nil && book != nil {
+		if pr, _ := s.DB.GetProgress(r.Context(), u.Username, id); pr != nil {
+			book.Progress = pr
+		}
+		eps, _, _ := s.DB.ListEpisodes(r.Context(), id, db.EpisodeQuery{Order: "asc"})
+		writeJSON(w, http.StatusOK, s.buildABSLibraryItem(*book, eps, true))
+		return
+	}
+	pod, err := s.DB.GetPodcastByID(r.Context(), id)
+	if err != nil || pod == nil {
 		http.NotFound(w, r)
 		return
 	}
-	if pr, _ := s.DB.GetProgress(r.Context(), u.Username, id); pr != nil {
-		book.Progress = pr
-	}
-	eps, _, _ := s.DB.ListEpisodes(r.Context(), id, db.EpisodeQuery{Order: "asc"})
-	writeJSON(w, http.StatusOK, s.buildABSLibraryItem(*book, eps, true))
+	eps, _, _ := s.DB.ListPodcastEpisodes(r.Context(), id, u.Username, db.PodcastEpisodeQuery{
+		Order: "desc",
+		Limit: 5000,
+	})
+	writeJSON(w, http.StatusOK, s.buildABSPodcastLibraryItem(*pod, eps, true))
 }
 
 func (s *Server) handleItemCover(w http.ResponseWriter, r *http.Request) {
@@ -447,37 +533,84 @@ func (s *Server) handleItemCover(w http.ResponseWriter, r *http.Request) {
 		size, _ = strconv.Atoi(r.URL.Query().Get("size"))
 	}
 	book, err := s.DB.GetBookByID(r.Context(), id)
-	if err != nil || book == nil {
+	if err == nil && book != nil {
+		if book.CoverArtID != "" {
+			if cp := s.Media.FindCoverFile(book.CoverArtID); cp != "" {
+				s.Media.ServeCoverFile(w, r, cp, book.CoverArtID, size, true)
+				return
+			}
+		}
+		bookDir := filepath.Join(s.Cfg.BookDir, filepath.FromSlash(book.RelDir))
+		for _, name := range []string{"cover.jpg", "cover.jpeg", "cover.png", "cover.webp", "folder.jpg", "folder.png"} {
+			p := filepath.Join(bookDir, name)
+			if st, stErr := os.Stat(p); stErr == nil && !st.IsDir() {
+				s.Media.ServeCoverFile(w, r, p, book.ID, size, false)
+				return
+			}
+		}
 		http.NotFound(w, r)
 		return
 	}
-	if book.CoverArtID != "" {
-		if cp := s.Media.FindCoverFile(book.CoverArtID); cp != "" {
-			s.Media.ServeCoverFile(w, r, cp, book.CoverArtID, size, true)
+	pod, err := s.DB.GetPodcastByID(r.Context(), id)
+	if err != nil || pod == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if pod.CoverArtID != "" {
+		if cp := s.Media.FindCoverFile(pod.CoverArtID); cp != "" {
+			s.Media.ServeCoverFile(w, r, cp, pod.CoverArtID, size, true)
 			return
 		}
 	}
-	bookDir := filepath.Join(s.Cfg.BookDir, filepath.FromSlash(book.RelDir))
-	for _, name := range []string{"cover.jpg", "cover.jpeg", "cover.png", "cover.webp", "folder.jpg", "folder.png"} {
-		p := filepath.Join(bookDir, name)
-		if st, stErr := os.Stat(p); stErr == nil && !st.IsDir() {
-			s.Media.ServeCoverFile(w, r, p, book.ID, size, false)
-			return
+	if pod.RelDir != "" {
+		podDir := filepath.Join(s.Cfg.EffectivePodcastDir(), filepath.FromSlash(pod.RelDir))
+		for _, name := range []string{"cover.jpg", "cover.jpeg", "cover.png", "cover.webp", "cover.gif"} {
+			p := filepath.Join(podDir, name)
+			if st, stErr := os.Stat(p); stErr == nil && !st.IsDir() {
+				s.Media.ServeCoverFile(w, r, p, pod.ID, size, false)
+				return
+			}
 		}
 	}
 	http.NotFound(w, r)
 }
 
 func (s *Server) handleItemFile(w http.ResponseWriter, r *http.Request) {
-	bookID := chi.URLParam(r, "id")
+	itemID := chi.URLParam(r, "id")
 	ino := chi.URLParam(r, "ino")
 	ep, err := s.DB.GetEpisodeByID(r.Context(), ino)
-	if err != nil || ep == nil || ep.BookID != bookID {
-		http.NotFound(w, r)
+	if err == nil && ep != nil && ep.BookID == itemID {
+		absPath := filepath.Join(s.Cfg.BookDir, filepath.FromSlash(ep.RelPath))
+		s.Media.ServeAudioFile(w, r, absPath, ep, media.StreamOptions{})
 		return
 	}
-	absPath := filepath.Join(s.Cfg.BookDir, filepath.FromSlash(ep.RelPath))
-	s.Media.ServeAudioFile(w, r, absPath, ep, media.StreamOptions{})
+	if pep, pErr := s.DB.GetPodcastEpisodeByID(r.Context(), ino, ""); pErr == nil && pep != nil && pep.PodcastID == itemID {
+		if pep.DownloadStatus == "downloaded" && pep.RelPath != "" {
+			absPath := filepath.Join(s.Cfg.EffectivePodcastDir(), filepath.FromSlash(pep.RelPath))
+			if st, stErr := os.Stat(absPath); stErr == nil && !st.IsDir() && st.Size() > 0 {
+				adapted := &db.Episode{
+					ID:          pep.ID,
+					Title:       pep.Title,
+					FileName:    pep.FileName,
+					RelPath:     pep.RelPath,
+					Duration:    pep.Duration,
+					BitRate:     pep.BitRate,
+					SampleRate:  pep.SampleRate,
+					Channels:    pep.Channels,
+					Size:        pep.Size,
+					Suffix:      pep.Suffix,
+					ContentType: pep.ContentType,
+				}
+				s.Media.ServeAudioFile(w, r, absPath, adapted, media.StreamOptions{})
+				return
+			}
+		}
+		if s.Podcast != nil && pep.AudioURL != "" {
+			s.Podcast.ProxyRemoteAudio(w, r, pep)
+			return
+		}
+	}
+	http.NotFound(w, r)
 }
 
 func (s *Server) handlePlayItem(w http.ResponseWriter, r *http.Request) {
@@ -498,10 +631,11 @@ func (s *Server) handlePlayItem(w http.ResponseWriter, r *http.Request) {
 	sessID := "sess-" + uuid.NewString()
 	s.sessMu.Lock()
 	s.sessions[sessID] = playSession{
-		ID:       sessID,
-		Username: u.Username,
-		BookID:   id,
-		Created:  time.Now().Unix(),
+		ID:        sessID,
+		Username:  u.Username,
+		MediaType: "book",
+		BookID:    id,
+		Created:   time.Now().Unix(),
 	}
 	s.sessMu.Unlock()
 
@@ -557,14 +691,29 @@ func (s *Server) handleSyncSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		CurrentTime float64 `json:"currentTime"`
+		CurrentTime *float64 `json:"currentTime"`
+		Duration    *float64 `json:"duration"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err == nil {
-		_, _ = s.DB.UpsertProgress(r.Context(), db.ProgressUpdateInput{
-			Username:         u.Username,
-			BookID:           sess.BookID,
-			TotalPositionSec: &req.CurrentTime,
-		})
+		if sess.MediaType == "podcast" {
+			posSec := -1.0
+			if req.CurrentTime != nil {
+				posSec = *req.CurrentTime
+			}
+			durSec := 0.0
+			if req.Duration != nil {
+				durSec = *req.Duration
+			}
+			if posSec >= 0 || durSec > 0 {
+				_, _ = s.DB.UpsertPodcastProgress(r.Context(), u.Username, sess.EpisodeID, posSec, durSec, 0, nil)
+			}
+		} else if req.CurrentTime != nil {
+			_, _ = s.DB.UpsertProgress(r.Context(), db.ProgressUpdateInput{
+				Username:         u.Username,
+				BookID:           sess.BookID,
+				TotalPositionSec: req.CurrentTime,
+			})
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -581,13 +730,28 @@ func (s *Server) handleCloseSession(w http.ResponseWriter, r *http.Request) {
 	if ok {
 		var req struct {
 			CurrentTime *float64 `json:"currentTime"`
+			Duration    *float64 `json:"duration"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err == nil && req.CurrentTime != nil {
-			_, _ = s.DB.UpsertProgress(r.Context(), db.ProgressUpdateInput{
-				Username:         u.Username,
-				BookID:           sess.BookID,
-				TotalPositionSec: req.CurrentTime,
-			})
+		if err := json.NewDecoder(r.Body).Decode(&req); err == nil {
+			if sess.MediaType == "podcast" {
+				posSec := -1.0
+				if req.CurrentTime != nil {
+					posSec = *req.CurrentTime
+				}
+				durSec := 0.0
+				if req.Duration != nil {
+					durSec = *req.Duration
+				}
+				if posSec >= 0 || durSec > 0 {
+					_, _ = s.DB.UpsertPodcastProgress(r.Context(), u.Username, sess.EpisodeID, posSec, durSec, 0, nil)
+				}
+			} else if req.CurrentTime != nil {
+				_, _ = s.DB.UpsertProgress(r.Context(), db.ProgressUpdateInput{
+					Username:         u.Username,
+					BookID:           sess.BookID,
+					TotalPositionSec: req.CurrentTime,
+				})
+			}
 		}
 	}
 	w.WriteHeader(http.StatusOK)
@@ -599,6 +763,22 @@ func (s *Server) handleMeItemsInProgress(w http.ResponseWriter, r *http.Request)
 	items := make([]map[string]any, 0, len(books))
 	for _, b := range books {
 		items = append(items, s.buildABSLibraryItem(b, nil, false))
+	}
+	if podEps, err := s.DB.ListInProgressPodcastEpisodes(r.Context(), u.Username, 25); err == nil {
+		podCache := make(map[string]*db.Podcast)
+		for _, ep := range podEps {
+			pod, cached := podCache[ep.PodcastID]
+			if !cached {
+				pod, _ = s.DB.GetPodcastByID(r.Context(), ep.PodcastID)
+				podCache[ep.PodcastID] = pod
+			}
+			if pod == nil {
+				continue
+			}
+			item := s.buildABSPodcastLibraryItem(*pod, nil, false)
+			item["recentEpisode"] = s.buildABSPodcastEpisode(ep, 0)
+			items = append(items, item)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"libraryItems": items})
 }
@@ -805,14 +985,18 @@ func (s *Server) buildABSLibraryItem(b db.Book, eps []db.Episode, expanded bool)
 
 func buildABSProgress(b db.Book, p db.PlaybackProgress) map[string]any {
 	return map[string]any{
-		"id":            "prog-" + b.ID,
-		"libraryItemId": b.ID,
-		"duration":      float64(b.TotalDuration),
-		"progress":      p.ProgressRatio,
-		"currentTime":   p.TotalPositionSec,
-		"isFinished":    p.IsFinished,
-		"lastUpdate":    p.UpdatedAt * 1000,
-		"startedAt":     p.LastPlayedAt * 1000,
+		"id":                        "prog-" + b.ID,
+		"libraryItemId":             b.ID,
+		"episodeId":                 nil,
+		"mediaItemId":               "media-" + b.ID,
+		"mediaItemType":             "book",
+		"duration":                  float64(b.TotalDuration),
+		"progress":                  p.ProgressRatio,
+		"currentTime":               p.TotalPositionSec,
+		"isFinished":                p.IsFinished,
+		"hideFromContinueListening": false,
+		"lastUpdate":                p.UpdatedAt * 1000,
+		"startedAt":                 p.LastPlayedAt * 1000,
 	}
 }
 
