@@ -1,13 +1,15 @@
 import { useEffect, useState } from 'react'
-import { CheckCircle2, Download, HardDrive, Pause, Play, Radio, RefreshCw } from 'lucide-react'
+import { CheckCircle2, Download, HardDrive, Loader2, Pause, Play, Radio, RefreshCw, Sparkles } from 'lucide-react'
 import { api, formatBytes, formatDuration, type PodcastEpisode } from '../../api/client'
 import { PodcastCover } from '../../components/PodcastCover'
 import { usePlayerStore } from '../../stores/usePlayerStore'
 
 export function PodcastInboxPage({
   onOpenPodcast,
+  onOpenEpisode,
 }: {
   onOpenPodcast: (podcastId: string) => void
+  onOpenEpisode: (episodeId: string) => void
 }) {
   const [filter, setFilter] = useState<'all' | 'unplayed' | 'downloaded'>('all')
   const [episodes, setEpisodes] = useState<PodcastEpisode[]>([])
@@ -148,6 +150,25 @@ export function PodcastInboxPage({
                         已听完
                       </span>
                     )}
+                    {ep.aiSummaryStatus === 'completed' ? (
+                      <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                        <Sparkles className="h-2.5 w-2.5" />
+                        AI 摘要
+                      </span>
+                    ) : ep.aiTranscriptStatus === 'completed' ? (
+                      <span className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
+                        <Sparkles className="h-2.5 w-2.5" />
+                        已转写
+                      </span>
+                    ) : (ep.aiTranscriptStatus === 'queued' ||
+                        ep.aiTranscriptStatus === 'processing' ||
+                        ep.aiSummaryStatus === 'queued' ||
+                        ep.aiSummaryStatus === 'processing') && (
+                      <span className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-300">
+                        <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                        AI 处理中
+                      </span>
+                    )}
                   </div>
 
                   <div className="text-sm font-semibold text-white">{ep.title}</div>
@@ -181,6 +202,15 @@ export function PodcastInboxPage({
                       <Play className="h-3.5 w-3.5 fill-current" />
                     )}
                     <span>{isPlaying ? '暂停' : pct > 0 && !ep.progress?.isFinished ? '续播' : '播放'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onOpenEpisode(ep.id)}
+                    className="flex cursor-pointer items-center gap-1 rounded-xl border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-amber-300 hover:bg-amber-500/20"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span>AI 精读</span>
                   </button>
 
                   {(ep.downloadStatus === 'none' || ep.downloadStatus === 'failed') && (

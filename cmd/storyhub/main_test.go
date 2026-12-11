@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,6 +21,7 @@ import (
 	"nas-audiobook-hub/internal/library"
 	"nas-audiobook-hub/internal/media"
 	"nas-audiobook-hub/internal/podcast"
+	"nas-audiobook-hub/internal/scraper"
 )
 
 func TestDualProtocolEndToEnd(t *testing.T) {
@@ -823,5 +825,199 @@ func TestABSPodcastCompatEndToEnd(t *testing.T) {
 	_ = json.Unmarshal(raw, &v1EpBody)
 	if v1EpBody.Episode.Progress == nil || v1EpBody.Episode.Progress.PositionSec != 75 {
 		t.Fatalf("cross-protocol progress mismatch: %+v", v1EpBody.Episode.Progress)
+	}
+}
+
+func TestPodcastAIHTTPEndpoints(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.Config{
+		Port:         "4534",
+		DownloadDir:  filepath.Join(tmp, "downloads"),
+		DownloadDirs: []string{filepath.Join(tmp, "downloads")},
+		TransferMode: config.TransferModeMove,
+		BookDir:      filepath.Join(tmp, "audiobooks"),
+		PodcastDir:   filepath.Join(tmp, "podcasts"),
+		DataDir:      filepath.Join(tmp, "db"),
+		AdminUser:    "admin",
+		AdminPass:    "admin123",
+	}
+	if err := cfg.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	key, err := crypto.LoadOrCreateKey(cfg.SecretKeyPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := db.Open(cfg.DBPath(), key, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	// Seed a podcast episode with local silent WAV so transcribe succeeds even with ffmpeg installed.
+	podRelDir := "AIHttpPod"
+	podDir := filepath.Join(cfg.EffectivePodcastDir(), podRelDir)
+	_ = os.MkdirAll(podDir, 0o777)
+	wavPath := filepath.Join(podDir, "ep.wav")
+	dataSize := uint32(16000)
+	wavHeader := make([]byte, 44+dataSize)
+	copy(wavHeader[0:4], "RIFF")
+	binary.LittleEndian.PutUint32(wavHeader[4:8], 36+dataSize)
+	copy(wavHeader[8:12], "WAVE")
+	copy(wavHeader[12:16], "fmt ")
+	binary.LittleEndian.PutUint32(wavHeader[16:20], 16)
+	binary.LittleEndian.PutUint16(wavHeader[20:22], 1)
+	binary.LittleEndian.PutUint16(wavHeader[22:24], 1)
+	binary.LittleEndian.PutUint32(wavHeader[24:28], 16000)
+	binary.LittleEndian.PutUint32(wavHeader[28:32], 32000)
+	binary.LittleEndian.PutUint16(wavHeader[32:34], 2)
+	binary.LittleEndian.PutUint16(wavHeader[34:36], 16)
+	copy(wavHeader[36:40], "data")
+	binary.LittleEndian.PutUint32(wavHeader[40:44], dataSize)
+	if err := os.WriteFile(wavPath, wavHeader, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	pod := &db.Podcast{ID: "pod-http-ai", FeedURL: "https://example.com/ai-feed.xml", Title: "HTTP AI Pod", RelDir: podRelDir}
+	if err := store.UpsertPodcast(ctx, pod); err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.UpsertPodcastEpisodes(ctx, pod.ID, []db.PodcastEpisode{{
+		ID:             "pep-http-ai-1",
+		GUID:           "g-http-ai-1",
+		Title:          "AI HTTP Ep 1",
+		DownloadStatus: "downloaded",
+		RelPath:        podRelDir + "/ep.wav",
+		ContentType:    "audio/wav",
+		Duration:       120,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mockAI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"models":[]}`))
+		case "/v1/listen":
+			_, _ = w.Write([]byte(`{
+				"metadata": {"duration": 60},
+				"results": {
+					"utterances": [
+						{"start": 0, "end": 30, "speaker": 0, "transcript": "第一段对话内容"},
+						{"start": 30, "end": 60, "speaker": 1, "transcript": "第二段对话内容"}
+					],
+					"channels": [{"detected_language": "zh"}]
+				}
+			}`))
+		case "/v1/chat/completions":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{
+					{"message": map[string]string{
+						"content": `{"overview":"摘要测试","keyPoints":["要点1"],"chapters":[{"title":"开篇","startSec":0,"endSec":60,"summary":"开篇介绍"}]}`,
+					}},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockAI.Close()
+
+	libMgr := &library.Manager{Cfg: cfg, Store: store}
+	ts := httptest.NewServer(NewRouter(cfg, store, libMgr, scraper.NewCoordinator(), nil))
+	defer ts.Close()
+
+	loginRes, err := http.Post(ts.URL+"/api/v1/auth/login", "application/json",
+		bytes.NewBufferString(`{"username":"admin","password":"admin123"}`))
+	if err != nil || loginRes.StatusCode != 200 {
+		t.Fatalf("login failed: %v", err)
+	}
+	var loginBody struct {
+		Token string `json:"token"`
+	}
+	_ = json.NewDecoder(loginRes.Body).Decode(&loginBody)
+	loginRes.Body.Close()
+
+	doReq := func(method, path, body string) (*http.Response, []byte) {
+		req, _ := http.NewRequest(method, ts.URL+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+loginBody.Token)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		res, rErr := http.DefaultClient.Do(req)
+		if rErr != nil {
+			t.Fatalf("%s %s error: %v", method, path, rErr)
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		return res, b
+	}
+
+	// 1. Save AI settings and verify masking + preserving empty keys
+	savePayload := fmt.Sprintf(`{
+		"enabled": true,
+		"useProxy": false,
+		"asrProvider": "deepgram",
+		"asrBaseUrl": %q,
+		"asrApiKey": "dg-super-secret-9999",
+		"llmBaseUrl": %q,
+		"llmApiKey": "sk-super-secret-8888"
+	}`, mockAI.URL, mockAI.URL+"/v1")
+	res, raw := doReq(http.MethodPut, "/api/v1/ai/settings", savePayload)
+	if res.StatusCode != 200 {
+		t.Fatalf("PUT /ai/settings failed: %d %s", res.StatusCode, string(raw))
+	}
+	if strings.Contains(string(raw), "dg-super-secret-9999") || strings.Contains(string(raw), "sk-super-secret-8888") {
+		t.Fatalf("plaintext API key leaked in response: %s", string(raw))
+	}
+	if !strings.Contains(string(raw), `"hasAsrApiKey":true`) || !strings.Contains(string(raw), `"hasLlmApiKey":true`) {
+		t.Fatalf("expected hasAsrApiKey/hasLlmApiKey true: %s", string(raw))
+	}
+
+	// Empty key update should preserve existing key
+	res, raw = doReq(http.MethodPut, "/api/v1/ai/settings", `{"llmModel":"deepseek-chat"}`)
+	if res.StatusCode != 200 || !strings.Contains(string(raw), `"hasAsrApiKey":true`) || !strings.Contains(string(raw), `"deepseek-chat"`) {
+		t.Fatalf("expected keys preserved on partial update: %d %s", res.StatusCode, string(raw))
+	}
+
+	// 2. Test ASR connection
+	res, raw = doReq(http.MethodPost, "/api/v1/ai/settings/test", `{"target":"asr"}`)
+	if res.StatusCode != 200 || !strings.Contains(string(raw), `"ok":true`) {
+		t.Fatalf("POST /ai/settings/test failed: %d %s", res.StatusCode, string(raw))
+	}
+
+	// 3. Trigger transcribe + autoSummarize and poll GET /podcast-episodes/{id}/ai
+	res, raw = doReq(http.MethodPost, "/api/v1/podcast-episodes/pep-http-ai-1/ai/transcribe", `{"autoSummarize":true}`)
+	if res.StatusCode != 200 || !strings.Contains(string(raw), `"started":true`) {
+		t.Fatalf("POST transcribe failed: %d %s", res.StatusCode, string(raw))
+	}
+
+	deadline := time.Now().Add(15 * time.Second)
+	completed := false
+	for time.Now().Before(deadline) {
+		res, raw = doReq(http.MethodGet, "/api/v1/podcast-episodes/pep-http-ai-1/ai", "")
+		if res.StatusCode == 200 && strings.Contains(string(raw), `"transcriptStatus":"completed"`) && strings.Contains(string(raw), `"summaryStatus":"completed"`) {
+			completed = true
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !completed {
+		t.Fatalf("timed out waiting for HTTP AI completion, last=%s", string(raw))
+	}
+
+	// 4. Patch speaker names
+	res, raw = doReq(http.MethodPatch, "/api/v1/podcast-episodes/pep-http-ai-1/ai/speakers", `{"speakerNames":{"Speaker 1":"主播"}}`)
+	if res.StatusCode != 200 || !strings.Contains(string(raw), `"主播"`) {
+		t.Fatalf("PATCH speakers failed: %d %s", res.StatusCode, string(raw))
+	}
+
+	// 5. Delete AI record
+	res, _ = doReq(http.MethodDelete, "/api/v1/podcast-episodes/pep-http-ai-1/ai", "")
+	if res.StatusCode != 200 {
+		t.Fatalf("DELETE AI failed: %d", res.StatusCode)
 	}
 }

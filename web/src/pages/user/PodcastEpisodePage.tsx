@@ -1,0 +1,895 @@
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  ArrowLeft,
+  BookOpenText,
+  Check,
+  Download,
+  Edit3,
+  FileText,
+  Loader2,
+  Pause,
+  Play,
+  RefreshCw,
+  Search,
+  Settings,
+  Sparkles,
+  Trash2,
+  Users,
+} from 'lucide-react'
+import {
+  api,
+  formatDuration,
+  type AICapabilities,
+  type PodcastEpisode,
+  type PodcastEpisodeAI,
+} from '../../api/client'
+import { PodcastCover } from '../../components/PodcastCover'
+import { useAuthStore } from '../../stores/useAuthStore'
+import { usePlayerStore } from '../../stores/usePlayerStore'
+
+const SPEAKER_BADGE_STYLES = [
+  'border-amber-500/30 bg-amber-500/15 text-amber-300',
+  'border-sky-500/30 bg-sky-500/15 text-sky-300',
+  'border-emerald-500/30 bg-emerald-500/15 text-emerald-300',
+  'border-violet-500/30 bg-violet-500/15 text-violet-300',
+  'border-rose-500/30 bg-rose-500/15 text-rose-300',
+  'border-cyan-500/30 bg-cyan-500/15 text-cyan-300',
+]
+
+function highlightText(text: string, query: string) {
+  const kw = query.trim()
+  if (!kw) return text
+  const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const re = new RegExp(`(${escaped})`, 'gi')
+  const parts = text.split(re)
+  return parts.map((part, idx) =>
+    part.toLowerCase() === kw.toLowerCase() ? (
+      <mark key={idx} className="rounded bg-amber-400/30 px-0.5 text-amber-200">
+        {part}
+      </mark>
+    ) : (
+      <Fragment key={idx}>{part}</Fragment>
+    ),
+  )
+}
+
+function renderStageLabel(ai: PodcastEpisodeAI | null) {
+  if (!ai) return ''
+  if (ai.transcriptStatus === 'queued') return '任务排队中，等待语音转写...'
+  if (ai.transcriptStatus === 'processing') {
+    switch (ai.transcriptStage) {
+      case 'preparing':
+        return '正在准备与压缩音频...'
+      case 'transcribing':
+        return '正在调用云端 ASR 进行高速转写与说话人分离...'
+      default:
+        return '正在处理语音转写...'
+    }
+  }
+  if (ai.summaryStatus === 'queued') return '转写完成，排队生成章节摘要...'
+  if (ai.summaryStatus === 'processing') return '正在调用大模型提炼章节大纲与核心要点...'
+  return ''
+}
+
+export function PodcastEpisodePage({
+  episodeId,
+  onBack,
+  onOpenPodcast,
+  onOpenSettings,
+}: {
+  episodeId: string
+  onBack: () => void
+  onOpenPodcast: (podcastId: string) => void
+  onOpenSettings: () => void
+}) {
+  const user = useAuthStore((s) => s.user)
+  const [episode, setEpisode] = useState<PodcastEpisode | null>(null)
+  const [ai, setAI] = useState<PodcastEpisodeAI | null>(null)
+  const [caps, setCaps] = useState<AICapabilities | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [busyAction, setBusyAction] = useState('')
+  const [err, setErr] = useState('')
+  const [msg, setMsg] = useState('')
+
+  const [searchQuery, setSearchQuery] = useState('')
+  const [speakerFilter, setSpeakerFilter] = useState<string>('all')
+  const [autoScroll, setAutoScroll] = useState(true)
+  const [showNotes, setShowNotes] = useState(false)
+
+  const [editingSpeakers, setEditingSpeakers] = useState(false)
+  const [speakerDraft, setSpeakerDraft] = useState<Record<string, string>>({})
+  const [savingSpeakers, setSavingSpeakers] = useState(false)
+
+  const mode = usePlayerStore((s) => s.mode)
+  const currentPodcastEpisode = usePlayerStore((s) => s.currentPodcastEpisode)
+  const playing = usePlayerStore((s) => s.playing)
+  const currentTime = usePlayerStore((s) => s.currentTime)
+  const playPodcastEpisode = usePlayerStore((s) => s.playPodcastEpisode)
+  const togglePlay = usePlayerStore((s) => s.togglePlay)
+  const seekTo = usePlayerStore((s) => s.seekTo)
+
+  const activeSegRef = useRef<HTMLDivElement | null>(null)
+  const lastScrolledSegIdRef = useRef<number>(-1)
+
+  const isCurrent = mode === 'podcast' && currentPodcastEpisode?.id === episodeId
+  const isPlaying = isCurrent && playing
+
+  const loadData = async (silent = false) => {
+    if (!silent) {
+      setLoading(true)
+      setErr('')
+    }
+    try {
+      const res = await api.getPodcastEpisodeAI(episodeId)
+      setEpisode(res.episode)
+      setAI(res.ai)
+      setCaps(res.capabilities)
+      if (res.ai?.speakerNames && !editingSpeakers) {
+        setSpeakerDraft(res.ai.speakerNames)
+      }
+    } catch (e) {
+      if (!silent) {
+        setErr(e instanceof Error ? e.message : '加载单集详情失败')
+      }
+    } finally {
+      if (!silent) {
+        setLoading(false)
+      }
+    }
+  }
+
+  useEffect(() => {
+    lastScrolledSegIdRef.current = -1
+    void loadData(false)
+  }, [episodeId])
+
+  const isJobRunning =
+    ai?.transcriptStatus === 'queued' ||
+    ai?.transcriptStatus === 'processing' ||
+    ai?.summaryStatus === 'queued' ||
+    ai?.summaryStatus === 'processing'
+
+  useEffect(() => {
+    if (!isJobRunning) return
+    const timer = setInterval(() => {
+      void loadData(true)
+    }, 2000)
+    return () => clearInterval(timer)
+  }, [isJobRunning, episodeId])
+
+  const speakersList = useMemo(() => {
+    const seen = new Set<string>()
+    const ordered: string[] = []
+    for (const seg of ai?.segments || []) {
+      const spk = (seg.speaker || '').trim()
+      if (spk && !seen.has(spk)) {
+        seen.add(spk)
+        ordered.push(spk)
+      }
+    }
+    return ordered
+  }, [ai?.segments])
+
+  const speakerDisplayName = (raw: string) => {
+    const custom = ai?.speakerNames?.[raw]?.trim()
+    return custom || raw
+  }
+
+  const speakerColorClass = (raw: string) => {
+    const idx = speakersList.indexOf(raw)
+    if (idx < 0) return SPEAKER_BADGE_STYLES[0]
+    return SPEAKER_BADGE_STYLES[idx % SPEAKER_BADGE_STYLES.length]
+  }
+
+  const filteredSegments = useMemo(() => {
+    const kw = searchQuery.trim().toLowerCase()
+    return (ai?.segments || []).filter((seg) => {
+      if (speakerFilter !== 'all' && seg.speaker !== speakerFilter) {
+        return false
+      }
+      if (kw && !seg.text.toLowerCase().includes(kw)) {
+        return false
+      }
+      return true
+    })
+  }, [ai?.segments, speakerFilter, searchQuery])
+
+  const activeSegmentId = useMemo(() => {
+    if (!isCurrent || !ai?.segments?.length) return -1
+    for (let i = 0; i < ai.segments.length; i++) {
+      const seg = ai.segments[i]
+      const nextStart = i + 1 < ai.segments.length ? ai.segments[i + 1].startSec : Number.POSITIVE_INFINITY
+      const endBound = seg.endSec > seg.startSec ? Math.max(seg.endSec, nextStart) : nextStart
+      if (currentTime >= seg.startSec && currentTime < endBound) {
+        return seg.id
+      }
+    }
+    return -1
+  }, [isCurrent, currentTime, ai?.segments])
+
+  const activeChapterIdx = useMemo(() => {
+    if (!isCurrent || !ai?.chapters?.length) return -1
+    for (let i = 0; i < ai.chapters.length; i++) {
+      const ch = ai.chapters[i]
+      const nextStart = i + 1 < ai.chapters.length ? ai.chapters[i + 1].startSec : Number.POSITIVE_INFINITY
+      const endBound = ch.endSec > ch.startSec ? ch.endSec : nextStart
+      if (currentTime >= ch.startSec && currentTime < endBound) {
+        return i
+      }
+    }
+    return -1
+  }, [isCurrent, currentTime, ai?.chapters])
+
+  useEffect(() => {
+    if (!autoScroll || !isCurrent || activeSegmentId < 0) return
+    if (lastScrolledSegIdRef.current === activeSegmentId) return
+    lastScrolledSegIdRef.current = activeSegmentId
+    activeSegRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }, [activeSegmentId, autoScroll, isCurrent])
+
+  const jumpAndPlay = async (sec: number) => {
+    if (!episode) return
+    if (isCurrent) {
+      seekTo(sec)
+      if (!playing) {
+        togglePlay()
+      }
+    } else {
+      await playPodcastEpisode(null, episode, sec)
+    }
+  }
+
+  const handleTranscribe = async (autoSummarize: boolean, force: boolean) => {
+    setBusyAction('transcribe')
+    setErr('')
+    setMsg('')
+    try {
+      const res = await api.transcribePodcastEpisode(episodeId, { autoSummarize, force })
+      setAI(res.ai)
+      setMsg(res.started ? '已提交 AI 转写任务，后台正在处理' : '任务已在处理中')
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '启动转写失败')
+    } finally {
+      setBusyAction('')
+    }
+  }
+
+  const handleSummarize = async (force: boolean) => {
+    setBusyAction('summarize')
+    setErr('')
+    setMsg('')
+    try {
+      const res = await api.summarizePodcastEpisode(episodeId, { force })
+      setAI(res.ai)
+      setMsg(res.started ? '已提交章节摘要生成任务' : '摘要任务已在处理中')
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '生成摘要失败')
+    } finally {
+      setBusyAction('')
+    }
+  }
+
+  const handleSaveSpeakerNames = async () => {
+    setSavingSpeakers(true)
+    setErr('')
+    try {
+      const res = await api.updatePodcastEpisodeSpeakers(episodeId, speakerDraft)
+      setAI(res.ai)
+      setEditingSpeakers(false)
+      setMsg('说话人名称已更新')
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '保存说话人名称失败')
+    } finally {
+      setSavingSpeakers(false)
+    }
+  }
+
+  const handleDeleteAI = async () => {
+    if (!window.confirm('确定清空该单集的 AI 转写与章节摘要缓存吗？')) return
+    setBusyAction('delete')
+    setErr('')
+    setMsg('')
+    try {
+      await api.deletePodcastEpisodeAI(episodeId)
+      setAI(null)
+      setMsg('已清空该单集的 AI 数据')
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '清空失败')
+    } finally {
+      setBusyAction('')
+    }
+  }
+
+  const handleExportMarkdown = () => {
+    if (!episode || !ai) return
+    const lines: string[] = [
+      `# ${episode.title}`,
+      '',
+      `- 节目：${episode.podcastTitle || ''}`,
+      episode.publishedAt > 0 ? `- 发布时间：${new Date(episode.publishedAt * 1000).toLocaleDateString('zh-CN')}` : '',
+      episode.duration > 0 ? `- 时长：${formatDuration(episode.duration)}` : '',
+      '',
+    ].filter(Boolean)
+
+    if (ai.overview) {
+      lines.push('## 核心摘要', '', ai.overview, '')
+    }
+    if (ai.keyPoints && ai.keyPoints.length > 0) {
+      lines.push('## 关键要点', '')
+      for (const kp of ai.keyPoints) {
+        lines.push(`- ${kp}`)
+      }
+      lines.push('')
+    }
+    if (ai.chapters && ai.chapters.length > 0) {
+      lines.push('## 章节大纲', '')
+      for (const ch of ai.chapters) {
+        lines.push(`### [${formatDuration(ch.startSec)}] ${ch.title}`, '', ch.summary, '')
+      }
+    }
+    if (ai.segments && ai.segments.length > 0) {
+      lines.push('## 带时间戳逐字稿', '')
+      for (const seg of ai.segments) {
+        const spk = seg.speaker ? ` **${speakerDisplayName(seg.speaker)}**:` : ''
+        lines.push(`- [${formatDuration(seg.startSec)}]${spk} ${seg.text}`)
+      }
+    }
+
+    const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${episode.title.slice(0, 50).replace(/[\\/:*?"<>|]/g, '_') || 'transcript'}.md`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+
+  if (loading && !episode) {
+    return <div className="py-16 text-center text-xs text-slate-500">正在加载单集精读工作台...</div>
+  }
+
+  if (!episode) {
+    return (
+      <div className="space-y-4">
+        <button
+          type="button"
+          onClick={onBack}
+          className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-slate-400 hover:text-white"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          <span>返回</span>
+        </button>
+        <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-xs text-red-300">
+          {err || '单集不存在'}
+        </div>
+      </div>
+    )
+  }
+
+  const transcriptReady = ai?.transcriptStatus === 'completed'
+  const summaryReady = ai?.summaryStatus === 'completed'
+  const stageText = renderStageLabel(ai)
+
+  return (
+    <div className="space-y-6">
+      {/* Top Breadcrumb */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={onBack}
+          className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-white"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          <span>返回上一页</span>
+        </button>
+
+        {episode.podcastId && (
+          <button
+            type="button"
+            onClick={() => onOpenPodcast(episode.podcastId)}
+            className="cursor-pointer text-xs text-amber-300 hover:underline"
+          >
+            查看所属节目：{episode.podcastTitle || '播客详情'}
+          </button>
+        )}
+      </div>
+
+      {/* Episode Header */}
+      <div className="flex flex-col gap-5 rounded-2xl border border-white/8 bg-[#141923] p-5 sm:flex-row">
+        <PodcastCover
+          podcastId={episode.podcastId}
+          title={episode.podcastTitle || episode.title}
+          coverArtId={episode.podcastCoverArtId}
+          size={320}
+          className="h-28 w-28 shrink-0 rounded-2xl border border-white/10 object-cover shadow-xl sm:h-32 sm:w-32"
+        />
+
+        <div className="min-w-0 flex-1 flex flex-col justify-between gap-4">
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-300">
+                <BookOpenText className="h-3 w-3" />
+                AI 精读工作台
+              </span>
+              {ai?.hasDiarization && (
+                <span className="rounded-md bg-sky-500/15 px-2 py-0.5 text-[11px] text-sky-300">
+                  说话人分离 · {ai.speakerCount} 人
+                </span>
+              )}
+              {ai?.transcriptLanguage && (
+                <span className="rounded-md bg-white/8 px-2 py-0.5 font-mono text-[10px] text-slate-300">
+                  {ai.transcriptLanguage}
+                </span>
+              )}
+            </div>
+
+            <h1 className="text-lg font-bold text-white sm:text-xl">{episode.title}</h1>
+
+            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400">
+              {episode.podcastTitle && <span>{episode.podcastTitle}</span>}
+              {episode.publishedAt > 0 && (
+                <span>{new Date(episode.publishedAt * 1000).toLocaleDateString('zh-CN')}</span>
+              )}
+              {episode.duration > 0 && <span>时长 {formatDuration(episode.duration)}</span>}
+              {ai?.transcriptModel && <span>ASR: {ai.transcriptModel}</span>}
+              {ai?.summaryModel && <span>摘要: {ai.summaryModel}</span>}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <button
+              type="button"
+              onClick={() => {
+                if (isCurrent) {
+                  togglePlay()
+                } else {
+                  void playPodcastEpisode(null, episode)
+                }
+              }}
+              className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 font-semibold text-slate-950 hover:bg-amber-400"
+            >
+              {isPlaying ? <Pause className="h-3.5 w-3.5 fill-current" /> : <Play className="h-3.5 w-3.5 fill-current" />}
+              <span>{isPlaying ? '暂停播放' : isCurrent ? '继续播放' : '播放单集'}</span>
+            </button>
+
+            {caps?.enabled && caps.asrConfigured && !isJobRunning && (
+              <>
+                {!transcriptReady ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={busyAction !== ''}
+                      onClick={() => void handleTranscribe(true, false)}
+                      className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-2 font-medium text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      <span>{caps.llmConfigured ? 'AI 转写并生成摘要' : '开始 AI 转写'}</span>
+                    </button>
+                    {caps.llmConfigured && (
+                      <button
+                        type="button"
+                        disabled={busyAction !== ''}
+                        onClick={() => void handleTranscribe(false, false)}
+                        className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-slate-300 hover:bg-white/10 disabled:opacity-50"
+                      >
+                        <span>仅转写</span>
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    {caps.llmConfigured && (
+                      <button
+                        type="button"
+                        disabled={busyAction !== ''}
+                        onClick={() => void handleSummarize(summaryReady)}
+                        className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-2 font-medium text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        <span>{summaryReady ? '重新生成摘要' : '生成 AI 章节摘要'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={busyAction !== ''}
+                      onClick={() => void handleTranscribe(caps.llmConfigured, true)}
+                      className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-slate-300 hover:bg-white/10 disabled:opacity-50"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      <span>重新转写</span>
+                    </button>
+                  </>
+                )}
+              </>
+            )}
+
+            {transcriptReady && (
+              <button
+                type="button"
+                onClick={handleExportMarkdown}
+                className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-slate-200 hover:bg-white/10"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>导出 Markdown</span>
+              </button>
+            )}
+
+            {ai && (
+              <button
+                type="button"
+                disabled={busyAction !== ''}
+                onClick={() => void handleDeleteAI()}
+                title="清空本集 AI 转写与摘要数据"
+                className="flex cursor-pointer items-center gap-1 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-slate-400 hover:border-red-500/30 hover:text-red-300"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>清空</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Disabled or unconfigured prompt */}
+      {caps && (!caps.enabled || !caps.asrConfigured) && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
+          <div>
+            {!caps.enabled
+              ? 'AI 播客转写功能尚未开启，开启并配置云端 ASR / LLM Key 后即可按单集按需转写与摘要。'
+              : '尚未配置云端 ASR 语音转写 API Key。'}
+          </div>
+          {user?.isAdmin && (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-amber-500 px-3 py-1.5 font-semibold text-slate-950 hover:bg-amber-400"
+            >
+              <Settings className="h-3.5 w-3.5" />
+              <span>前往系统设置</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Running banner */}
+      {isJobRunning && (
+        <div className="flex items-center gap-3 rounded-2xl border border-sky-500/30 bg-sky-500/10 px-4 py-3 text-xs text-sky-200">
+          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-sky-300" />
+          <div className="flex-1">
+            <div className="font-medium">{stageText}</div>
+            <div className="mt-0.5 text-[11px] text-sky-300/80">
+              云端处理中，页面每 2 秒自动刷新状态，你可以继续收听或浏览其他页面。
+            </div>
+          </div>
+        </div>
+      )}
+
+      {msg && (
+        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-300">
+          {msg}
+        </div>
+      )}
+      {err && (
+        <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-300">
+          {err}
+        </div>
+      )}
+      {ai?.transcriptStatus === 'failed' && ai.transcriptError && (
+        <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-300">
+          转写失败：{ai.transcriptError}
+        </div>
+      )}
+      {ai?.summaryStatus === 'failed' && ai.summaryError && (
+        <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-300">
+          摘要失败：{ai.summaryError}
+        </div>
+      )}
+
+      {/* Main Split Workspace */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        {/* Left: Summary & Chapters */}
+        <div className="space-y-4 lg:col-span-5">
+          <div className="rounded-2xl border border-white/8 bg-[#141923] p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                <Sparkles className="h-4 w-4 text-amber-400" />
+                <span>AI 章节摘要</span>
+              </div>
+              {summaryReady && ai?.chapters && (
+                <span className="rounded bg-white/8 px-2 py-0.5 text-[11px] text-slate-400">
+                  {ai.chapters.length} 个章节
+                </span>
+              )}
+            </div>
+
+            {!summaryReady ? (
+              <div className="rounded-xl border border-dashed border-white/10 bg-black/20 p-5 text-center text-xs text-slate-400 space-y-2">
+                <div>
+                  {ai?.summaryStatus === 'queued' || ai?.summaryStatus === 'processing'
+                    ? '正在生成核心摘要与章节大纲...'
+                    : transcriptReady
+                      ? '已完成转写，点击上方「生成 AI 章节摘要」即可提炼大纲与时间轴。'
+                      : '完成语音转写后，将在此生成核心观点与可点击跳转的章节大纲。'}
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {ai?.overview && (
+                  <div className="rounded-xl border border-amber-500/20 bg-amber-500/8 p-3.5 text-xs leading-relaxed text-slate-200">
+                    {ai.overview}
+                  </div>
+                )}
+
+                {ai?.keyPoints && ai.keyPoints.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                      关键要点
+                    </div>
+                    <ul className="space-y-1.5 text-xs text-slate-300">
+                      {ai.keyPoints.map((kp, idx) => (
+                        <li key={idx} className="flex items-start gap-2">
+                          <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400" />
+                          <span className="leading-relaxed">{kp}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {ai?.chapters && ai.chapters.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                      章节时间轴（点击跳转播放）
+                    </div>
+                    <div className="space-y-2">
+                      {ai.chapters.map((ch, idx) => {
+                        const active = idx === activeChapterIdx
+                        return (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => void jumpAndPlay(ch.startSec)}
+                            className={`w-full cursor-pointer rounded-xl border p-3 text-left transition ${
+                              active
+                                ? 'border-amber-500/50 bg-amber-500/12'
+                                : 'border-white/8 bg-black/20 hover:border-white/20 hover:bg-white/5'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold text-white">{ch.title}</span>
+                              <span
+                                className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                                  active
+                                    ? 'bg-amber-500 text-slate-950 font-semibold'
+                                    : 'bg-white/8 text-amber-300'
+                                }`}
+                              >
+                                {formatDuration(ch.startSec)}
+                              </span>
+                            </div>
+                            {ch.summary && (
+                              <p className="mt-1.5 text-[11px] leading-relaxed text-slate-400">
+                                {ch.summary}
+                              </p>
+                            )}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {episode.summary && (
+            <div className="rounded-2xl border border-white/8 bg-[#141923] p-4 text-xs">
+              <button
+                type="button"
+                onClick={() => setShowNotes((v) => !v)}
+                className="flex w-full cursor-pointer items-center justify-between font-medium text-slate-300 hover:text-white"
+              >
+                <span className="flex items-center gap-2">
+                  <FileText className="h-3.5 w-3.5 text-slate-400" />
+                  原始 Show Notes
+                </span>
+                <span className="text-[11px] text-slate-500">{showNotes ? '收起' : '展开'}</span>
+              </button>
+              {showNotes && (
+                <div className="mt-3 border-t border-white/8 pt-3 text-xs leading-relaxed text-slate-400 whitespace-pre-line break-words">
+                  {episode.summary}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Right: Timestamped Speaker Transcript */}
+        <div className="lg:col-span-7">
+          <div className="rounded-2xl border border-white/8 bg-[#141923] p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                <Users className="h-4 w-4 text-amber-400" />
+                <span>带时间戳逐字稿</span>
+                {transcriptReady && ai?.segments && (
+                  <span className="rounded bg-white/8 px-2 py-0.5 text-[11px] text-slate-400">
+                    {filteredSegments.length} / {ai.segments.length} 段
+                  </span>
+                )}
+              </div>
+
+              {transcriptReady && (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <label className="flex cursor-pointer items-center gap-1.5 text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={autoScroll}
+                      onChange={(e) => setAutoScroll(e.target.checked)}
+                      className="accent-amber-500"
+                    />
+                    <span>跟随播放滚动</span>
+                  </label>
+
+                  {speakersList.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSpeakerDraft(ai?.speakerNames || {})
+                        setEditingSpeakers((v) => !v)
+                      }}
+                      className="flex cursor-pointer items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-slate-300 hover:bg-white/10"
+                    >
+                      <Edit3 className="h-3 w-3" />
+                      <span>编辑说话人</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {editingSpeakers && speakersList.length > 0 && (
+              <div className="rounded-xl border border-white/10 bg-black/30 p-3.5 space-y-3 text-xs">
+                <div className="text-slate-300 font-medium">自定义说话人名称（将同步保存）</div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {speakersList.map((spk) => (
+                    <label key={spk} className="flex items-center gap-2">
+                      <span className="w-20 shrink-0 text-slate-400">{spk}</span>
+                      <input
+                        type="text"
+                        value={speakerDraft[spk] ?? ''}
+                        onChange={(e) =>
+                          setSpeakerDraft((prev) => ({ ...prev, [spk]: e.target.value }))
+                        }
+                        placeholder="如 主播 / 嘉宾"
+                        className="min-w-0 flex-1 rounded-lg border border-white/10 bg-[#141923] px-2.5 py-1.5 text-white placeholder-slate-600"
+                      />
+                    </label>
+                  ))}
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingSpeakers(false)}
+                    className="cursor-pointer rounded-lg border border-white/10 px-3 py-1 text-slate-400 hover:text-white"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingSpeakers}
+                    onClick={() => void handleSaveSpeakerNames()}
+                    className="flex cursor-pointer items-center gap-1 rounded-lg bg-amber-500 px-3 py-1 font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+                  >
+                    <Check className="h-3 w-3" />
+                    <span>{savingSpeakers ? '保存中...' : '保存名称'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {transcriptReady && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <div className="relative min-w-48 flex-1">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="搜索逐字稿关键词..."
+                    className="w-full rounded-xl border border-white/10 bg-black/30 py-1.5 pl-8 pr-3 text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+                  />
+                </div>
+
+                {speakersList.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setSpeakerFilter('all')}
+                      className={`cursor-pointer rounded-lg px-2.5 py-1 transition ${
+                        speakerFilter === 'all'
+                          ? 'bg-amber-500/20 text-amber-300'
+                          : 'bg-white/5 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      全部
+                    </button>
+                    {speakersList.map((spk) => (
+                      <button
+                        key={spk}
+                        type="button"
+                        onClick={() => setSpeakerFilter(spk)}
+                        className={`cursor-pointer rounded-lg px-2.5 py-1 transition ${
+                          speakerFilter === spk
+                            ? 'bg-amber-500/20 text-amber-300'
+                            : 'bg-white/5 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {speakerDisplayName(spk)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {!transcriptReady ? (
+              <div className="rounded-xl border border-dashed border-white/10 bg-black/20 py-16 text-center text-xs text-slate-500 space-y-2">
+                <div>
+                  {isJobRunning
+                    ? stageText
+                    : '暂无逐字稿数据。点击上方「AI 转写并生成摘要」按需开启云端转写。'}
+                </div>
+              </div>
+            ) : filteredSegments.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-white/10 bg-black/20 py-12 text-center text-xs text-slate-500">
+                没有匹配当前搜索或说话人筛选的段落
+              </div>
+            ) : (
+              <div className="sh-scroll max-h-[68vh] space-y-2 pr-1">
+                {filteredSegments.map((seg) => {
+                  const active = seg.id === activeSegmentId
+                  return (
+                    <div
+                      key={seg.id}
+                      ref={active ? activeSegRef : undefined}
+                      onClick={() => void jumpAndPlay(seg.startSec)}
+                      className={`group cursor-pointer rounded-xl border p-3 transition ${
+                        active
+                          ? 'border-amber-500/50 bg-amber-500/12'
+                          : 'border-white/5 bg-black/20 hover:border-white/15 hover:bg-white/5'
+                      }`}
+                    >
+                      <div className="mb-1 flex flex-wrap items-center gap-2">
+                        <span
+                          className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                            active
+                              ? 'bg-amber-500 text-slate-950 font-semibold'
+                              : 'bg-white/8 text-amber-300 group-hover:bg-amber-500/20'
+                          }`}
+                        >
+                          {formatDuration(seg.startSec)}
+                        </span>
+                        {seg.speaker && (
+                          <span
+                            className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${speakerColorClass(
+                              seg.speaker,
+                            )}`}
+                          >
+                            {speakerDisplayName(seg.speaker)}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs leading-relaxed text-slate-200">
+                        {highlightText(seg.text, searchQuery)}
+                      </p>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}

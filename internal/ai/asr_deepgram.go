@@ -1,0 +1,301 @@
+package ai
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+
+	"nas-audiobook-hub/internal/config"
+	"nas-audiobook-hub/internal/db"
+)
+
+type asrResult struct {
+	Segments         []db.TranscriptSegment
+	PlainText        string
+	DetectedLanguage string
+	DurationSec      float64
+	HasDiarization   bool
+	SpeakerCount     int
+}
+
+type deepgramResponse struct {
+	Metadata struct {
+		Duration float64 `json:"duration"`
+	} `json:"metadata"`
+	Results struct {
+		Utterances []struct {
+			Start      float64 `json:"start"`
+			End        float64 `json:"end"`
+			Transcript string  `json:"transcript"`
+			Speaker    *int    `json:"speaker"`
+		} `json:"utterances"`
+		Channels []struct {
+			DetectedLanguage string `json:"detected_language"`
+			Alternatives     []struct {
+				Transcript string `json:"transcript"`
+				Paragraphs struct {
+					Paragraphs []struct {
+						Start     float64 `json:"start"`
+						End       float64 `json:"end"`
+						Speaker   *int    `json:"speaker"`
+						Sentences []struct {
+							Text  string  `json:"text"`
+							Start float64 `json:"start"`
+							End   float64 `json:"end"`
+						} `json:"sentences"`
+					} `json:"paragraphs"`
+				} `json:"paragraphs"`
+			} `json:"alternatives"`
+		} `json:"channels"`
+	} `json:"results"`
+}
+
+func transcribeDeepgram(ctx context.Context, client *http.Client, st config.AISettings, chunk audioChunk) (*asrResult, error) {
+	baseURL := strings.TrimRight(strings.TrimSpace(st.ASRBaseURL), "/")
+	if baseURL == "" {
+		baseURL = config.DefaultDeepgramBaseURL
+	}
+	u, err := url.Parse(baseURL + "/v1/listen")
+	if err != nil {
+		return nil, fmt.Errorf("Deepgram URL 无效: %w", err)
+	}
+
+	model := strings.TrimSpace(st.ASRModel)
+	if model == "" {
+		model = config.DefaultDeepgramModel
+	}
+	q := u.Query()
+	q.Set("model", model)
+	q.Set("smart_format", "true")
+	q.Set("punctuate", "true")
+	q.Set("utterances", "true")
+	if st.ASRDiarize {
+		q.Set("diarize", "true")
+	}
+	lang := strings.TrimSpace(st.ASRLanguage)
+	switch strings.ToLower(lang) {
+	case "", "auto":
+		q.Set("detect_language", "true")
+	case "multi":
+		q.Set("language", "multi")
+	default:
+		q.Set("language", lang)
+	}
+	u.RawQuery = q.Encode()
+
+	f, err := os.Open(chunk.Path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), f)
+	if err != nil {
+		return nil, err
+	}
+	req.ContentLength = fi.Size()
+	req.Header.Set("Authorization", "Token "+strings.TrimSpace(st.ASRAPIKey))
+	ct := strings.TrimSpace(chunk.ContentType)
+	if ct == "" {
+		ct = "audio/mpeg"
+	}
+	req.Header.Set("Content-Type", ct)
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("请求 Deepgram 转写失败: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024*1024))
+	if err != nil {
+		return nil, fmt.Errorf("读取 Deepgram 响应失败: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("Deepgram 返回 HTTP %d: %s", resp.StatusCode, truncateErrText(string(body)))
+	}
+
+	var parsed deepgramResponse
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, fmt.Errorf("解析 Deepgram 响应失败: %w", err)
+	}
+
+	var rawSegs []rawTranscriptSegment
+	if len(parsed.Results.Utterances) > 0 {
+		for _, ut := range parsed.Results.Utterances {
+			txt := strings.TrimSpace(ut.Transcript)
+			if txt == "" {
+				continue
+			}
+			spk := ""
+			if ut.Speaker != nil {
+				spk = fmt.Sprintf("%d", *ut.Speaker)
+			}
+			rawSegs = append(rawSegs, rawTranscriptSegment{
+				StartSec: ut.Start,
+				EndSec:   ut.End,
+				Speaker:  spk,
+				Text:     txt,
+			})
+		}
+	}
+
+	var detectedLang string
+	if len(parsed.Results.Channels) > 0 {
+		ch := parsed.Results.Channels[0]
+		detectedLang = strings.TrimSpace(ch.DetectedLanguage)
+		if len(rawSegs) == 0 && len(ch.Alternatives) > 0 {
+			alt := ch.Alternatives[0]
+			if len(alt.Paragraphs.Paragraphs) > 0 {
+				for _, p := range alt.Paragraphs.Paragraphs {
+					var parts []string
+					for _, s := range p.Sentences {
+						if t := strings.TrimSpace(s.Text); t != "" {
+							parts = append(parts, t)
+						}
+					}
+					txt := strings.TrimSpace(strings.Join(parts, " "))
+					if txt == "" {
+						continue
+					}
+					spk := ""
+					if p.Speaker != nil {
+						spk = fmt.Sprintf("%d", *p.Speaker)
+					}
+					rawSegs = append(rawSegs, rawTranscriptSegment{
+						StartSec: p.Start,
+						EndSec:   p.End,
+						Speaker:  spk,
+						Text:     txt,
+					})
+				}
+			} else if t := strings.TrimSpace(alt.Transcript); t != "" {
+				dur := parsed.Metadata.Duration
+				if dur <= 0 {
+					dur = chunk.DurationSec
+				}
+				rawSegs = append(rawSegs, rawTranscriptSegment{
+					StartSec: 0,
+					EndSec:   dur,
+					Text:     t,
+				})
+			}
+		}
+	}
+
+	dur := parsed.Metadata.Duration
+	if dur <= 0 {
+		dur = chunk.DurationSec
+	}
+	if detectedLang == "" && lang != "" && !strings.EqualFold(lang, "auto") {
+		detectedLang = lang
+	}
+
+	return finalizeASRResult(rawSegs, detectedLang, dur), nil
+}
+
+type rawTranscriptSegment struct {
+	StartSec float64
+	EndSec   float64
+	Speaker  string
+	Text     string
+}
+
+func finalizeASRResult(rawSegs []rawTranscriptSegment, detectedLang string, durationSec float64) *asrResult {
+	speakerMap := make(map[string]string)
+	speakerOrder := 0
+	segments := make([]db.TranscriptSegment, 0, len(rawSegs))
+	var plainParts []string
+	var maxEnd float64
+
+	for _, item := range rawSegs {
+		txt := strings.TrimSpace(item.Text)
+		if txt == "" {
+			continue
+		}
+		start := item.StartSec
+		if start < 0 {
+			start = 0
+		}
+		end := item.EndSec
+		if end < start {
+			end = start
+		}
+		if end > maxEnd {
+			maxEnd = end
+		}
+
+		spkLabel := ""
+		rawSpk := strings.TrimSpace(item.Speaker)
+		if rawSpk != "" {
+			if mapped, ok := speakerMap[rawSpk]; ok {
+				spkLabel = mapped
+			} else {
+				speakerOrder++
+				spkLabel = fmt.Sprintf("Speaker %d", speakerOrder)
+				speakerMap[rawSpk] = spkLabel
+			}
+		}
+
+		segID := len(segments) + 1
+		segments = append(segments, db.TranscriptSegment{
+			ID:       segID,
+			StartSec: start,
+			EndSec:   end,
+			Speaker:  spkLabel,
+			Text:     txt,
+		})
+
+		if spkLabel != "" {
+			plainParts = append(plainParts, fmt.Sprintf("[%s] %s: %s", formatTimestamp(start), spkLabel, txt))
+		} else {
+			plainParts = append(plainParts, fmt.Sprintf("[%s] %s", formatTimestamp(start), txt))
+		}
+	}
+
+	if durationSec <= 0 && maxEnd > 0 {
+		durationSec = maxEnd
+	}
+
+	return &asrResult{
+		Segments:         segments,
+		PlainText:        strings.Join(plainParts, "\n"),
+		DetectedLanguage: detectedLang,
+		DurationSec:      durationSec,
+		HasDiarization:   speakerOrder > 0,
+		SpeakerCount:     speakerOrder,
+	}
+}
+
+func formatTimestamp(sec float64) string {
+	if sec < 0 {
+		sec = 0
+	}
+	total := int(sec + 0.5)
+	h := total / 3600
+	m := (total % 3600) / 60
+	s := total % 60
+	if h > 0 {
+		return fmt.Sprintf("%d:%02d:%02d", h, m, s)
+	}
+	return fmt.Sprintf("%02d:%02d", m, s)
+}
+
+func truncateErrText(s string) string {
+	trimmed := strings.TrimSpace(s)
+	runes := []rune(trimmed)
+	if len(runes) > 300 {
+		return string(runes[:300]) + "..."
+	}
+	return trimmed
+}

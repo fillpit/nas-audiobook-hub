@@ -301,6 +301,100 @@ export interface PodcastEpisode {
   podcastTitle?: string
   podcastAuthor?: string
   podcastCoverArtId?: string
+  aiTranscriptStatus?: string
+  aiSummaryStatus?: string
+}
+
+export interface AISettingsView {
+  enabled: boolean
+  useProxy: boolean
+  podcastProxyUrl: string
+  asrProvider: 'deepgram' | 'openai' | string
+  asrBaseUrl: string
+  hasAsrApiKey: boolean
+  asrApiKeyMask: string
+  asrModel: string
+  asrLanguage: string
+  asrDiarize: boolean
+  llmBaseUrl: string
+  hasLlmApiKey: boolean
+  llmApiKeyMask: string
+  llmModel: string
+  summaryLanguage: string
+}
+
+export interface AISettingsUpdate {
+  enabled?: boolean
+  useProxy?: boolean
+  asrProvider?: string
+  asrBaseUrl?: string
+  asrApiKey?: string
+  clearAsrApiKey?: boolean
+  asrModel?: string
+  asrLanguage?: string
+  asrDiarize?: boolean
+  llmBaseUrl?: string
+  llmApiKey?: string
+  clearLlmApiKey?: boolean
+  llmModel?: string
+  summaryLanguage?: string
+}
+
+export interface AICapabilities {
+  enabled: boolean
+  asrConfigured: boolean
+  llmConfigured: boolean
+  asrProvider: string
+  asrModel: string
+  llmModel: string
+}
+
+export interface TranscriptSegment {
+  id: number
+  startSec: number
+  endSec: number
+  speaker?: string
+  text: string
+}
+
+export interface AIChapter {
+  title: string
+  startSec: number
+  endSec: number
+  summary: string
+}
+
+export interface PodcastEpisodeAI {
+  episodeId: string
+  podcastId: string
+  transcriptStatus: 'none' | 'queued' | 'processing' | 'completed' | 'failed' | string
+  transcriptStage: string
+  transcriptError: string
+  transcriptProvider: string
+  transcriptModel: string
+  transcriptLanguage: string
+  transcriptDurationSec: number
+  hasDiarization: boolean
+  speakerCount: number
+  speakerNames: Record<string, string>
+  segments: TranscriptSegment[]
+  transcriptText: string
+  transcribedAt: number
+  summaryStatus: 'none' | 'queued' | 'processing' | 'completed' | 'failed' | string
+  summaryError: string
+  summaryModel: string
+  overview: string
+  keyPoints: string[]
+  chapters: AIChapter[]
+  summarizedAt: number
+  createdAt: number
+  updatedAt: number
+}
+
+export interface AITestResult {
+  ok: boolean
+  message: string
+  latencyMs: number
 }
 
 export interface PodcastSearchResult {
@@ -751,6 +845,51 @@ export const api = {
       body: fd,
     })
   },
+
+  // Podcast AI
+  getAISettings: () => request<{ settings: AISettingsView }>('/ai/settings'),
+  saveAISettings: (payload: AISettingsUpdate) =>
+    request<{ settings: AISettingsView }>('/ai/settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  testAISettings: (payload: { target: 'asr' | 'llm' } & AISettingsUpdate) =>
+    request<AITestResult>('/ai/settings/test', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getPodcastEpisodeAI: (episodeId: string) =>
+    request<{ episode: PodcastEpisode; ai: PodcastEpisodeAI | null; capabilities: AICapabilities }>(
+      `/podcast-episodes/${encodeURIComponent(episodeId)}/ai`,
+    ),
+  transcribePodcastEpisode: (episodeId: string, payload: { autoSummarize?: boolean; force?: boolean } = {}) =>
+    request<{ ai: PodcastEpisodeAI | null; started: boolean }>(
+      `/podcast-episodes/${encodeURIComponent(episodeId)}/ai/transcribe`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+  summarizePodcastEpisode: (episodeId: string, payload: { force?: boolean } = {}) =>
+    request<{ ai: PodcastEpisodeAI | null; started: boolean }>(
+      `/podcast-episodes/${encodeURIComponent(episodeId)}/ai/summarize`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+  updatePodcastEpisodeSpeakers: (episodeId: string, speakerNames: Record<string, string>) =>
+    request<{ ai: PodcastEpisodeAI }>(
+      `/podcast-episodes/${encodeURIComponent(episodeId)}/ai/speakers`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ speakerNames }),
+      },
+    ),
+  deletePodcastEpisodeAI: (episodeId: string) =>
+    request<{ ok: boolean }>(`/podcast-episodes/${encodeURIComponent(episodeId)}/ai`, {
+      method: 'DELETE',
+    }),
 }
 
 export function formatDuration(sec: number): string {

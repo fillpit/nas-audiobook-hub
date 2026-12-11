@@ -1,6 +1,14 @@
 import { useEffect, useState } from 'react'
-import { FolderPlus, KeyRound, Radio, Save, Sparkles, Trash2 } from 'lucide-react'
-import { api, type DownloadDirStatus, type RuntimeSettings, type ScraperSourceInfo } from '../../api/client'
+import { Bot, CheckCircle2, FolderPlus, KeyRound, Loader2, Radio, Save, Sparkles, Trash2, XCircle } from 'lucide-react'
+import {
+  api,
+  type AISettingsUpdate,
+  type AISettingsView,
+  type AITestResult,
+  type DownloadDirStatus,
+  type RuntimeSettings,
+  type ScraperSourceInfo,
+} from '../../api/client'
 import { DirectoryBrowserModal } from '../../components/DirectoryBrowserModal'
 
 const FALLBACK_SCRAPER_SOURCES: ScraperSourceInfo[] = [
@@ -30,6 +38,50 @@ export function AdminSettingsPage() {
   const [newPass, setNewPass] = useState('')
   const [passMsg, setPassMsg] = useState('')
 
+  const [aiView, setAiView] = useState<AISettingsView | null>(null)
+  const [aiForm, setAiForm] = useState<{
+    enabled: boolean
+    useProxy: boolean
+    asrProvider: string
+    asrBaseUrl: string
+    asrApiKey: string
+    clearAsrApiKey: boolean
+    asrModel: string
+    asrLanguage: string
+    asrDiarize: boolean
+    llmBaseUrl: string
+    llmApiKey: string
+    clearLlmApiKey: boolean
+    llmModel: string
+    summaryLanguage: string
+  } | null>(null)
+  const [aiSaving, setAiSaving] = useState(false)
+  const [aiMsg, setAiMsg] = useState('')
+  const [aiErr, setAiErr] = useState('')
+  const [testingTarget, setTestingTarget] = useState<'' | 'asr' | 'llm'>('')
+  const [asrTestRes, setAsrTestRes] = useState<AITestResult | null>(null)
+  const [llmTestRes, setLlmTestRes] = useState<AITestResult | null>(null)
+
+  const syncAiViewToForm = (view: AISettingsView) => {
+    setAiView(view)
+    setAiForm({
+      enabled: view.enabled,
+      useProxy: view.useProxy,
+      asrProvider: view.asrProvider || 'deepgram',
+      asrBaseUrl: view.asrBaseUrl || '',
+      asrApiKey: '',
+      clearAsrApiKey: false,
+      asrModel: view.asrModel || 'nova-3',
+      asrLanguage: view.asrLanguage || 'auto',
+      asrDiarize: view.asrDiarize,
+      llmBaseUrl: view.llmBaseUrl || 'https://api.openai.com/v1',
+      llmApiKey: '',
+      clearLlmApiKey: false,
+      llmModel: view.llmModel || 'gpt-4o-mini',
+      summaryLanguage: view.summaryLanguage || 'zh-CN',
+    })
+  }
+
   useEffect(() => {
     api.getSettings().then((res) => {
       setSettings({
@@ -44,6 +96,10 @@ export function AdminSettingsPage() {
       setPodcastDir(res.podcastDir || '')
       setDataDir(res.dataDir)
     })
+    api
+      .getAISettings()
+      .then((res) => syncAiViewToForm(res.settings))
+      .catch(() => {})
   }, [])
 
   const save = async () => {
@@ -72,6 +128,64 @@ export function AdminSettingsPage() {
       setPassMsg('密码已更新')
     } catch (e) {
       setPassMsg(e instanceof Error ? e.message : '修改失败')
+    }
+  }
+
+  const buildAiUpdatePayload = (): AISettingsUpdate => {
+    if (!aiForm) return {}
+    return {
+      enabled: aiForm.enabled,
+      useProxy: aiForm.useProxy,
+      asrProvider: aiForm.asrProvider,
+      asrBaseUrl: aiForm.asrBaseUrl,
+      asrApiKey: aiForm.asrApiKey.trim() || undefined,
+      clearAsrApiKey: aiForm.clearAsrApiKey,
+      asrModel: aiForm.asrModel,
+      asrLanguage: aiForm.asrLanguage,
+      asrDiarize: aiForm.asrDiarize,
+      llmBaseUrl: aiForm.llmBaseUrl,
+      llmApiKey: aiForm.llmApiKey.trim() || undefined,
+      clearLlmApiKey: aiForm.clearLlmApiKey,
+      llmModel: aiForm.llmModel,
+      summaryLanguage: aiForm.summaryLanguage,
+    }
+  }
+
+  const saveAI = async () => {
+    if (!aiForm) return
+    setAiSaving(true)
+    setAiMsg('')
+    setAiErr('')
+    try {
+      const res = await api.saveAISettings(buildAiUpdatePayload())
+      syncAiViewToForm(res.settings)
+      setAiMsg('AI 配置已保存（密钥已加密存储）')
+    } catch (e) {
+      setAiErr(e instanceof Error ? e.message : '保存 AI 配置失败')
+    } finally {
+      setAiSaving(false)
+    }
+  }
+
+  const testAI = async (target: 'asr' | 'llm') => {
+    if (!aiForm) return
+    setTestingTarget(target)
+    if (target === 'asr') setAsrTestRes(null)
+    else setLlmTestRes(null)
+    try {
+      const res = await api.testAISettings({ target, ...buildAiUpdatePayload() })
+      if (target === 'asr') setAsrTestRes(res)
+      else setLlmTestRes(res)
+    } catch (e) {
+      const fail: AITestResult = {
+        ok: false,
+        message: e instanceof Error ? e.message : '测试请求失败',
+        latencyMs: 0,
+      }
+      if (target === 'asr') setAsrTestRes(fail)
+      else setLlmTestRes(fail)
+    } finally {
+      setTestingTarget('')
     }
   }
 
@@ -343,6 +457,359 @@ export function AdminSettingsPage() {
           </label>
         </div>
       </div>
+
+      {/* Podcast AI Transcription & Chapter Summary */}
+      {aiForm && aiView && (
+        <div className="rounded-2xl border border-white/8 bg-[#141923] p-5 space-y-5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                <Bot className="h-4 w-4 text-amber-400" />
+                <span>AI 播客转写与章节摘要</span>
+                <span
+                  className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+                    aiForm.enabled
+                      ? 'bg-emerald-500/15 text-emerald-300'
+                      : 'bg-white/8 text-slate-400'
+                  }`}
+                >
+                  {aiForm.enabled ? '已开启' : '未启用'}
+                </span>
+              </div>
+              <p className="mt-1 text-slate-400">
+                纯云端 API 按单集按需触发，支持带时间戳说话人分离逐字稿与可跳转章节摘要（API Key 经 AES-GCM 加密存储）。
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={aiSaving}
+              onClick={() => void saveAI()}
+              className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+            >
+              <Save className="h-3.5 w-3.5" />
+              <span>{aiSaving ? '保存中...' : '保存 AI 配置'}</span>
+            </button>
+          </div>
+
+          {aiMsg && (
+            <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2 text-emerald-300">
+              {aiMsg}
+            </div>
+          )}
+          {aiErr && (
+            <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2 text-red-300">
+              {aiErr}
+            </div>
+          )}
+
+          <div className="flex flex-wrap gap-6">
+            <label className="flex cursor-pointer items-center gap-2 text-slate-200">
+              <input
+                type="checkbox"
+                checked={aiForm.enabled}
+                onChange={(e) => setAiForm({ ...aiForm, enabled: e.target.checked })}
+                className="accent-amber-500"
+              />
+              <span>启用播客 AI 转写与章节摘要</span>
+            </label>
+
+            <label className="flex cursor-pointer items-center gap-2 text-slate-200">
+              <input
+                type="checkbox"
+                checked={aiForm.useProxy}
+                onChange={(e) => setAiForm({ ...aiForm, useProxy: e.target.checked })}
+                className="accent-amber-500"
+              />
+              <span>
+                复用播客网络代理
+                {aiView.podcastProxyUrl ? ` (${aiView.podcastProxyUrl})` : '（当前未配置代理）'}
+              </span>
+            </label>
+          </div>
+
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+            {/* ASR Config */}
+            <div className="space-y-3 rounded-xl border border-white/8 bg-black/20 p-4">
+              <div className="flex items-center justify-between">
+                <div className="font-semibold text-white">语音转写与说话人分离（ASR）</div>
+                <button
+                  type="button"
+                  disabled={testingTarget !== ''}
+                  onClick={() => void testAI('asr')}
+                  className="flex cursor-pointer items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-white/10 disabled:opacity-50"
+                >
+                  {testingTarget === 'asr' && <Loader2 className="h-3 w-3 animate-spin" />}
+                  <span>测试 ASR</span>
+                </button>
+              </div>
+
+              {asrTestRes && (
+                <div
+                  className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-[11px] ${
+                    asrTestRes.ok
+                      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                      : 'border-red-500/30 bg-red-500/10 text-red-300'
+                  }`}
+                >
+                  {asrTestRes.ok ? (
+                    <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  ) : (
+                    <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  )}
+                  <span>
+                    {asrTestRes.message}
+                    {asrTestRes.latencyMs > 0 ? ` (${asrTestRes.latencyMs}ms)` : ''}
+                  </span>
+                </div>
+              )}
+
+              <label className="block">
+                <span className="mb-1 block text-slate-400">ASR 服务商</span>
+                <select
+                  value={aiForm.asrProvider}
+                  onChange={(e) => {
+                    const nextProv = e.target.value
+                    const nextModel =
+                      nextProv === 'openai'
+                        ? aiForm.asrModel === 'nova-3' || aiForm.asrModel === 'nova-2' || !aiForm.asrModel
+                          ? 'gpt-4o-transcribe-diarize'
+                          : aiForm.asrModel
+                        : aiForm.asrModel === 'gpt-4o-transcribe-diarize' ||
+                            aiForm.asrModel === 'whisper-1' ||
+                            !aiForm.asrModel
+                          ? 'nova-3'
+                          : aiForm.asrModel
+                    setAiForm({ ...aiForm, asrProvider: nextProv, asrModel: nextModel })
+                  }}
+                  className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-white"
+                >
+                  <option value="deepgram">Deepgram（推荐：极速 + 原生精准说话人分离）</option>
+                  <option value="openai">OpenAI 兼容 Audio API（gpt-4o-transcribe-diarize / Groq / 中转）</option>
+                </select>
+              </label>
+
+              <label className="block">
+                <span className="mb-1 block text-slate-400">
+                  ASR Base URL（留空使用默认：
+                  {aiForm.asrProvider === 'openai' ? 'https://api.openai.com/v1' : 'https://api.deepgram.com'}）
+                </span>
+                <input
+                  type="text"
+                  value={aiForm.asrBaseUrl}
+                  onChange={(e) => setAiForm({ ...aiForm, asrBaseUrl: e.target.value })}
+                  placeholder={
+                    aiForm.asrProvider === 'openai' ? 'https://api.openai.com/v1' : 'https://api.deepgram.com'
+                  }
+                  className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 font-mono text-white placeholder-slate-500"
+                />
+              </label>
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-slate-400">
+                  <span>ASR API Key</span>
+                  {aiView.hasAsrApiKey && !aiForm.clearAsrApiKey && (
+                    <span className="flex items-center gap-2">
+                      <span className="font-mono text-[11px] text-emerald-300">
+                        已配置：{aiView.asrApiKeyMask}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setAiForm({ ...aiForm, clearAsrApiKey: true, asrApiKey: '' })}
+                        className="cursor-pointer text-[11px] text-red-400 hover:underline"
+                      >
+                        清除
+                      </button>
+                    </span>
+                  )}
+                  {aiForm.clearAsrApiKey && (
+                    <span className="text-[11px] text-amber-300">保存后将清除现有密钥</span>
+                  )}
+                </div>
+                <input
+                  type="password"
+                  value={aiForm.asrApiKey}
+                  onChange={(e) =>
+                    setAiForm({ ...aiForm, asrApiKey: e.target.value, clearAsrApiKey: false })
+                  }
+                  placeholder={aiView.hasAsrApiKey ? '留空表示保持现有密钥不变' : '输入 API Key'}
+                  className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 font-mono text-white placeholder-slate-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="block">
+                  <span className="mb-1 block text-slate-400">ASR 模型</span>
+                  <input
+                    type="text"
+                    value={aiForm.asrModel}
+                    onChange={(e) => setAiForm({ ...aiForm, asrModel: e.target.value })}
+                    className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 font-mono text-white"
+                  />
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {(aiForm.asrProvider === 'openai'
+                      ? ['gpt-4o-transcribe-diarize', 'whisper-large-v3-turbo', 'whisper-1']
+                      : ['nova-3', 'nova-2']
+                    ).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setAiForm({ ...aiForm, asrModel: m })}
+                        className="cursor-pointer rounded bg-white/8 px-1.5 py-0.5 font-mono text-[10px] text-slate-300 hover:bg-amber-500/20 hover:text-amber-300"
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                </label>
+
+                <label className="block">
+                  <span className="mb-1 block text-slate-400">音频语言</span>
+                  <select
+                    value={aiForm.asrLanguage}
+                    onChange={(e) => setAiForm({ ...aiForm, asrLanguage: e.target.value })}
+                    className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-white"
+                  >
+                    <option value="auto">自动检测 (auto)</option>
+                    <option value="multi">中英混杂多语 (multi)</option>
+                    <option value="zh">中文 (zh)</option>
+                    <option value="en">英文 (en)</option>
+                    <option value="ja">日文 (ja)</option>
+                  </select>
+                </label>
+              </div>
+
+              <label className="flex cursor-pointer items-center gap-2 pt-1 text-slate-200">
+                <input
+                  type="checkbox"
+                  checked={aiForm.asrDiarize}
+                  onChange={(e) => setAiForm({ ...aiForm, asrDiarize: e.target.checked })}
+                  className="accent-amber-500"
+                />
+                <span>开启说话人分离（Diarization）</span>
+              </label>
+            </div>
+
+            {/* LLM Config */}
+            <div className="space-y-3 rounded-xl border border-white/8 bg-black/20 p-4">
+              <div className="flex items-center justify-between">
+                <div className="font-semibold text-white">章节摘要大模型（OpenAI 兼容 Chat）</div>
+                <button
+                  type="button"
+                  disabled={testingTarget !== ''}
+                  onClick={() => void testAI('llm')}
+                  className="flex cursor-pointer items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-white/10 disabled:opacity-50"
+                >
+                  {testingTarget === 'llm' && <Loader2 className="h-3 w-3 animate-spin" />}
+                  <span>测试 LLM</span>
+                </button>
+              </div>
+
+              {llmTestRes && (
+                <div
+                  className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-[11px] ${
+                    llmTestRes.ok
+                      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                      : 'border-red-500/30 bg-red-500/10 text-red-300'
+                  }`}
+                >
+                  {llmTestRes.ok ? (
+                    <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  ) : (
+                    <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  )}
+                  <span>
+                    {llmTestRes.message}
+                    {llmTestRes.latencyMs > 0 ? ` (${llmTestRes.latencyMs}ms)` : ''}
+                  </span>
+                </div>
+              )}
+
+              <label className="block">
+                <span className="mb-1 block text-slate-400">
+                  LLM Base URL（支持 OpenAI / DeepSeek / 通义百炼 / OpenRouter）
+                </span>
+                <input
+                  type="text"
+                  value={aiForm.llmBaseUrl}
+                  onChange={(e) => setAiForm({ ...aiForm, llmBaseUrl: e.target.value })}
+                  placeholder="https://api.openai.com/v1"
+                  className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 font-mono text-white placeholder-slate-500"
+                />
+              </label>
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-slate-400">
+                  <span>LLM API Key</span>
+                  {aiView.hasLlmApiKey && !aiForm.clearLlmApiKey && (
+                    <span className="flex items-center gap-2">
+                      <span className="font-mono text-[11px] text-emerald-300">
+                        已配置：{aiView.llmApiKeyMask}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setAiForm({ ...aiForm, clearLlmApiKey: true, llmApiKey: '' })}
+                        className="cursor-pointer text-[11px] text-red-400 hover:underline"
+                      >
+                        清除
+                      </button>
+                    </span>
+                  )}
+                  {aiForm.clearLlmApiKey && (
+                    <span className="text-[11px] text-amber-300">保存后将清除现有密钥</span>
+                  )}
+                </div>
+                <input
+                  type="password"
+                  value={aiForm.llmApiKey}
+                  onChange={(e) =>
+                    setAiForm({ ...aiForm, llmApiKey: e.target.value, clearLlmApiKey: false })
+                  }
+                  placeholder={aiView.hasLlmApiKey ? '留空表示保持现有密钥不变' : '输入 API Key'}
+                  className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 font-mono text-white placeholder-slate-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="block">
+                  <span className="mb-1 block text-slate-400">摘要模型名称</span>
+                  <input
+                    type="text"
+                    value={aiForm.llmModel}
+                    onChange={(e) => setAiForm({ ...aiForm, llmModel: e.target.value })}
+                    placeholder="gpt-4o-mini"
+                    className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 font-mono text-white"
+                  />
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {['gpt-4o-mini', 'deepseek-chat', 'qwen-plus'].map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setAiForm({ ...aiForm, llmModel: m })}
+                        className="cursor-pointer rounded bg-white/8 px-1.5 py-0.5 font-mono text-[10px] text-slate-300 hover:bg-amber-500/20 hover:text-amber-300"
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                </label>
+
+                <label className="block">
+                  <span className="mb-1 block text-slate-400">摘要输出语言</span>
+                  <select
+                    value={aiForm.summaryLanguage}
+                    onChange={(e) => setAiForm({ ...aiForm, summaryLanguage: e.target.value })}
+                    className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-white"
+                  >
+                    <option value="zh-CN">简体中文</option>
+                    <option value="en">English</option>
+                    <option value="auto">跟随节目语言</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Online Scraper Sources */}
       <div className="rounded-2xl border border-white/8 bg-[#141923] p-5 space-y-4 text-xs">

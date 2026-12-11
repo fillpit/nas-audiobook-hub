@@ -237,10 +237,54 @@ type PodcastEpisode struct {
 	ContentType     string           `json:"contentType"`
 	CreatedAt       int64            `json:"createdAt"`
 	UpdatedAt       int64            `json:"updatedAt"`
-	Progress        *PodcastProgress `json:"progress,omitempty"`
-	PodcastTitle    string           `json:"podcastTitle,omitempty"`
-	PodcastAuthor   string           `json:"podcastAuthor,omitempty"`
-	PodcastCoverID  string           `json:"podcastCoverArtId,omitempty"`
+	Progress           *PodcastProgress `json:"progress,omitempty"`
+	PodcastTitle       string           `json:"podcastTitle,omitempty"`
+	PodcastAuthor      string           `json:"podcastAuthor,omitempty"`
+	PodcastCoverID     string           `json:"podcastCoverArtId,omitempty"`
+	AITranscriptStatus string           `json:"aiTranscriptStatus,omitempty"`
+	AISummaryStatus    string           `json:"aiSummaryStatus,omitempty"`
+}
+
+type TranscriptSegment struct {
+	ID       int     `json:"id"`
+	StartSec float64 `json:"startSec"`
+	EndSec   float64 `json:"endSec"`
+	Speaker  string  `json:"speaker,omitempty"`
+	Text     string  `json:"text"`
+}
+
+type AIChapter struct {
+	Title    string  `json:"title"`
+	StartSec float64 `json:"startSec"`
+	EndSec   float64 `json:"endSec"`
+	Summary  string  `json:"summary"`
+}
+
+type PodcastEpisodeAI struct {
+	EpisodeID             string              `json:"episodeId"`
+	PodcastID             string              `json:"podcastId"`
+	TranscriptStatus      string              `json:"transcriptStatus"` // "none" | "queued" | "processing" | "completed" | "failed"
+	TranscriptStage       string              `json:"transcriptStage"`
+	TranscriptError       string              `json:"transcriptError"`
+	TranscriptProvider    string              `json:"transcriptProvider"`
+	TranscriptModel       string              `json:"transcriptModel"`
+	TranscriptLanguage    string              `json:"transcriptLanguage"`
+	TranscriptDurationSec float64             `json:"transcriptDurationSec"`
+	HasDiarization        bool                `json:"hasDiarization"`
+	SpeakerCount          int                 `json:"speakerCount"`
+	SpeakerNames          map[string]string   `json:"speakerNames"`
+	Segments              []TranscriptSegment `json:"segments"`
+	TranscriptText        string              `json:"transcriptText"`
+	TranscribedAt         int64               `json:"transcribedAt"`
+	SummaryStatus         string              `json:"summaryStatus"` // "none" | "queued" | "processing" | "completed" | "failed"
+	SummaryError          string              `json:"summaryError"`
+	SummaryModel          string              `json:"summaryModel"`
+	Overview              string              `json:"overview"`
+	KeyPoints             []string            `json:"keyPoints"`
+	Chapters              []AIChapter         `json:"chapters"`
+	SummarizedAt          int64               `json:"summarizedAt"`
+	CreatedAt             int64               `json:"createdAt"`
+	UpdatedAt             int64               `json:"updatedAt"`
 }
 
 type PodcastFilter struct {

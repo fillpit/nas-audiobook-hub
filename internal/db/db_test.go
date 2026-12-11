@@ -181,3 +181,116 @@ func TestStoreDefaultsAndBookProgress(t *testing.T) {
 		t.Fatalf("expected 0 bookmarks after delete, got %d", len(bms))
 	}
 }
+
+func TestAISettingsAndPodcastEpisodeAI(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	aiCfg, err := st.GetAISettings(ctx)
+	if err != nil {
+		t.Fatalf("GetAISettings default: %v", err)
+	}
+	if aiCfg.Enabled || aiCfg.ASRProvider != config.ASRProviderDeepgram {
+		t.Fatalf("unexpected default AI settings: %+v", aiCfg)
+	}
+
+	aiCfg.Enabled = true
+	aiCfg.ASRAPIKey = "dg-secret-123456"
+	aiCfg.LLMAPIKey = "sk-llm-abcdef"
+	aiCfg.ASRProvider = config.ASRProviderOpenAI
+	aiCfg.ASRModel = "gpt-4o-transcribe-diarize"
+	if err := st.SaveAISettings(ctx, aiCfg); err != nil {
+		t.Fatalf("SaveAISettings: %v", err)
+	}
+
+	// Verify DB stores encrypted values, not plaintext keys.
+	var rawEnc string
+	if err := st.DB.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = 'ai_asr_api_key_enc'`).Scan(&rawEnc); err != nil {
+		t.Fatalf("query encrypted key: %v", err)
+	}
+	if rawEnc == "" || rawEnc == "dg-secret-123456" {
+		t.Fatalf("expected encrypted key in DB, got %q", rawEnc)
+	}
+
+	loaded, err := st.GetAISettings(ctx)
+	if err != nil {
+		t.Fatalf("GetAISettings loaded: %v", err)
+	}
+	if !loaded.Enabled || loaded.ASRAPIKey != "dg-secret-123456" || loaded.LLMAPIKey != "sk-llm-abcdef" || loaded.ASRProvider != config.ASRProviderOpenAI {
+		t.Fatalf("loaded AI settings mismatch: %+v", loaded)
+	}
+
+	// Insert podcast + episode to test AI persistence and LEFT JOIN status.
+	pod := &Podcast{
+		ID:      "pod-ai-1",
+		FeedURL: "https://example.com/feed.xml",
+		Title:   "AI Test Pod",
+	}
+	if err := st.UpsertPodcast(ctx, pod); err != nil {
+		t.Fatalf("UpsertPodcast: %v", err)
+	}
+	_, err = st.UpsertPodcastEpisodes(ctx, pod.ID, []PodcastEpisode{{
+		ID:          "pep-ai-1",
+		GUID:        "guid-1",
+		Title:       "Ep 1",
+		AudioURL:    "https://example.com/ep1.mp3",
+		PublishedAt: 1700000000,
+		Duration:    300,
+	}})
+	if err != nil {
+		t.Fatalf("UpsertPodcastEpisodes: %v", err)
+	}
+
+	if err := st.UpsertPodcastEpisodeAITranscriptState(ctx, "pep-ai-1", pod.ID, "processing", "transcribing", ""); err != nil {
+		t.Fatalf("UpsertPodcastEpisodeAITranscriptState: %v", err)
+	}
+	if err := st.ResetStalePodcastAIJobs(ctx); err != nil {
+		t.Fatalf("ResetStalePodcastAIJobs: %v", err)
+	}
+	rec, err := st.GetPodcastEpisodeAI(ctx, "pep-ai-1")
+	if err != nil || rec == nil || rec.TranscriptStatus != "failed" {
+		t.Fatalf("expected stale job reset to failed, got rec=%+v err=%v", rec, err)
+	}
+
+	segs := []TranscriptSegment{
+		{ID: 1, StartSec: 0, EndSec: 5, Speaker: "Speaker 1", Text: "Hello world"},
+		{ID: 2, StartSec: 5, EndSec: 12, Speaker: "Speaker 2", Text: "Welcome"},
+	}
+	if err := st.SavePodcastEpisodeAITranscriptResult(ctx, "pep-ai-1", pod.ID, "deepgram", "nova-3", "en", 12, true, 2, segs, "[00:00] Speaker 1: Hello world"); err != nil {
+		t.Fatalf("SavePodcastEpisodeAITranscriptResult: %v", err)
+	}
+	if err := st.UpdatePodcastEpisodeAISpeakerNames(ctx, "pep-ai-1", map[string]string{"Speaker 1": "Host"}); err != nil {
+		t.Fatalf("UpdatePodcastEpisodeAISpeakerNames: %v", err)
+	}
+	// Re-save transcript result and confirm speakerNames is preserved.
+	if err := st.SavePodcastEpisodeAITranscriptResult(ctx, "pep-ai-1", pod.ID, "deepgram", "nova-3", "en", 12, true, 2, segs, "[00:00] Speaker 1: Hello world"); err != nil {
+		t.Fatalf("re-save transcript: %v", err)
+	}
+	if err := st.SavePodcastEpisodeAISummaryResult(ctx, "pep-ai-1", pod.ID, "gpt-4o-mini", "Short overview", []string{"Point A"}, []AIChapter{{Title: "Intro", StartSec: 0, EndSec: 12, Summary: "Opening"}}); err != nil {
+		t.Fatalf("SavePodcastEpisodeAISummaryResult: %v", err)
+	}
+
+	rec2, err := st.GetPodcastEpisodeAI(ctx, "pep-ai-1")
+	if err != nil || rec2 == nil {
+		t.Fatalf("GetPodcastEpisodeAI: %v %v", rec2, err)
+	}
+	if rec2.SpeakerNames["Speaker 1"] != "Host" || len(rec2.Segments) != 2 || len(rec2.Chapters) != 1 || rec2.SummaryStatus != "completed" {
+		t.Fatalf("unexpected AI record: %+v", rec2)
+	}
+
+	epWithAI, err := st.GetPodcastEpisodeByID(ctx, "pep-ai-1", "admin")
+	if err != nil || epWithAI == nil {
+		t.Fatalf("GetPodcastEpisodeByID: %v", err)
+	}
+	if epWithAI.AITranscriptStatus != "completed" || epWithAI.AISummaryStatus != "completed" {
+		t.Fatalf("expected joined AI statuses completed, got transcript=%q summary=%q", epWithAI.AITranscriptStatus, epWithAI.AISummaryStatus)
+	}
+
+	if err := st.DeletePodcastEpisodeAI(ctx, "pep-ai-1"); err != nil {
+		t.Fatalf("DeletePodcastEpisodeAI: %v", err)
+	}
+	rec3, _ := st.GetPodcastEpisodeAI(ctx, "pep-ai-1")
+	if rec3 != nil {
+		t.Fatalf("expected nil after delete, got %+v", rec3)
+	}
+}

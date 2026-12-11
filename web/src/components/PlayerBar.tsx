@@ -1,4 +1,4 @@
-import { Loader2, Pause, Play, RotateCcw, RotateCw, SkipBack, SkipForward } from 'lucide-react'
+import { BookOpenText, Loader2, Pause, Play, RotateCcw, RotateCw, SkipBack, SkipForward } from 'lucide-react'
 import { formatDuration } from '../api/client'
 import { usePlayerStore, type PlaybackSpeed } from '../stores/usePlayerStore'
 import { BookCover } from './BookCover'
@@ -9,9 +9,10 @@ const SPEEDS: PlaybackSpeed[] = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.5]
 interface PlayerBarProps {
   onOpenBook: (bookId: string) => void
   onOpenPodcast: (podcastId: string) => void
+  onOpenPodcastEpisode: (episodeId: string) => void
 }
 
-export function PlayerBar({ onOpenBook, onOpenPodcast }: PlayerBarProps) {
+export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: PlayerBarProps) {
   const mode = usePlayerStore((s) => s.mode)
   const book = usePlayerStore((s) => s.book)
   const currentEpisode = usePlayerStore((s) => s.currentEpisode)
@@ -174,8 +175,19 @@ export function PlayerBar({ onOpenBook, onOpenPodcast }: PlayerBarProps) {
           </div>
         </div>
 
-        {/* Right: Speed selector */}
-        <div className="flex items-center justify-end gap-2 md:w-44">
+        {/* Right: AI Workspace shortcut & Speed selector */}
+        <div className="flex items-center justify-end gap-2 md:w-56">
+          {isPodcast && currentPodcastEpisode && (
+            <button
+              type="button"
+              onClick={() => onOpenPodcastEpisode(currentPodcastEpisode.id)}
+              title="打开 AI 逐字稿与章节摘要"
+              className="flex cursor-pointer items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] font-medium text-amber-300 hover:bg-amber-500/20"
+            >
+              <BookOpenText className="h-3.5 w-3.5" />
+              <span>逐字稿/摘要</span>
+            </button>
+          )}
           <select
             value={speed}
             onChange={(e) => setSpeed(Number(e.target.value) as PlaybackSpeed)}

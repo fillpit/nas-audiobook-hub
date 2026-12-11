@@ -68,6 +68,8 @@ func scanPodcastEpisodeWithMeta(scanner interface{ Scan(dest ...any) error }, wi
 		prFin      sql.NullInt64
 		prPlayedAt sql.NullInt64
 		prUpdAt    sql.NullInt64
+		aiTrStatus sql.NullString
+		aiSmStatus sql.NullString
 	)
 	err := scanner.Scan(
 		&ep.ID, &ep.PodcastID, &ep.GUID, &ep.Title, &ep.Subtitle, &ep.Summary, &ep.DescriptionHTML, &ep.Link,
@@ -77,6 +79,7 @@ func scanPodcastEpisodeWithMeta(scanner interface{ Scan(dest ...any) error }, wi
 		&ep.CreatedAt, &ep.UpdatedAt,
 		&podTitle, &podAuthor, &podCoverID,
 		&prUser, &prPodID, &prEpID, &prPos, &prDur, &prRatio, &prSpeed, &prFin, &prPlayedAt, &prUpdAt,
+		&aiTrStatus, &aiSmStatus,
 	)
 	if err != nil {
 		return ep, err
@@ -85,6 +88,8 @@ func scanPodcastEpisodeWithMeta(scanner interface{ Scan(dest ...any) error }, wi
 	ep.PodcastTitle = podTitle.String
 	ep.PodcastAuthor = podAuthor.String
 	ep.PodcastCoverID = podCoverID.String
+	ep.AITranscriptStatus = aiTrStatus.String
+	ep.AISummaryStatus = aiSmStatus.String
 	if prEpID.Valid && prEpID.String != "" {
 		ep.Progress = &PodcastProgress{
 			Username:      prUser.String,
@@ -412,10 +417,12 @@ func (s *Store) GetPodcastEpisodeByID(ctx context.Context, id, username string) 
 	query := `SELECT ` + podcastEpisodeSelectCols + `,
 		p.title, p.author, p.cover_art_id,
 		pp.username, pp.podcast_id, pp.episode_id, pp.position_sec, pp.duration_sec,
-		pp.progress_ratio, pp.playback_speed, pp.is_finished, pp.last_played_at, pp.updated_at
+		pp.progress_ratio, pp.playback_speed, pp.is_finished, pp.last_played_at, pp.updated_at,
+		ai.transcript_status, ai.summary_status
 		FROM podcast_episodes pe
 		JOIN podcasts p ON p.id = pe.podcast_id
 		LEFT JOIN podcast_progress pp ON pp.episode_id = pe.id AND pp.username = ?
+		LEFT JOIN podcast_episode_ai ai ON ai.episode_id = pe.id
 		WHERE pe.id = ?`
 	row := s.DB.QueryRowContext(ctx, query, username, id)
 	ep, err := scanPodcastEpisodeWithMeta(row, true)
@@ -477,10 +484,12 @@ func (s *Store) ListPodcastEpisodes(ctx context.Context, podcastID, username str
 	listSQL := `SELECT ` + podcastEpisodeSelectCols + `,
 		p.title, p.author, p.cover_art_id,
 		pp.username, pp.podcast_id, pp.episode_id, pp.position_sec, pp.duration_sec,
-		pp.progress_ratio, pp.playback_speed, pp.is_finished, pp.last_played_at, pp.updated_at
+		pp.progress_ratio, pp.playback_speed, pp.is_finished, pp.last_played_at, pp.updated_at,
+		ai.transcript_status, ai.summary_status
 		FROM podcast_episodes pe
 		JOIN podcasts p ON p.id = pe.podcast_id
-		LEFT JOIN podcast_progress pp ON pp.episode_id = pe.id AND pp.username = ?` +
+		LEFT JOIN podcast_progress pp ON pp.episode_id = pe.id AND pp.username = ?
+		LEFT JOIN podcast_episode_ai ai ON ai.episode_id = pe.id` +
 		whereSQL +
 		fmt.Sprintf(` ORDER BY pe.published_at %s, pe.created_at %s LIMIT ? OFFSET ?`, orderDir, orderDir)
 
@@ -536,10 +545,12 @@ func (s *Store) ListLatestPodcastEpisodes(ctx context.Context, username string, 
 	listSQL := `SELECT ` + podcastEpisodeSelectCols + `,
 		p.title, p.author, p.cover_art_id,
 		pp.username, pp.podcast_id, pp.episode_id, pp.position_sec, pp.duration_sec,
-		pp.progress_ratio, pp.playback_speed, pp.is_finished, pp.last_played_at, pp.updated_at
+		pp.progress_ratio, pp.playback_speed, pp.is_finished, pp.last_played_at, pp.updated_at,
+		ai.transcript_status, ai.summary_status
 		FROM podcast_episodes pe
 		JOIN podcasts p ON p.id = pe.podcast_id
-		LEFT JOIN podcast_progress pp ON pp.episode_id = pe.id AND pp.username = ?` +
+		LEFT JOIN podcast_progress pp ON pp.episode_id = pe.id AND pp.username = ?
+		LEFT JOIN podcast_episode_ai ai ON ai.episode_id = pe.id` +
 		whereSQL +
 		` ORDER BY pe.published_at DESC, pe.created_at DESC LIMIT ? OFFSET ?`
 
@@ -567,10 +578,12 @@ func (s *Store) ListInProgressPodcastEpisodes(ctx context.Context, username stri
 	query := `SELECT ` + podcastEpisodeSelectCols + `,
 		p.title, p.author, p.cover_art_id,
 		pp.username, pp.podcast_id, pp.episode_id, pp.position_sec, pp.duration_sec,
-		pp.progress_ratio, pp.playback_speed, pp.is_finished, pp.last_played_at, pp.updated_at
+		pp.progress_ratio, pp.playback_speed, pp.is_finished, pp.last_played_at, pp.updated_at,
+		ai.transcript_status, ai.summary_status
 		FROM podcast_progress pp
 		JOIN podcast_episodes pe ON pe.id = pp.episode_id
 		JOIN podcasts p ON p.id = pe.podcast_id
+		LEFT JOIN podcast_episode_ai ai ON ai.episode_id = pe.id
 		WHERE pp.username = ? AND pp.is_finished = 0 AND pp.position_sec > 0
 		ORDER BY pp.last_played_at DESC
 		LIMIT ?`

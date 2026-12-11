@@ -29,6 +29,7 @@ import { DiscoverPage } from './pages/user/DiscoverPage'
 import { FacetsPage } from './pages/user/FacetsPage'
 import { LibraryPage } from './pages/user/LibraryPage'
 import { PodcastDetailPage } from './pages/user/PodcastDetailPage'
+import { PodcastEpisodePage } from './pages/user/PodcastEpisodePage'
 import { PodcastInboxPage } from './pages/user/PodcastInboxPage'
 import { PodcastsPage } from './pages/user/PodcastsPage'
 import { useAuthStore } from './stores/useAuthStore'
@@ -55,6 +56,7 @@ export default function App() {
   const [page, setPage] = useState<PageKey>('discover')
   const [selectedBookId, setSelectedBookId] = useState<string | null>(null)
   const [selectedPodcastId, setSelectedPodcastId] = useState<string | null>(null)
+  const [selectedPodcastEpisodeId, setSelectedPodcastEpisodeId] = useState<string | null>(null)
   const [facetFilter, setFacetFilter] = useState<{ author?: string; narrator?: string }>({})
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
 
@@ -81,6 +83,7 @@ export default function App() {
     setPage(next)
     setSelectedBookId(null)
     setSelectedPodcastId(null)
+    setSelectedPodcastEpisodeId(null)
     setMobileMenuOpen(false)
     if (next !== 'library') {
       setFacetFilter({})
@@ -89,18 +92,26 @@ export default function App() {
 
   const openBook = (bookId: string) => {
     setSelectedPodcastId(null)
+    setSelectedPodcastEpisodeId(null)
     setSelectedBookId(bookId)
     setMobileMenuOpen(false)
   }
 
   const openPodcast = (podcastId: string) => {
     setSelectedBookId(null)
+    setSelectedPodcastEpisodeId(null)
     setSelectedPodcastId(podcastId)
     setMobileMenuOpen(false)
   }
 
+  const openPodcastEpisode = (episodeId: string) => {
+    setSelectedBookId(null)
+    setSelectedPodcastEpisodeId(episodeId)
+    setMobileMenuOpen(false)
+  }
+
   const navItem = (key: PageKey, label: string, Icon: typeof BookOpen) => {
-    const active = page === key && !selectedBookId && !selectedPodcastId
+    const active = page === key && !selectedBookId && !selectedPodcastId && !selectedPodcastEpisodeId
     return (
       <button
         key={key}
@@ -215,10 +226,18 @@ export default function App() {
                   bookId={selectedBookId}
                   onBack={() => setSelectedBookId(null)}
                 />
+              ) : selectedPodcastEpisodeId ? (
+                <PodcastEpisodePage
+                  episodeId={selectedPodcastEpisodeId}
+                  onBack={() => setSelectedPodcastEpisodeId(null)}
+                  onOpenPodcast={openPodcast}
+                  onOpenSettings={() => navigate('admin-settings')}
+                />
               ) : selectedPodcastId ? (
                 <PodcastDetailPage
                   podcastId={selectedPodcastId}
                   onBack={() => setSelectedPodcastId(null)}
+                  onOpenEpisode={openPodcastEpisode}
                 />
               ) : page === 'discover' ? (
                 <DiscoverPage
@@ -252,7 +271,10 @@ export default function App() {
               ) : page === 'podcasts' ? (
                 <PodcastsPage onOpenPodcast={openPodcast} />
               ) : page === 'podcast-inbox' ? (
-                <PodcastInboxPage onOpenPodcast={openPodcast} />
+                <PodcastInboxPage
+                  onOpenPodcast={openPodcast}
+                  onOpenEpisode={openPodcastEpisode}
+                />
               ) : page === 'admin-scraper' ? (
                 <AdminScraperPage />
               ) : page === 'admin-library' ? (
@@ -269,7 +291,11 @@ export default function App() {
         </div>
       </div>
 
-      <PlayerBar onOpenBook={openBook} onOpenPodcast={openPodcast} />
+      <PlayerBar
+        onOpenBook={openBook}
+        onOpenPodcast={openPodcast}
+        onOpenPodcastEpisode={openPodcastEpisode}
+      />
     </div>
   )
 }

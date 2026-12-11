@@ -14,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"nas-audiobook-hub/internal/abs"
+	"nas-audiobook-hub/internal/ai"
 	"nas-audiobook-hub/internal/api"
 	"nas-audiobook-hub/internal/config"
 	"nas-audiobook-hub/internal/crypto"
@@ -48,6 +49,7 @@ func main() {
 	mediaMgr := media.NewManager(cfg)
 	libMgr := &library.Manager{Cfg: cfg, Store: store, Media: mediaMgr, BaseCtx: bgCtx}
 	podMgr := podcast.NewManager(cfg, store, mediaMgr, bgCtx)
+	aiMgr := ai.NewManager(cfg, store, bgCtx)
 	sc := scraper.NewCoordinator()
 	if st, err := store.GetRuntimeSettings(bgCtx); err == nil {
 		sc.SetEnabledSources(st.ScraperSources)
@@ -66,7 +68,7 @@ func main() {
 
 	go runBackgroundLoops(bgCtx, store, libMgr, podMgr, sc)
 
-	router := NewRouterWithPodcast(cfg, store, libMgr, sc, mediaMgr, podMgr)
+	router := NewRouterWithAll(cfg, store, libMgr, sc, mediaMgr, podMgr, aiMgr)
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
@@ -99,6 +101,10 @@ func NewRouter(cfg config.Config, store *db.Store, libMgr *library.Manager, sc *
 }
 
 func NewRouterWithPodcast(cfg config.Config, store *db.Store, libMgr *library.Manager, sc *scraper.Coordinator, mediaMgr *media.Manager, podMgr *podcast.Manager) http.Handler {
+	return NewRouterWithAll(cfg, store, libMgr, sc, mediaMgr, podMgr, nil)
+}
+
+func NewRouterWithAll(cfg config.Config, store *db.Store, libMgr *library.Manager, sc *scraper.Coordinator, mediaMgr *media.Manager, podMgr *podcast.Manager, aiMgr *ai.Manager) http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.RealIP)
@@ -109,7 +115,10 @@ func NewRouterWithPodcast(cfg config.Config, store *db.Store, libMgr *library.Ma
 	if podMgr == nil {
 		podMgr = podcast.NewManager(cfg, store, mediaMgr, context.Background())
 	}
-	apiSrv := &api.Server{Cfg: cfg, DB: store, Lib: libMgr, Scraper: sc, Media: mediaMgr, Podcast: podMgr}
+	if aiMgr == nil {
+		aiMgr = ai.NewManager(cfg, store, context.Background())
+	}
+	apiSrv := &api.Server{Cfg: cfg, DB: store, Lib: libMgr, Scraper: sc, Media: mediaMgr, Podcast: podMgr, AI: aiMgr}
 	absSrv := abs.NewServerWithPodcast(cfg, store, mediaMgr, podMgr)
 
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {

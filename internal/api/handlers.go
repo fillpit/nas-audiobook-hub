@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/go-chi/chi/v5"
+	"nas-audiobook-hub/internal/ai"
 	"nas-audiobook-hub/internal/auth"
 	"nas-audiobook-hub/internal/config"
 	"nas-audiobook-hub/internal/db"
@@ -28,11 +29,14 @@ type Server struct {
 	Scraper *scraper.Coordinator
 	Media   *media.Manager
 	Podcast *podcast.Manager
+	AI      *ai.Manager
 
 	mediaOnce       sync.Once
 	fallbackMedia   *media.Manager
 	podcastOnce     sync.Once
 	fallbackPodcast *podcast.Manager
+	aiOnce          sync.Once
+	fallbackAI      *ai.Manager
 }
 
 func (s *Server) mediaManager() *media.Manager {
@@ -126,6 +130,16 @@ func (s *Server) Routes() http.Handler {
 		pr.Post("/podcast-episodes/{id}/download", s.handleDownloadPodcastEpisode)
 		pr.Delete("/podcast-episodes/{id}/file", s.handleDeletePodcastEpisodeFile)
 		pr.Put("/podcast-episodes/{id}/progress", s.handleUpsertPodcastProgress)
+
+		// Podcast AI transcription & chapter summary
+		pr.Get("/ai/settings", s.handleGetAISettings)
+		pr.Put("/ai/settings", s.handleSaveAISettings)
+		pr.Post("/ai/settings/test", s.handleTestAISettings)
+		pr.Get("/podcast-episodes/{id}/ai", s.handleGetPodcastEpisodeAI)
+		pr.Post("/podcast-episodes/{id}/ai/transcribe", s.handleTranscribePodcastEpisode)
+		pr.Post("/podcast-episodes/{id}/ai/summarize", s.handleSummarizePodcastEpisode)
+		pr.Patch("/podcast-episodes/{id}/ai/speakers", s.handleUpdatePodcastEpisodeSpeakers)
+		pr.Delete("/podcast-episodes/{id}/ai", s.handleDeletePodcastEpisodeAI)
 	})
 
 	return r

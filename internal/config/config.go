@@ -12,6 +12,15 @@ import (
 const (
 	TransferModeMove = "move"
 	TransferModeCopy = "copy"
+
+	ASRProviderDeepgram = "deepgram"
+	ASRProviderOpenAI   = "openai"
+
+	DefaultDeepgramBaseURL = "https://api.deepgram.com"
+	DefaultOpenAIBaseURL   = "https://api.openai.com/v1"
+	DefaultDeepgramModel   = "nova-3"
+	DefaultOpenAIASRModel  = "gpt-4o-transcribe-diarize"
+	DefaultLLMModel        = "gpt-4o-mini"
 )
 
 // NormalizeTransferMode validates and normalizes a download transfer mode string.
@@ -110,6 +119,83 @@ func DefaultRuntimeSettings() RuntimeSettings {
 		PodcastMaxConcurrentDownloads: 2,
 		PodcastProxyURL:               "",
 	}
+}
+
+// AISettings holds cloud ASR and LLM configuration persisted in SQLite (with encrypted API keys).
+type AISettings struct {
+	Enabled         bool
+	UseProxy        bool
+	ASRProvider     string
+	ASRBaseURL      string
+	ASRAPIKey       string
+	ASRModel        string
+	ASRLanguage     string
+	ASRDiarize      bool
+	LLMBaseURL      string
+	LLMAPIKey       string
+	LLMModel        string
+	SummaryLanguage string
+}
+
+// DefaultAISettings returns sensible defaults for on-demand podcast transcription and summarization.
+func DefaultAISettings() AISettings {
+	return AISettings{
+		Enabled:         false,
+		UseProxy:        true,
+		ASRProvider:     ASRProviderDeepgram,
+		ASRBaseURL:      "",
+		ASRAPIKey:       "",
+		ASRModel:        DefaultDeepgramModel,
+		ASRLanguage:     "auto",
+		ASRDiarize:      true,
+		LLMBaseURL:      DefaultOpenAIBaseURL,
+		LLMAPIKey:       "",
+		LLMModel:        DefaultLLMModel,
+		SummaryLanguage: "zh-CN",
+	}
+}
+
+// NormalizeASRProvider normalizes an ASR provider identifier to deepgram or openai.
+func NormalizeASRProvider(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case ASRProviderOpenAI, "openai_compat", "openai-compatible":
+		return ASRProviderOpenAI
+	default:
+		return ASRProviderDeepgram
+	}
+}
+
+// ValidateHTTPBaseURL validates an optional HTTP/HTTPS API base URL and trims trailing slashes.
+func ValidateHTTPBaseURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("API 地址格式无效: %w", err)
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return "", fmt.Errorf("API 地址仅支持 http 或 https 协议")
+	}
+	if strings.TrimSpace(u.Host) == "" {
+		return "", fmt.Errorf("API 地址缺少主机名")
+	}
+	return strings.TrimRight(u.String(), "/"), nil
+}
+
+// MaskSecret masks an API key for safe display in UI and API responses.
+func MaskSecret(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= 8 {
+		return "****"
+	}
+	return string(r[:4]) + "…" + string(r[len(r)-4:])
 }
 
 // ValidateProxyURL validates an optional proxy URL supporting http, https, socks5, and socks5h schemes.
@@ -222,6 +308,7 @@ func (c Config) EnsureDirs() error {
 		c.CoversDir(),
 		c.CoverThumbsDir(),
 		c.TranscodeCacheDir(),
+		c.AITmpDir(),
 	)
 	for _, d := range dirs {
 		if err := os.MkdirAll(d, 0o777); err != nil {
@@ -245,6 +332,10 @@ func (c Config) CoverThumbsDir() string {
 
 func (c Config) TranscodeCacheDir() string {
 	return filepath.Join(c.DataDir, "cache", "transcode")
+}
+
+func (c Config) AITmpDir() string {
+	return filepath.Join(c.DataDir, "cache", "ai-tmp")
 }
 
 func (c Config) DBPath() string {
