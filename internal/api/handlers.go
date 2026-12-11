@@ -138,6 +138,7 @@ func (s *Server) Routes() http.Handler {
 		pr.Post("/ai/settings/test", s.handleTestAISettings)
 		pr.Get("/podcast-episodes/{id}/ai", s.handleGetPodcastEpisodeAI)
 		pr.Post("/podcast-episodes/{id}/ai/transcribe", s.handleTranscribePodcastEpisode)
+		pr.Post("/podcast-episodes/{id}/ai/translate", s.handleTranslatePodcastEpisode)
 		pr.Post("/podcast-episodes/{id}/ai/summarize", s.handleSummarizePodcastEpisode)
 		pr.Patch("/podcast-episodes/{id}/ai/speakers", s.handleUpdatePodcastEpisodeSpeakers)
 		pr.Delete("/podcast-episodes/{id}/ai", s.handleDeletePodcastEpisodeAI)

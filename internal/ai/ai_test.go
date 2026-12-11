@@ -15,6 +15,7 @@ import (
 	"nas-audiobook-hub/internal/config"
 	"nas-audiobook-hub/internal/crypto"
 	"nas-audiobook-hub/internal/db"
+	"strconv"
 )
 
 func openTestDB(t *testing.T) (config.Config, *db.Store) {
@@ -125,8 +126,8 @@ func TestDeepgramParseAndFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("transcribeDeepgram #2: %v", err)
 	}
-	if len(res2.Segments) != 1 || res2.Segments[0].Text != "First sentence. Second sentence." || res2.DetectedLanguage != "en" {
-		t.Fatalf("unexpected paragraphs fallback: %+v", res2)
+	if len(res2.Segments) != 2 || res2.Segments[0].Text != "First sentence." || res2.Segments[1].Text != "Second sentence." || res2.DetectedLanguage != "en" || res2.Segments[0].StartSec != 1.0 || res2.Segments[1].EndSec != 6.0 {
+		t.Fatalf("unexpected paragraphs sentence parsing: %+v", res2)
 	}
 }
 
@@ -247,8 +248,14 @@ func TestManagerTranscribeAndAutoSummarize(t *testing.T) {
 			_ = json.NewDecoder(r.Body).Decode(&reqBody)
 			content := `{"overview":"讨论了播客知识管理。","keyPoints":["时间戳提升效率"],"chapters":[{"title":"播客与知识管理","startSec":0,"endSec":40,"summary":"开场引入"},{"title":"时间戳检索","startSec":40,"endSec":120,"summary":"核心价值"}]}`
 			if msgs, ok := reqBody["messages"].([]any); ok && len(msgs) > 1 {
-				if m, ok := msgs[1].(map[string]any); ok && m["content"] == "ping" {
-					content = "OK"
+				if m, ok := msgs[1].(map[string]any); ok {
+					if mc, ok := m["content"].(string); ok {
+						if mc == "ping" {
+							content = "OK"
+						} else if strings.Contains(mc, `"items"`) {
+							content = `{"translations":[{"id":1,"text":"今天我们来聊聊播客与知识管理。"},{"id":2,"text":"带时间戳的转写能极大提升检索效率。"}]}`
+						}
+					}
 				}
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -329,7 +336,7 @@ func TestManagerTranscribeAndAutoSummarize(t *testing.T) {
 		t.Fatalf("expected LLM test ok, got %+v", res)
 	}
 
-	_, started, err := mgr.EnqueueTranscribe(ctx, "pep-m1", true, false)
+	_, started, err := mgr.EnqueueTranscribe(ctx, "pep-m1", true, true, false)
 	if err != nil || !started {
 		t.Fatalf("EnqueueTranscribe failed: started=%v err=%v", started, err)
 	}
@@ -338,12 +345,12 @@ func TestManagerTranscribeAndAutoSummarize(t *testing.T) {
 	var finalAI *db.PodcastEpisodeAI
 	for time.Now().Before(deadline) {
 		rec, gErr := store.GetPodcastEpisodeAI(ctx, "pep-m1")
-		if gErr == nil && rec != nil && rec.TranscriptStatus == "completed" && rec.SummaryStatus == "completed" {
+		if gErr == nil && rec != nil && rec.TranscriptStatus == "completed" && rec.SummaryStatus == "completed" && rec.TranslationStatus == "completed" {
 			finalAI = rec
 			break
 		}
-		if rec != nil && (rec.TranscriptStatus == "failed" || rec.SummaryStatus == "failed") {
-			t.Fatalf("AI job failed unexpectedly: transcript=%s summary=%s", rec.TranscriptError, rec.SummaryError)
+		if rec != nil && (rec.TranscriptStatus == "failed" || rec.SummaryStatus == "failed" || rec.TranslationStatus == "failed") {
+			t.Fatalf("AI job failed unexpectedly: transcript=%s summary=%s translation=%s", rec.TranscriptError, rec.SummaryError, rec.TranslationError)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -351,8 +358,84 @@ func TestManagerTranscribeAndAutoSummarize(t *testing.T) {
 		rec, _ := store.GetPodcastEpisodeAI(ctx, "pep-m1")
 		t.Fatalf("timed out waiting for AI completion, last=%+v", rec)
 	}
-	if len(finalAI.Segments) != 2 || len(finalAI.Chapters) != 2 || !strings.Contains(finalAI.Overview, "播客") {
+	if len(finalAI.Segments) != 2 || len(finalAI.Chapters) != 2 || !strings.Contains(finalAI.Overview, "播客") || finalAI.Segments[0].TranslatedText == "" {
 		t.Fatalf("unexpected final AI data: %+v", finalAI)
+	}
+}
+
+func TestSplitLongSegmentsAndBatchTranslate(t *testing.T) {
+	longText := "Grab a spoon at the store and start on your way home right now. Also imagine the look on his face when the clerk told him something wild! Wait really?"
+	split := splitLongSegmentsToSentences([]rawTranscriptSegment{
+		{StartSec: 10, EndSec: 40, Speaker: "0", Text: longText},
+		{StartSec: 40, EndSec: 44, Speaker: "1", Text: "Short sentence."},
+	})
+	if len(split) != 4 {
+		t.Fatalf("expected 4 sentence segments after splitting, got %d: %+v", len(split), split)
+	}
+	if split[0].StartSec != 10 || split[2].EndSec != 40 || split[3].Text != "Short sentence." {
+		t.Fatalf("unexpected split timestamps: %+v", split)
+	}
+
+	// Build 40 segments so translateSegments spans 2 batches with context carryover.
+	segs := make([]db.TranscriptSegment, 40)
+	for i := range segs {
+		segs[i] = db.TranscriptSegment{
+			ID:       i + 1,
+			StartSec: float64(i * 3),
+			EndSec:   float64((i + 1) * 3),
+			Text:     "Line number " + strconv.Itoa(i+1),
+		}
+	}
+
+	var batchCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		batchCalls.Add(1)
+		var reqBody struct {
+			Messages []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&reqBody)
+		var promptData struct {
+			Context []translatePromptItem `json:"context"`
+			Items   []translatePromptItem `json:"items"`
+		}
+		_ = json.Unmarshal([]byte(reqBody.Messages[1].Content), &promptData)
+
+		type trOut struct {
+			ID   any    `json:"id"`
+			Text string `json:"text"`
+		}
+		outs := make([]trOut, 0, len(promptData.Items))
+		for idx, it := range promptData.Items {
+			// Mix string and int IDs to verify flexInt decoding
+			var idVal any = it.ID
+			if idx%2 == 0 {
+				idVal = strconv.Itoa(it.ID)
+			}
+			outs = append(outs, trOut{ID: idVal, Text: "译文-" + strconv.Itoa(it.ID)})
+		}
+		payload, _ := json.Marshal(map[string]any{"translations": outs})
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]string{"content": string(payload)}},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	st := config.DefaultAISettings()
+	st.LLMBaseURL = srv.URL + "/v1"
+	st.LLMAPIKey = "sk-tr"
+	st.LLMModel = "gpt-4o-mini"
+
+	trMap, err := translateSegments(context.Background(), srv.Client(), st, &db.PodcastEpisode{Title: "Ep"}, "Pod", segs, "zh-CN")
+	if err != nil {
+		t.Fatalf("translateSegments: %v", err)
+	}
+	if batchCalls.Load() != 2 || len(trMap) != 40 || trMap["1"] != "译文-1" || trMap["40"] != "译文-40" {
+		t.Fatalf("unexpected batch translation result: calls=%d len=%d sample=%q/%q", batchCalls.Load(), len(trMap), trMap["1"], trMap["40"])
 	}
 }
 

@@ -913,11 +913,19 @@ func TestPodcastAIHTTPEndpoints(t *testing.T) {
 				}
 			}`))
 		case "/v1/chat/completions":
+			var reqBody map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&reqBody)
+			content := `{"overview":"摘要测试","keyPoints":["要点1"],"chapters":[{"title":"开篇","startSec":0,"endSec":60,"summary":"开篇介绍"}]}`
+			if msgs, ok := reqBody["messages"].([]any); ok && len(msgs) > 1 {
+				if m, ok := msgs[1].(map[string]any); ok {
+					if mc, ok := m["content"].(string); ok && strings.Contains(mc, `"items"`) {
+						content = `{"translations":[{"id":1,"text":"译文一"},{"id":2,"text":"译文二"}]}`
+					}
+				}
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"choices": []map[string]any{
-					{"message": map[string]string{
-						"content": `{"overview":"摘要测试","keyPoints":["要点1"],"chapters":[{"title":"开篇","startSec":0,"endSec":60,"summary":"开篇介绍"}]}`,
-					}},
+					{"message": map[string]string{"content": content}},
 				},
 			})
 		default:
@@ -1009,13 +1017,32 @@ func TestPodcastAIHTTPEndpoints(t *testing.T) {
 		t.Fatalf("timed out waiting for HTTP AI completion, last=%s", string(raw))
 	}
 
-	// 4. Patch speaker names
+	// 4. Trigger bilingual translation and poll until completed
+	res, raw = doReq(http.MethodPost, "/api/v1/podcast-episodes/pep-http-ai-1/ai/translate", `{"targetLang":"zh-CN"}`)
+	if res.StatusCode != 200 || !strings.Contains(string(raw), `"started":true`) {
+		t.Fatalf("POST translate failed: %d %s", res.StatusCode, string(raw))
+	}
+	trDeadline := time.Now().Add(15 * time.Second)
+	trCompleted := false
+	for time.Now().Before(trDeadline) {
+		res, raw = doReq(http.MethodGet, "/api/v1/podcast-episodes/pep-http-ai-1/ai", "")
+		if res.StatusCode == 200 && strings.Contains(string(raw), `"translationStatus":"completed"`) && strings.Contains(string(raw), `"translatedText":"译文一"`) {
+			trCompleted = true
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !trCompleted {
+		t.Fatalf("timed out waiting for HTTP AI translation completion, last=%s", string(raw))
+	}
+
+	// 5. Patch speaker names
 	res, raw = doReq(http.MethodPatch, "/api/v1/podcast-episodes/pep-http-ai-1/ai/speakers", `{"speakerNames":{"Speaker 1":"主播"}}`)
 	if res.StatusCode != 200 || !strings.Contains(string(raw), `"主播"`) {
 		t.Fatalf("PATCH speakers failed: %d %s", res.StatusCode, string(raw))
 	}
 
-	// 5. Delete AI record
+	// 6. Delete AI record
 	res, _ = doReq(http.MethodDelete, "/api/v1/podcast-episodes/pep-http-ai-1/ai", "")
 	if res.StatusCode != 200 {
 		t.Fatalf("DELETE AI failed: %d", res.StatusCode)

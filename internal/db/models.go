@@ -240,17 +240,19 @@ type PodcastEpisode struct {
 	Progress           *PodcastProgress `json:"progress,omitempty"`
 	PodcastTitle       string           `json:"podcastTitle,omitempty"`
 	PodcastAuthor      string           `json:"podcastAuthor,omitempty"`
-	PodcastCoverID     string           `json:"podcastCoverArtId,omitempty"`
-	AITranscriptStatus string           `json:"aiTranscriptStatus,omitempty"`
-	AISummaryStatus    string           `json:"aiSummaryStatus,omitempty"`
+	PodcastCoverID      string           `json:"podcastCoverArtId,omitempty"`
+	AITranscriptStatus  string           `json:"aiTranscriptStatus,omitempty"`
+	AISummaryStatus     string           `json:"aiSummaryStatus,omitempty"`
+	AITranslationStatus string           `json:"aiTranslationStatus,omitempty"`
 }
 
 type TranscriptSegment struct {
-	ID       int     `json:"id"`
-	StartSec float64 `json:"startSec"`
-	EndSec   float64 `json:"endSec"`
-	Speaker  string  `json:"speaker,omitempty"`
-	Text     string  `json:"text"`
+	ID             int     `json:"id"`
+	StartSec       float64 `json:"startSec"`
+	EndSec         float64 `json:"endSec"`
+	Speaker        string  `json:"speaker,omitempty"`
+	Text           string  `json:"text"`
+	TranslatedText string  `json:"translatedText,omitempty"`
 }
 
 type AIChapter struct {
@@ -283,6 +285,11 @@ type PodcastEpisodeAI struct {
 	KeyPoints             []string            `json:"keyPoints"`
 	Chapters              []AIChapter         `json:"chapters"`
 	SummarizedAt          int64               `json:"summarizedAt"`
+	TranslationStatus     string              `json:"translationStatus"` // "none" | "queued" | "processing" | "completed" | "failed"
+	TranslationError      string              `json:"translationError"`
+	TranslationModel      string              `json:"translationModel"`
+	TranslationTargetLang string              `json:"translationTargetLang"`
+	TranslatedAt          int64               `json:"translatedAt"`
 	CreatedAt             int64               `json:"createdAt"`
 	UpdatedAt             int64               `json:"updatedAt"`
 }

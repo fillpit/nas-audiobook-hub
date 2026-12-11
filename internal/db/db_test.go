@@ -269,12 +269,28 @@ func TestAISettingsAndPodcastEpisodeAI(t *testing.T) {
 	if err := st.SavePodcastEpisodeAISummaryResult(ctx, "pep-ai-1", pod.ID, "gpt-4o-mini", "Short overview", []string{"Point A"}, []AIChapter{{Title: "Intro", StartSec: 0, EndSec: 12, Summary: "Opening"}}); err != nil {
 		t.Fatalf("SavePodcastEpisodeAISummaryResult: %v", err)
 	}
+	if err := st.UpdatePodcastEpisodeAITranslationState(ctx, "pep-ai-1", pod.ID, "processing", "zh-CN", ""); err != nil {
+		t.Fatalf("UpdatePodcastEpisodeAITranslationState: %v", err)
+	}
+	if err := st.ResetStalePodcastAIJobs(ctx); err != nil {
+		t.Fatalf("ResetStalePodcastAIJobs after translation: %v", err)
+	}
+	recTrFail, _ := st.GetPodcastEpisodeAI(ctx, "pep-ai-1")
+	if recTrFail == nil || recTrFail.TranslationStatus != "failed" {
+		t.Fatalf("expected stale translation reset to failed, got %+v", recTrFail)
+	}
+	if err := st.SavePodcastEpisodeAITranslationResult(ctx, "pep-ai-1", pod.ID, "gpt-4o-mini", "zh-CN", map[string]string{
+		"1": "你好世界",
+		"2": "欢迎收听",
+	}); err != nil {
+		t.Fatalf("SavePodcastEpisodeAITranslationResult: %v", err)
+	}
 
 	rec2, err := st.GetPodcastEpisodeAI(ctx, "pep-ai-1")
 	if err != nil || rec2 == nil {
 		t.Fatalf("GetPodcastEpisodeAI: %v %v", rec2, err)
 	}
-	if rec2.SpeakerNames["Speaker 1"] != "Host" || len(rec2.Segments) != 2 || len(rec2.Chapters) != 1 || rec2.SummaryStatus != "completed" {
+	if rec2.SpeakerNames["Speaker 1"] != "Host" || len(rec2.Segments) != 2 || len(rec2.Chapters) != 1 || rec2.SummaryStatus != "completed" || rec2.TranslationStatus != "completed" || rec2.Segments[0].TranslatedText != "你好世界" {
 		t.Fatalf("unexpected AI record: %+v", rec2)
 	}
 
@@ -282,8 +298,22 @@ func TestAISettingsAndPodcastEpisodeAI(t *testing.T) {
 	if err != nil || epWithAI == nil {
 		t.Fatalf("GetPodcastEpisodeByID: %v", err)
 	}
-	if epWithAI.AITranscriptStatus != "completed" || epWithAI.AISummaryStatus != "completed" {
-		t.Fatalf("expected joined AI statuses completed, got transcript=%q summary=%q", epWithAI.AITranscriptStatus, epWithAI.AISummaryStatus)
+	if epWithAI.AITranscriptStatus != "completed" || epWithAI.AISummaryStatus != "completed" || epWithAI.AITranslationStatus != "completed" {
+		t.Fatalf("expected joined AI statuses completed, got transcript=%q summary=%q translation=%q", epWithAI.AITranscriptStatus, epWithAI.AISummaryStatus, epWithAI.AITranslationStatus)
+	}
+
+	// Re-saving transcript should reset translation state cleanly
+	if err := st.SavePodcastEpisodeAITranscriptResult(ctx, "pep-ai-1", pod.ID, "deepgram", "nova-3", "en", 12, true, 2, segs, "[00:00] Speaker 1: Hello world"); err != nil {
+		t.Fatalf("re-save transcript after translation: %v", err)
+	}
+	recReset, _ := st.GetPodcastEpisodeAI(ctx, "pep-ai-1")
+	if recReset == nil || recReset.TranslationStatus != "none" || recReset.Segments[0].TranslatedText != "" {
+		t.Fatalf("expected translation reset on re-transcribe, got %+v", recReset)
+	}
+
+	// Verify idempotent column migration helper on an existing DB
+	if err := st.ensurePodcastEpisodeAIColumns(ctx); err != nil {
+		t.Fatalf("ensurePodcastEpisodeAIColumns idempotency failed: %v", err)
 	}
 
 	if err := st.DeletePodcastEpisodeAI(ctx, "pep-ai-1"); err != nil {

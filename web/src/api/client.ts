@@ -303,6 +303,7 @@ export interface PodcastEpisode {
   podcastCoverArtId?: string
   aiTranscriptStatus?: string
   aiSummaryStatus?: string
+  aiTranslationStatus?: string
 }
 
 export interface AISettingsView {
@@ -355,6 +356,7 @@ export interface TranscriptSegment {
   endSec: number
   speaker?: string
   text: string
+  translatedText?: string
 }
 
 export interface AIChapter {
@@ -387,6 +389,11 @@ export interface PodcastEpisodeAI {
   keyPoints: string[]
   chapters: AIChapter[]
   summarizedAt: number
+  translationStatus: 'none' | 'queued' | 'processing' | 'completed' | 'failed' | string
+  translationError: string
+  translationModel: string
+  translationTargetLang: string
+  translatedAt: number
   createdAt: number
   updatedAt: number
 }
@@ -882,9 +889,20 @@ export const api = {
     request<{ episode: PodcastEpisode; ai: PodcastEpisodeAI | null; capabilities: AICapabilities }>(
       `/podcast-episodes/${encodeURIComponent(episodeId)}/ai`,
     ),
-  transcribePodcastEpisode: (episodeId: string, payload: { autoSummarize?: boolean; force?: boolean } = {}) =>
+  transcribePodcastEpisode: (
+    episodeId: string,
+    payload: { autoSummarize?: boolean; autoTranslate?: boolean; force?: boolean } = {},
+  ) =>
     request<{ ai: PodcastEpisodeAI | null; started: boolean }>(
       `/podcast-episodes/${encodeURIComponent(episodeId)}/ai/transcribe`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+  translatePodcastEpisode: (episodeId: string, payload: { targetLang?: string; force?: boolean } = {}) =>
+    request<{ ai: PodcastEpisodeAI | null; started: boolean }>(
+      `/podcast-episodes/${encodeURIComponent(episodeId)}/ai/translate`,
       {
         method: 'POST',
         body: JSON.stringify(payload),

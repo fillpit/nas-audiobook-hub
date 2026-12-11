@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -185,6 +186,7 @@ func (s *Store) GetPodcastEpisodeAI(ctx context.Context, episodeID string) (*Pod
 		segmentsRaw     string
 		keyPointsRaw    string
 		chaptersRaw     string
+		translationsRaw string
 	)
 	err := s.DB.QueryRowContext(ctx, `
 		SELECT
@@ -192,6 +194,7 @@ func (s *Store) GetPodcastEpisodeAI(ctx context.Context, episodeID string) (*Pod
 			transcript_provider, transcript_model, transcript_language, transcript_duration_sec,
 			has_diarization, speaker_count, speaker_names_json, segments_json, transcript_text, transcribed_at,
 			summary_status, summary_error, summary_model, overview, key_points_json, chapters_json, summarized_at,
+			translation_status, translation_error, translation_model, translation_target_lang, translations_json, translated_at,
 			created_at, updated_at
 		FROM podcast_episode_ai
 		WHERE episode_id = ?`, episodeID,
@@ -200,6 +203,7 @@ func (s *Store) GetPodcastEpisodeAI(ctx context.Context, episodeID string) (*Pod
 		&rec.TranscriptProvider, &rec.TranscriptModel, &rec.TranscriptLanguage, &rec.TranscriptDurationSec,
 		&hasDiarInt, &rec.SpeakerCount, &speakerNamesRaw, &segmentsRaw, &rec.TranscriptText, &rec.TranscribedAt,
 		&rec.SummaryStatus, &rec.SummaryError, &rec.SummaryModel, &rec.Overview, &keyPointsRaw, &chaptersRaw, &rec.SummarizedAt,
+		&rec.TranslationStatus, &rec.TranslationError, &rec.TranslationModel, &rec.TranslationTargetLang, &translationsRaw, &rec.TranslatedAt,
 		&rec.CreatedAt, &rec.UpdatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -222,6 +226,16 @@ func (s *Store) GetPodcastEpisodeAI(ctx context.Context, episodeID string) (*Pod
 		_ = json.Unmarshal([]byte(segmentsRaw), &rec.Segments)
 		if rec.Segments == nil {
 			rec.Segments = make([]TranscriptSegment, 0)
+		}
+	}
+	if translationsRaw != "" {
+		var trMap map[string]string
+		if json.Unmarshal([]byte(translationsRaw), &trMap) == nil && len(trMap) > 0 {
+			for i := range rec.Segments {
+				if tr, ok := trMap[strconv.Itoa(rec.Segments[i].ID)]; ok && tr != "" {
+					rec.Segments[i].TranslatedText = tr
+				}
+			}
 		}
 	}
 	rec.KeyPoints = make([]string, 0)
@@ -311,6 +325,12 @@ func (s *Store) SavePodcastEpisodeAITranscriptResult(
 			segments_json=excluded.segments_json,
 			transcript_text=excluded.transcript_text,
 			transcribed_at=excluded.transcribed_at,
+			translation_status='none',
+			translation_error='',
+			translation_model='',
+			translation_target_lang='',
+			translations_json='{}',
+			translated_at=0,
 			updated_at=excluded.updated_at`,
 		episodeID, podcastID, provider, model, lang, durationSec,
 		boolToInt(hasDiarization), speakerCount, speakerNamesRaw, string(segBytes), plainText, now,
@@ -379,6 +399,59 @@ func (s *Store) SavePodcastEpisodeAISummaryResult(
 	return err
 }
 
+// UpdatePodcastEpisodeAITranslationState updates translation status and optional target language/error.
+func (s *Store) UpdatePodcastEpisodeAITranslationState(ctx context.Context, episodeID, podcastID, status, targetLang, errMsg string) error {
+	now := time.Now().Unix()
+	_, err := s.DB.ExecContext(ctx, `
+		INSERT INTO podcast_episode_ai (
+			episode_id, podcast_id, transcript_status, summary_status,
+			translation_status, translation_target_lang, translation_error, created_at, updated_at
+		) VALUES (?, ?, 'none', 'none', ?, ?, ?, ?, ?)
+		ON CONFLICT(episode_id) DO UPDATE SET
+			podcast_id=excluded.podcast_id,
+			translation_status=excluded.translation_status,
+			translation_target_lang=CASE WHEN excluded.translation_target_lang != '' THEN excluded.translation_target_lang ELSE podcast_episode_ai.translation_target_lang END,
+			translation_error=excluded.translation_error,
+			updated_at=excluded.updated_at`,
+		episodeID, podcastID, status, targetLang, errMsg, now, now,
+	)
+	return err
+}
+
+// SavePodcastEpisodeAITranslationResult persists completed segment translations keyed by segment ID string.
+func (s *Store) SavePodcastEpisodeAITranslationResult(
+	ctx context.Context,
+	episodeID, podcastID, model, targetLang string,
+	translations map[string]string,
+) error {
+	if translations == nil {
+		translations = map[string]string{}
+	}
+	trBytes, err := json.Marshal(translations)
+	if err != nil {
+		return err
+	}
+	now := time.Now().Unix()
+	_, err = s.DB.ExecContext(ctx, `
+		INSERT INTO podcast_episode_ai (
+			episode_id, podcast_id, transcript_status, summary_status,
+			translation_status, translation_error, translation_model, translation_target_lang, translations_json, translated_at,
+			created_at, updated_at
+		) VALUES (?, ?, 'none', 'none', 'completed', '', ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(episode_id) DO UPDATE SET
+			podcast_id=excluded.podcast_id,
+			translation_status='completed',
+			translation_error='',
+			translation_model=excluded.translation_model,
+			translation_target_lang=excluded.translation_target_lang,
+			translations_json=excluded.translations_json,
+			translated_at=excluded.translated_at,
+			updated_at=excluded.updated_at`,
+		episodeID, podcastID, model, targetLang, string(trBytes), now, now, now,
+	)
+	return err
+}
+
 // UpdatePodcastEpisodeAISpeakerNames saves custom display names mapped from raw speaker IDs.
 func (s *Store) UpdatePodcastEpisodeAISpeakerNames(ctx context.Context, episodeID string, names map[string]string) error {
 	cleaned := make(map[string]string, len(names))
@@ -431,6 +504,14 @@ func (s *Store) ResetStalePodcastAIJobs(ctx context.Context) error {
 		UPDATE podcast_episode_ai
 		SET summary_status = 'failed', summary_error = ?, updated_at = ?
 		WHERE summary_status IN ('queued', 'processing')`,
+		msg, now,
+	); err != nil {
+		return err
+	}
+	if _, err := s.DB.ExecContext(ctx, `
+		UPDATE podcast_episode_ai
+		SET translation_status = 'failed', translation_error = ?, updated_at = ?
+		WHERE translation_status IN ('queued', 'processing')`,
 		msg, now,
 	); err != nil {
 		return err

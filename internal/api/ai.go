@@ -240,6 +240,7 @@ func (s *Server) handleTranscribePodcastEpisode(w http.ResponseWriter, r *http.R
 	id := chi.URLParam(r, "id")
 	var req struct {
 		AutoSummarize *bool `json:"autoSummarize"`
+		AutoTranslate *bool `json:"autoTranslate"`
 		Force         bool  `json:"force"`
 	}
 	if r.Body != nil {
@@ -249,7 +250,31 @@ func (s *Server) handleTranscribePodcastEpisode(w http.ResponseWriter, r *http.R
 	if req.AutoSummarize != nil {
 		autoSum = *req.AutoSummarize
 	}
-	rec, started, err := s.aiManager().EnqueueTranscribe(r.Context(), id, autoSum, req.Force)
+	autoTrans := false
+	if req.AutoTranslate != nil {
+		autoTrans = *req.AutoTranslate
+	}
+	rec, started, err := s.aiManager().EnqueueTranscribe(r.Context(), id, autoSum, autoTrans, req.Force)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ai":      rec,
+		"started": started,
+	})
+}
+
+func (s *Server) handleTranslatePodcastEpisode(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var req struct {
+		TargetLang string `json:"targetLang"`
+		Force      bool   `json:"force"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
+	rec, started, err := s.aiManager().EnqueueTranslate(r.Context(), id, req.TargetLang, req.Force)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return

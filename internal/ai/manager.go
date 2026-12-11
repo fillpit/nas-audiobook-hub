@@ -54,8 +54,14 @@ type TestResult struct {
 
 type aiJob struct {
 	episodeID     string
-	kind          string // "transcribe" | "summarize"
+	kind          string // "transcribe" | "summarize" | "translate"
 	autoSummarize bool
+	autoTranslate bool
+	targetLang    string
+}
+
+func jobKey(episodeID, kind string) string {
+	return episodeID + ":" + kind
 }
 
 type Manager struct {
@@ -129,7 +135,7 @@ func (m *Manager) Capabilities(ctx context.Context) Capabilities {
 	}
 }
 
-func (m *Manager) EnqueueTranscribe(ctx context.Context, episodeID string, autoSummarize, force bool) (*db.PodcastEpisodeAI, bool, error) {
+func (m *Manager) EnqueueTranscribe(ctx context.Context, episodeID string, autoSummarize, autoTranslate, force bool) (*db.PodcastEpisodeAI, bool, error) {
 	st, err := m.Store.GetAISettings(ctx)
 	if err != nil {
 		return nil, false, err
@@ -160,24 +166,29 @@ func (m *Manager) EnqueueTranscribe(ctx context.Context, episodeID string, autoS
 		return existing, false, nil
 	}
 	if existing != nil && existing.TranscriptStatus == "completed" && !force {
+		if autoTranslate && strings.TrimSpace(st.LLMAPIKey) != "" && existing.TranslationStatus != "completed" && existing.TranslationStatus != "queued" && existing.TranslationStatus != "processing" {
+			_, _, _ = m.EnqueueTranslate(ctx, episodeID, "", false)
+		}
 		if autoSummarize && strings.TrimSpace(st.LLMAPIKey) != "" && existing.SummaryStatus != "completed" && existing.SummaryStatus != "queued" && existing.SummaryStatus != "processing" {
 			return m.EnqueueSummarize(ctx, episodeID, false)
 		}
-		return existing, false, nil
+		cur, _ := m.Store.GetPodcastEpisodeAI(ctx, episodeID)
+		return cur, false, nil
 	}
 
+	key := jobKey(episodeID, "transcribe")
 	m.mu.Lock()
-	if m.queuedSet[episodeID] || m.activeJobs[episodeID] != nil {
+	if m.queuedSet[key] || m.activeJobs[key] != nil {
 		m.mu.Unlock()
 		cur, _ := m.Store.GetPodcastEpisodeAI(ctx, episodeID)
 		return cur, false, nil
 	}
-	m.queuedSet[episodeID] = true
+	m.queuedSet[key] = true
 	m.mu.Unlock()
 
 	if err := m.Store.UpsertPodcastEpisodeAITranscriptState(ctx, episodeID, ep.PodcastID, "queued", "queued", ""); err != nil {
 		m.mu.Lock()
-		delete(m.queuedSet, episodeID)
+		delete(m.queuedSet, key)
 		m.mu.Unlock()
 		return nil, false, err
 	}
@@ -186,12 +197,13 @@ func (m *Manager) EnqueueTranscribe(ctx context.Context, episodeID string, autoS
 		episodeID:     episodeID,
 		kind:          "transcribe",
 		autoSummarize: autoSummarize,
+		autoTranslate: autoTranslate,
 	}
 	select {
 	case m.queueCh <- job:
 	default:
 		m.mu.Lock()
-		delete(m.queuedSet, episodeID)
+		delete(m.queuedSet, key)
 		m.mu.Unlock()
 		_ = m.Store.UpsertPodcastEpisodeAITranscriptState(ctx, episodeID, ep.PodcastID, "failed", "", "AI 任务队列已满，请稍后再试")
 		return nil, false, fmt.Errorf("AI 任务队列已满，请稍后再试")
@@ -235,17 +247,18 @@ func (m *Manager) EnqueueSummarize(ctx context.Context, episodeID string, force 
 		return existing, false, nil
 	}
 
+	key := jobKey(episodeID, "summarize")
 	m.mu.Lock()
-	if m.queuedSet[episodeID] || m.activeJobs[episodeID] != nil {
+	if m.queuedSet[key] || m.activeJobs[key] != nil {
 		m.mu.Unlock()
 		return existing, false, nil
 	}
-	m.queuedSet[episodeID] = true
+	m.queuedSet[key] = true
 	m.mu.Unlock()
 
 	if err := m.Store.UpdatePodcastEpisodeAISummaryState(ctx, episodeID, ep.PodcastID, "queued", ""); err != nil {
 		m.mu.Lock()
-		delete(m.queuedSet, episodeID)
+		delete(m.queuedSet, key)
 		m.mu.Unlock()
 		return nil, false, err
 	}
@@ -258,7 +271,7 @@ func (m *Manager) EnqueueSummarize(ctx context.Context, episodeID string, force 
 	case m.queueCh <- job:
 	default:
 		m.mu.Lock()
-		delete(m.queuedSet, episodeID)
+		delete(m.queuedSet, key)
 		m.mu.Unlock()
 		_ = m.Store.UpdatePodcastEpisodeAISummaryState(ctx, episodeID, ep.PodcastID, "failed", "AI 任务队列已满，请稍后再试")
 		return nil, false, fmt.Errorf("AI 任务队列已满，请稍后再试")
@@ -268,11 +281,88 @@ func (m *Manager) EnqueueSummarize(ctx context.Context, episodeID string, force 
 	return updated, true, err
 }
 
-func (m *Manager) CancelAndDelete(ctx context.Context, episodeID string) error {
+func (m *Manager) EnqueueTranslate(ctx context.Context, episodeID, targetLang string, force bool) (*db.PodcastEpisodeAI, bool, error) {
+	st, err := m.Store.GetAISettings(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	if !st.Enabled {
+		return nil, false, fmt.Errorf("AI 功能尚未开启，请先前往「系统设置」启用")
+	}
+	if strings.TrimSpace(st.LLMAPIKey) == "" {
+		return nil, false, fmt.Errorf("请先在「系统设置」配置 LLM API Key")
+	}
+
+	ep, err := m.Store.GetPodcastEpisodeByID(ctx, episodeID, "")
+	if err != nil {
+		return nil, false, err
+	}
+	if ep == nil {
+		return nil, false, fmt.Errorf("播客单集不存在")
+	}
+
+	existing, err := m.Store.GetPodcastEpisodeAI(ctx, episodeID)
+	if err != nil {
+		return nil, false, err
+	}
+	if existing == nil || existing.TranscriptStatus != "completed" || len(existing.Segments) == 0 {
+		return nil, false, fmt.Errorf("请先完成单集转写后再生成双语翻译")
+	}
+	if existing.TranslationStatus == "queued" || existing.TranslationStatus == "processing" {
+		return existing, false, nil
+	}
+	if existing.TranslationStatus == "completed" && !force {
+		return existing, false, nil
+	}
+
+	resolvedLang := resolveTargetLanguage(targetLang, st.SummaryLanguage)
+	key := jobKey(episodeID, "translate")
 	m.mu.Lock()
-	delete(m.queuedSet, episodeID)
-	if cancel, ok := m.activeJobs[episodeID]; ok && cancel != nil {
-		cancel()
+	if m.queuedSet[key] || m.activeJobs[key] != nil {
+		m.mu.Unlock()
+		return existing, false, nil
+	}
+	m.queuedSet[key] = true
+	m.mu.Unlock()
+
+	if err := m.Store.UpdatePodcastEpisodeAITranslationState(ctx, episodeID, ep.PodcastID, "queued", resolvedLang, ""); err != nil {
+		m.mu.Lock()
+		delete(m.queuedSet, key)
+		m.mu.Unlock()
+		return nil, false, err
+	}
+
+	job := aiJob{
+		episodeID:  episodeID,
+		kind:       "translate",
+		targetLang: resolvedLang,
+	}
+	select {
+	case m.queueCh <- job:
+	default:
+		m.mu.Lock()
+		delete(m.queuedSet, key)
+		m.mu.Unlock()
+		_ = m.Store.UpdatePodcastEpisodeAITranslationState(ctx, episodeID, ep.PodcastID, "failed", resolvedLang, "AI 任务队列已满，请稍后再试")
+		return nil, false, fmt.Errorf("AI 任务队列已满，请稍后再试")
+	}
+
+	updated, err := m.Store.GetPodcastEpisodeAI(ctx, episodeID)
+	return updated, true, err
+}
+
+func (m *Manager) CancelAndDelete(ctx context.Context, episodeID string) error {
+	prefix := episodeID + ":"
+	m.mu.Lock()
+	for k := range m.queuedSet {
+		if strings.HasPrefix(k, prefix) {
+			delete(m.queuedSet, k)
+		}
+	}
+	for k, cancel := range m.activeJobs {
+		if strings.HasPrefix(k, prefix) && cancel != nil {
+			cancel()
+		}
 	}
 	m.mu.Unlock()
 
@@ -280,33 +370,36 @@ func (m *Manager) CancelAndDelete(ctx context.Context, episodeID string) error {
 }
 
 func (m *Manager) runJob(job aiJob) {
+	key := jobKey(job.episodeID, job.kind)
 	jobCtx, cancel := context.WithCancel(m.BaseCtx)
 	m.mu.Lock()
-	if !m.queuedSet[job.episodeID] {
+	if !m.queuedSet[key] {
 		m.mu.Unlock()
 		cancel()
 		return
 	}
-	delete(m.queuedSet, job.episodeID)
-	m.activeJobs[job.episodeID] = cancel
+	delete(m.queuedSet, key)
+	m.activeJobs[key] = cancel
 	m.mu.Unlock()
 
 	defer func() {
 		cancel()
 		m.mu.Lock()
-		delete(m.activeJobs, job.episodeID)
+		delete(m.activeJobs, key)
 		m.mu.Unlock()
 	}()
 
 	switch job.kind {
 	case "transcribe":
-		m.executeTranscribeJob(jobCtx, job.episodeID, job.autoSummarize)
+		m.executeTranscribeJob(jobCtx, job.episodeID, job.autoSummarize, job.autoTranslate)
 	case "summarize":
 		m.executeSummarizeJob(jobCtx, job.episodeID)
+	case "translate":
+		m.executeTranslateJob(jobCtx, job.episodeID, job.targetLang)
 	}
 }
 
-func (m *Manager) executeTranscribeJob(ctx context.Context, episodeID string, autoSummarize bool) {
+func (m *Manager) executeTranscribeJob(ctx context.Context, episodeID string, autoSummarize, autoTranslate bool) {
 	ep, err := m.Store.GetPodcastEpisodeByID(ctx, episodeID, "")
 	if err != nil || ep == nil {
 		return
@@ -373,8 +466,59 @@ func (m *Manager) executeTranscribeJob(ctx context.Context, episodeID string, au
 		return
 	}
 
+	if autoTranslate && strings.TrimSpace(st.LLMAPIKey) != "" {
+		m.executeTranslateJob(ctx, episodeID, "")
+	}
 	if autoSummarize && strings.TrimSpace(st.LLMAPIKey) != "" {
 		m.executeSummarizeJob(ctx, episodeID)
+	}
+}
+
+func (m *Manager) executeTranslateJob(ctx context.Context, episodeID, targetLang string) {
+	ep, err := m.Store.GetPodcastEpisodeByID(ctx, episodeID, "")
+	if err != nil || ep == nil {
+		return
+	}
+	aiRec, err := m.Store.GetPodcastEpisodeAI(ctx, episodeID)
+	if err != nil || aiRec == nil {
+		return
+	}
+	st, err := m.Store.GetAISettings(ctx)
+	if err != nil {
+		_ = m.Store.UpdatePodcastEpisodeAITranslationState(m.BaseCtx, episodeID, ep.PodcastID, "failed", targetLang, err.Error())
+		return
+	}
+	resolvedLang := resolveTargetLanguage(targetLang, st.SummaryLanguage)
+	if !st.Enabled || strings.TrimSpace(st.LLMAPIKey) == "" {
+		_ = m.Store.UpdatePodcastEpisodeAITranslationState(m.BaseCtx, episodeID, ep.PodcastID, "failed", resolvedLang, "AI 未启用或未配置 LLM Key")
+		return
+	}
+
+	_ = m.Store.UpdatePodcastEpisodeAITranslationState(ctx, episodeID, ep.PodcastID, "processing", resolvedLang, "")
+
+	llmCtx, llmCancel := context.WithTimeout(ctx, asrTotalTimeout)
+	defer llmCancel()
+	httpClient := m.buildHTTPClient(llmCtx, st.UseProxy, llmTotalTimeout, llmTotalTimeout)
+
+	translations, err := translateSegments(llmCtx, httpClient, st, ep, ep.PodcastTitle, aiRec.Segments, resolvedLang)
+	if err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		log.Printf("AI 双语翻译失败 [%s]: %v", ep.Title, err)
+		_ = m.Store.UpdatePodcastEpisodeAITranslationState(m.BaseCtx, episodeID, ep.PodcastID, "failed", resolvedLang, err.Error())
+		return
+	}
+
+	if err := m.Store.SavePodcastEpisodeAITranslationResult(
+		m.BaseCtx,
+		episodeID,
+		ep.PodcastID,
+		st.LLMModel,
+		resolvedLang,
+		translations,
+	); err != nil {
+		_ = m.Store.UpdatePodcastEpisodeAITranslationState(m.BaseCtx, episodeID, ep.PodcastID, "failed", resolvedLang, err.Error())
 	}
 }
 

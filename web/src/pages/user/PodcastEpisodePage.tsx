@@ -6,6 +6,7 @@ import {
   Download,
   Edit3,
   FileText,
+  Languages,
   Loader2,
   Pause,
   Play,
@@ -66,8 +67,10 @@ function renderStageLabel(ai: PodcastEpisodeAI | null) {
         return '正在处理语音转写...'
     }
   }
-  if (ai.summaryStatus === 'queued') return '转写完成，排队生成章节摘要...'
+  if (ai.summaryStatus === 'queued') return '排队生成章节摘要...'
   if (ai.summaryStatus === 'processing') return '正在调用大模型提炼章节大纲与核心要点...'
+  if (ai.translationStatus === 'queued') return '排队生成双语逐句译文...'
+  if (ai.translationStatus === 'processing') return '正在上下文批量翻译逐字稿，请稍候...'
   return ''
 }
 
@@ -95,6 +98,9 @@ export function PodcastEpisodePage({
   const [speakerFilter, setSpeakerFilter] = useState<string>('all')
   const [autoScroll, setAutoScroll] = useState(true)
   const [showNotes, setShowNotes] = useState(false)
+  const [displayMode, setDisplayMode] = useState<'original' | 'translated' | 'bilingual'>('original')
+  const [userPickedDisplayMode, setUserPickedDisplayMode] = useState(false)
+  const [mobileTab, setMobileTab] = useState<'transcript' | 'summary'>('transcript')
 
   const [editingSpeakers, setEditingSpeakers] = useState(false)
   const [speakerDraft, setSpeakerDraft] = useState<Record<string, string>>({})
@@ -124,6 +130,13 @@ export function PodcastEpisodePage({
       setEpisode(res.episode)
       setAI(res.ai)
       setCaps(res.capabilities)
+      if (!userPickedDisplayMode) {
+        if (res.ai?.translationStatus === 'completed') {
+          setDisplayMode('bilingual')
+        } else {
+          setDisplayMode('original')
+        }
+      }
       if (res.ai?.speakerNames && !editingSpeakers) {
         setSpeakerDraft(res.ai.speakerNames)
       }
@@ -140,6 +153,7 @@ export function PodcastEpisodePage({
 
   useEffect(() => {
     lastScrolledSegIdRef.current = -1
+    setUserPickedDisplayMode(false)
     void loadData(false)
   }, [episodeId])
 
@@ -147,7 +161,9 @@ export function PodcastEpisodePage({
     ai?.transcriptStatus === 'queued' ||
     ai?.transcriptStatus === 'processing' ||
     ai?.summaryStatus === 'queued' ||
-    ai?.summaryStatus === 'processing'
+    ai?.summaryStatus === 'processing' ||
+    ai?.translationStatus === 'queued' ||
+    ai?.translationStatus === 'processing'
 
   useEffect(() => {
     if (!isJobRunning) return
@@ -187,8 +203,10 @@ export function PodcastEpisodePage({
       if (speakerFilter !== 'all' && seg.speaker !== speakerFilter) {
         return false
       }
-      if (kw && !seg.text.toLowerCase().includes(kw)) {
-        return false
+      if (kw) {
+        const hitOrig = seg.text.toLowerCase().includes(kw)
+        const hitTrans = (seg.translatedText || '').toLowerCase().includes(kw)
+        if (!hitOrig && !hitTrans) return false
       }
       return true
     })
@@ -239,16 +257,34 @@ export function PodcastEpisodePage({
     }
   }
 
-  const handleTranscribe = async (autoSummarize: boolean, force: boolean) => {
+  const handleTranscribe = async (autoSummarize: boolean, autoTranslate: boolean, force: boolean) => {
     setBusyAction('transcribe')
     setErr('')
     setMsg('')
     try {
-      const res = await api.transcribePodcastEpisode(episodeId, { autoSummarize, force })
+      const res = await api.transcribePodcastEpisode(episodeId, { autoSummarize, autoTranslate, force })
       setAI(res.ai)
       setMsg(res.started ? '已提交 AI 转写任务，后台正在处理' : '任务已在处理中')
     } catch (e) {
       setErr(e instanceof Error ? e.message : '启动转写失败')
+    } finally {
+      setBusyAction('')
+    }
+  }
+
+  const handleTranslate = async (force: boolean) => {
+    setBusyAction('translate')
+    setErr('')
+    setMsg('')
+    try {
+      const res = await api.translatePodcastEpisode(episodeId, { force })
+      setAI(res.ai)
+      if (!userPickedDisplayMode) {
+        setDisplayMode('bilingual')
+      }
+      setMsg(res.started ? '已提交 AI 逐句双语翻译任务' : '翻译任务已在处理中')
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '启动翻译失败')
     } finally {
       setBusyAction('')
     }
@@ -332,6 +368,9 @@ export function PodcastEpisodePage({
       for (const seg of ai.segments) {
         const spk = seg.speaker ? ` **${speakerDisplayName(seg.speaker)}**:` : ''
         lines.push(`- [${formatDuration(seg.startSec)}]${spk} ${seg.text}`)
+        if (seg.translatedText) {
+          lines.push(`  > ${seg.translatedText}`)
+        }
       }
     }
 
@@ -368,6 +407,7 @@ export function PodcastEpisodePage({
 
   const transcriptReady = ai?.transcriptStatus === 'completed'
   const summaryReady = ai?.summaryStatus === 'completed'
+  const translationReady = ai?.translationStatus === 'completed'
   const stageText = renderStageLabel(ai)
 
   return (
@@ -459,17 +499,17 @@ export function PodcastEpisodePage({
                     <button
                       type="button"
                       disabled={busyAction !== ''}
-                      onClick={() => void handleTranscribe(true, false)}
+                      onClick={() => void handleTranscribe(true, caps.llmConfigured, false)}
                       className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-2 font-medium text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
                     >
                       <Sparkles className="h-3.5 w-3.5" />
-                      <span>{caps.llmConfigured ? 'AI 转写并生成摘要' : '开始 AI 转写'}</span>
+                      <span>{caps.llmConfigured ? 'AI 转写 · 双语 · 摘要' : '开始 AI 转写'}</span>
                     </button>
                     {caps.llmConfigured && (
                       <button
                         type="button"
                         disabled={busyAction !== ''}
-                        onClick={() => void handleTranscribe(false, false)}
+                        onClick={() => void handleTranscribe(false, false, false)}
                         className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-slate-300 hover:bg-white/10 disabled:opacity-50"
                       >
                         <span>仅转写</span>
@@ -482,17 +522,28 @@ export function PodcastEpisodePage({
                       <button
                         type="button"
                         disabled={busyAction !== ''}
-                        onClick={() => void handleSummarize(summaryReady)}
+                        onClick={() => void handleTranslate(translationReady)}
                         className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-2 font-medium text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
                       >
-                        <Sparkles className="h-3.5 w-3.5" />
+                        <Languages className="h-3.5 w-3.5" />
+                        <span>{translationReady ? '重新翻译' : 'AI 翻译'}</span>
+                      </button>
+                    )}
+                    {caps.llmConfigured && (
+                      <button
+                        type="button"
+                        disabled={busyAction !== ''}
+                        onClick={() => void handleSummarize(summaryReady)}
+                        className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 py-2 font-medium text-slate-200 hover:bg-white/10 disabled:opacity-50"
+                      >
+                        <Sparkles className="h-3.5 w-3.5 text-amber-300" />
                         <span>{summaryReady ? '重新生成摘要' : '生成 AI 章节摘要'}</span>
                       </button>
                     )}
                     <button
                       type="button"
                       disabled={busyAction !== ''}
-                      onClick={() => void handleTranscribe(caps.llmConfigured, true)}
+                      onClick={() => void handleTranscribe(caps.llmConfigured, translationReady, true)}
                       className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-slate-300 hover:bg-white/10 disabled:opacity-50"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
@@ -584,11 +635,42 @@ export function PodcastEpisodePage({
           摘要失败：{ai.summaryError}
         </div>
       )}
+      {ai?.translationStatus === 'failed' && ai.translationError && (
+        <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-300">
+          翻译失败：{ai.translationError}
+        </div>
+      )}
+
+      {/* Mobile Tab Switcher (翻译 / 总结) */}
+      <div className="flex items-center gap-2 lg:hidden">
+        <button
+          type="button"
+          onClick={() => setMobileTab('transcript')}
+          className={`flex-1 cursor-pointer rounded-xl py-2 text-xs font-semibold transition ${
+            mobileTab === 'transcript'
+              ? 'bg-amber-500 text-slate-950'
+              : 'border border-white/10 bg-[#141923] text-slate-300'
+          }`}
+        >
+          翻译与逐字稿
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobileTab('summary')}
+          className={`flex-1 cursor-pointer rounded-xl py-2 text-xs font-semibold transition ${
+            mobileTab === 'summary'
+              ? 'bg-amber-500 text-slate-950'
+              : 'border border-white/10 bg-[#141923] text-slate-300'
+          }`}
+        >
+          AI 总结与章节
+        </button>
+      </div>
 
       {/* Main Split Workspace */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Left: Summary & Chapters */}
-        <div className="space-y-4 lg:col-span-5">
+        <div className={`space-y-4 lg:col-span-5 ${mobileTab === 'summary' ? 'block' : 'hidden lg:block'}`}>
           <div className="rounded-2xl border border-white/8 bg-[#141923] p-5 space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-sm font-semibold text-white">
@@ -704,22 +786,61 @@ export function PodcastEpisodePage({
           )}
         </div>
 
-        {/* Right: Timestamped Speaker Transcript */}
-        <div className="lg:col-span-7">
+        {/* Right: Timestamped Speaker Transcript & Bilingual */}
+        <div className={`lg:col-span-7 ${mobileTab === 'transcript' ? 'block' : 'hidden lg:block'}`}>
           <div className="rounded-2xl border border-white/8 bg-[#141923] p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm font-semibold text-white">
+              <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-white">
                 <Users className="h-4 w-4 text-amber-400" />
-                <span>带时间戳逐字稿</span>
+                <span>双语逐字稿</span>
                 {transcriptReady && ai?.segments && (
                   <span className="rounded bg-white/8 px-2 py-0.5 text-[11px] text-slate-400">
-                    {filteredSegments.length} / {ai.segments.length} 段
+                    {filteredSegments.length} / {ai.segments.length} 句
                   </span>
+                )}
+                {transcriptReady && (
+                  <div className="inline-flex rounded-full border border-white/10 bg-black/40 p-0.5 text-[11px] font-medium">
+                    {(
+                      [
+                        { id: 'original', label: '原文' },
+                        { id: 'translated', label: '译文' },
+                        { id: 'bilingual', label: '双语' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setDisplayMode(opt.id)
+                          setUserPickedDisplayMode(true)
+                        }}
+                        className={`cursor-pointer rounded-full px-2.5 py-0.5 transition ${
+                          displayMode === opt.id
+                            ? 'bg-amber-500 text-slate-950 font-semibold'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
                 )}
               </div>
 
               {transcriptReady && (
                 <div className="flex flex-wrap items-center gap-2 text-xs">
+                  {caps?.enabled && caps.llmConfigured && !translationReady && !isJobRunning && (
+                    <button
+                      type="button"
+                      disabled={busyAction !== ''}
+                      onClick={() => void handleTranslate(false)}
+                      className="flex cursor-pointer items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
+                    >
+                      <Languages className="h-3 w-3" />
+                      <span>生成译文</span>
+                    </button>
+                  )}
+
                   <label className="flex cursor-pointer items-center gap-1.5 text-slate-300">
                     <input
                       type="checkbox"
@@ -845,33 +966,36 @@ export function PodcastEpisodePage({
                 没有匹配当前搜索或说话人筛选的段落
               </div>
             ) : (
-              <div className="sh-scroll max-h-[68vh] space-y-2 pr-1">
+              <div className="sh-scroll max-h-[68vh] space-y-1.5 pr-1">
                 {filteredSegments.map((seg) => {
                   const active = seg.id === activeSegmentId
+                  const showOrig = displayMode === 'original' || displayMode === 'bilingual' || !seg.translatedText
+                  const showTrans =
+                    (displayMode === 'translated' || displayMode === 'bilingual') && !!seg.translatedText
                   return (
                     <div
                       key={seg.id}
                       ref={active ? activeSegRef : undefined}
                       onClick={() => void jumpAndPlay(seg.startSec)}
-                      className={`group cursor-pointer rounded-xl border p-3 transition ${
+                      className={`group flex cursor-pointer items-start gap-3 rounded-xl border px-3 py-2.5 transition ${
                         active
-                          ? 'border-amber-500/50 bg-amber-500/12'
-                          : 'border-white/5 bg-black/20 hover:border-white/15 hover:bg-white/5'
+                          ? 'border-amber-500/45 bg-amber-500/12'
+                          : 'border-transparent hover:border-white/10 hover:bg-white/5'
                       }`}
                     >
-                      <div className="mb-1 flex flex-wrap items-center gap-2">
+                      <div className="flex w-14 shrink-0 flex-col items-start gap-1 pt-0.5">
                         <span
-                          className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                          className={`rounded px-1.5 py-0.5 font-mono text-[11px] tabular-nums ${
                             active
                               ? 'bg-amber-500 text-slate-950 font-semibold'
-                              : 'bg-white/8 text-amber-300 group-hover:bg-amber-500/20'
+                              : 'text-slate-400 group-hover:text-amber-300'
                           }`}
                         >
                           {formatDuration(seg.startSec)}
                         </span>
                         {seg.speaker && (
                           <span
-                            className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${speakerColorClass(
+                            className={`max-w-full truncate rounded border px-1 py-0.2 text-[9px] font-medium ${speakerColorClass(
                               seg.speaker,
                             )}`}
                           >
@@ -879,9 +1003,19 @@ export function PodcastEpisodePage({
                           </span>
                         )}
                       </div>
-                      <p className="text-xs leading-relaxed text-slate-200">
-                        {highlightText(seg.text, searchQuery)}
-                      </p>
+
+                      <div className="min-w-0 flex-1 space-y-1">
+                        {showOrig && (
+                          <p className="text-[13px] leading-relaxed text-slate-100">
+                            {highlightText(seg.text, searchQuery)}
+                          </p>
+                        )}
+                        {showTrans && (
+                          <p className="text-xs leading-relaxed text-amber-300/90">
+                            {highlightText(seg.translatedText || '', searchQuery)}
+                          </p>
+                        )}
+                      </div>
                     </div>
                   )
                 })}

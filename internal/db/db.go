@@ -301,6 +301,12 @@ func (s *Store) migrate(ctx context.Context) error {
 			key_points_json TEXT NOT NULL DEFAULT '[]',
 			chapters_json TEXT NOT NULL DEFAULT '[]',
 			summarized_at INTEGER NOT NULL DEFAULT 0,
+			translation_status TEXT NOT NULL DEFAULT 'none',
+			translation_error TEXT NOT NULL DEFAULT '',
+			translation_model TEXT NOT NULL DEFAULT '',
+			translation_target_lang TEXT NOT NULL DEFAULT '',
+			translations_json TEXT NOT NULL DEFAULT '{}',
+			translated_at INTEGER NOT NULL DEFAULT 0,
 			created_at INTEGER NOT NULL,
 			updated_at INTEGER NOT NULL,
 			FOREIGN KEY(podcast_id) REFERENCES podcasts(id) ON DELETE CASCADE,
@@ -313,6 +319,54 @@ func (s *Store) migrate(ctx context.Context) error {
 	for _, stmt := range stmts {
 		if _, err := s.DB.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("migrate stmt failed: %w", err)
+		}
+	}
+	if err := s.ensurePodcastEpisodeAIColumns(ctx); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *Store) ensurePodcastEpisodeAIColumns(ctx context.Context) error {
+	rows, err := s.DB.QueryContext(ctx, `PRAGMA table_info(podcast_episode_ai)`)
+	if err != nil {
+		return fmt.Errorf("inspect podcast_episode_ai columns: %w", err)
+	}
+	existing := make(map[string]bool)
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull int
+		var dflt sql.NullString
+		var pk int
+		if scanErr := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); scanErr != nil {
+			_ = rows.Close()
+			return scanErr
+		}
+		existing[strings.ToLower(strings.TrimSpace(name))] = true
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+
+	addCols := []struct {
+		name string
+		ddl  string
+	}{
+		{"translation_status", `ALTER TABLE podcast_episode_ai ADD COLUMN translation_status TEXT NOT NULL DEFAULT 'none'`},
+		{"translation_error", `ALTER TABLE podcast_episode_ai ADD COLUMN translation_error TEXT NOT NULL DEFAULT ''`},
+		{"translation_model", `ALTER TABLE podcast_episode_ai ADD COLUMN translation_model TEXT NOT NULL DEFAULT ''`},
+		{"translation_target_lang", `ALTER TABLE podcast_episode_ai ADD COLUMN translation_target_lang TEXT NOT NULL DEFAULT ''`},
+		{"translations_json", `ALTER TABLE podcast_episode_ai ADD COLUMN translations_json TEXT NOT NULL DEFAULT '{}'`},
+		{"translated_at", `ALTER TABLE podcast_episode_ai ADD COLUMN translated_at INTEGER NOT NULL DEFAULT 0`},
+	}
+	for _, col := range addCols {
+		if !existing[col.name] {
+			if _, err := s.DB.ExecContext(ctx, col.ddl); err != nil {
+				return fmt.Errorf("alter podcast_episode_ai add %s: %w", col.name, err)
+			}
 		}
 	}
 	return nil

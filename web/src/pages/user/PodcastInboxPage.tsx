@@ -163,10 +163,17 @@ export function PodcastInboxPage({
                     ) : (ep.aiTranscriptStatus === 'queued' ||
                         ep.aiTranscriptStatus === 'processing' ||
                         ep.aiSummaryStatus === 'queued' ||
-                        ep.aiSummaryStatus === 'processing') && (
+                        ep.aiSummaryStatus === 'processing' ||
+                        ep.aiTranslationStatus === 'queued' ||
+                        ep.aiTranslationStatus === 'processing') && (
                       <span className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-300">
                         <Loader2 className="h-2.5 w-2.5 animate-spin" />
                         AI 处理中
+                      </span>
+                    )}
+                    {ep.aiTranslationStatus === 'completed' && (
+                      <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                        双语
                       </span>
                     )}
                   </div>

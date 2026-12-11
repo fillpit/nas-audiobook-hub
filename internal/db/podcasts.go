@@ -67,9 +67,10 @@ func scanPodcastEpisodeWithMeta(scanner interface{ Scan(dest ...any) error }, wi
 		prSpeed    sql.NullFloat64
 		prFin      sql.NullInt64
 		prPlayedAt sql.NullInt64
-		prUpdAt    sql.NullInt64
-		aiTrStatus sql.NullString
-		aiSmStatus sql.NullString
+		prUpdAt     sql.NullInt64
+		aiTrStatus  sql.NullString
+		aiSmStatus  sql.NullString
+		aiTrlStatus sql.NullString
 	)
 	err := scanner.Scan(
 		&ep.ID, &ep.PodcastID, &ep.GUID, &ep.Title, &ep.Subtitle, &ep.Summary, &ep.DescriptionHTML, &ep.Link,
@@ -79,7 +80,7 @@ func scanPodcastEpisodeWithMeta(scanner interface{ Scan(dest ...any) error }, wi
 		&ep.CreatedAt, &ep.UpdatedAt,
 		&podTitle, &podAuthor, &podCoverID,
 		&prUser, &prPodID, &prEpID, &prPos, &prDur, &prRatio, &prSpeed, &prFin, &prPlayedAt, &prUpdAt,
-		&aiTrStatus, &aiSmStatus,
+		&aiTrStatus, &aiSmStatus, &aiTrlStatus,
 	)
 	if err != nil {
 		return ep, err
@@ -90,6 +91,7 @@ func scanPodcastEpisodeWithMeta(scanner interface{ Scan(dest ...any) error }, wi
 	ep.PodcastCoverID = podCoverID.String
 	ep.AITranscriptStatus = aiTrStatus.String
 	ep.AISummaryStatus = aiSmStatus.String
+	ep.AITranslationStatus = aiTrlStatus.String
 	if prEpID.Valid && prEpID.String != "" {
 		ep.Progress = &PodcastProgress{
 			Username:      prUser.String,
@@ -418,7 +420,7 @@ func (s *Store) GetPodcastEpisodeByID(ctx context.Context, id, username string) 
 		p.title, p.author, p.cover_art_id,
 		pp.username, pp.podcast_id, pp.episode_id, pp.position_sec, pp.duration_sec,
 		pp.progress_ratio, pp.playback_speed, pp.is_finished, pp.last_played_at, pp.updated_at,
-		ai.transcript_status, ai.summary_status
+		ai.transcript_status, ai.summary_status, ai.translation_status
 		FROM podcast_episodes pe
 		JOIN podcasts p ON p.id = pe.podcast_id
 		LEFT JOIN podcast_progress pp ON pp.episode_id = pe.id AND pp.username = ?
@@ -485,7 +487,7 @@ func (s *Store) ListPodcastEpisodes(ctx context.Context, podcastID, username str
 		p.title, p.author, p.cover_art_id,
 		pp.username, pp.podcast_id, pp.episode_id, pp.position_sec, pp.duration_sec,
 		pp.progress_ratio, pp.playback_speed, pp.is_finished, pp.last_played_at, pp.updated_at,
-		ai.transcript_status, ai.summary_status
+		ai.transcript_status, ai.summary_status, ai.translation_status
 		FROM podcast_episodes pe
 		JOIN podcasts p ON p.id = pe.podcast_id
 		LEFT JOIN podcast_progress pp ON pp.episode_id = pe.id AND pp.username = ?
@@ -546,7 +548,7 @@ func (s *Store) ListLatestPodcastEpisodes(ctx context.Context, username string, 
 		p.title, p.author, p.cover_art_id,
 		pp.username, pp.podcast_id, pp.episode_id, pp.position_sec, pp.duration_sec,
 		pp.progress_ratio, pp.playback_speed, pp.is_finished, pp.last_played_at, pp.updated_at,
-		ai.transcript_status, ai.summary_status
+		ai.transcript_status, ai.summary_status, ai.translation_status
 		FROM podcast_episodes pe
 		JOIN podcasts p ON p.id = pe.podcast_id
 		LEFT JOIN podcast_progress pp ON pp.episode_id = pe.id AND pp.username = ?
@@ -579,7 +581,7 @@ func (s *Store) ListInProgressPodcastEpisodes(ctx context.Context, username stri
 		p.title, p.author, p.cover_art_id,
 		pp.username, pp.podcast_id, pp.episode_id, pp.position_sec, pp.duration_sec,
 		pp.progress_ratio, pp.playback_speed, pp.is_finished, pp.last_played_at, pp.updated_at,
-		ai.transcript_status, ai.summary_status
+		ai.transcript_status, ai.summary_status, ai.translation_status
 		FROM podcast_progress pp
 		JOIN podcast_episodes pe ON pe.id = pp.episode_id
 		JOIN podcasts p ON p.id = pe.podcast_id
