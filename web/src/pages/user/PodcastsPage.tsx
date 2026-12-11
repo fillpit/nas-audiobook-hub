@@ -113,7 +113,7 @@ export function PodcastsPage({
         <div>
           <h2 className="text-2xl font-bold text-white">播客订阅</h2>
           <p className="mt-1 text-xs text-slate-400">
-            订阅 RSS / Apple Podcasts 并自动归档到本地 NAS，远端下架也能永久收听
+            订阅 RSS / 小宇宙 / Apple Podcasts / Spotify / YouTube 等多平台播客并归档到本地 NAS，远端下架也能永久收听
           </p>
         </div>
 
@@ -263,7 +263,7 @@ export function PodcastsPage({
           <Radio className="mb-3 h-10 w-10 text-slate-600" />
           <div className="text-sm font-medium text-slate-300">尚未订阅任何播客</div>
           <p className="mt-1 text-xs text-slate-500">
-            点击右上角「添加播客」搜索节目、粘贴 RSS / Apple Podcasts 链接，或导入 OPML
+            点击右上角「添加播客」搜索节目、粘贴小宇宙/Apple/Spotify/Overcast/YouTube 等多平台链接，或导入 OPML
           </p>
           <button
             type="button"

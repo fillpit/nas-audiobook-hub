@@ -407,6 +407,23 @@ export interface PodcastSearchResult {
   episodeCount: number
   country: string
   collectionViewUrl: string
+  source?: string
+  sourceLabel?: string
+  resolvedFrom?: string
+}
+
+export interface PodcastPlatformCapability {
+  id: string
+  name: string
+  available: boolean
+  hint?: string
+  supportsUrl: boolean
+}
+
+export interface PodcastCapabilities {
+  searchProviders: string[]
+  platforms: PodcastPlatformCapability[]
+  youtubeEnabled: boolean
 }
 
 export interface PodcastFeedPreview {
@@ -420,6 +437,8 @@ export interface PodcastFeedPreview {
   episodeCount: number
   alreadyAdded: boolean
   existingId?: string
+  source?: string
+  sourceLabel?: string
   episodes: {
     guid: string
     title: string
@@ -732,6 +751,7 @@ export const api = {
     request<BrowseDirsResult>(`/fs/dirs${path ? `?path=${encodeURIComponent(path)}` : ''}`),
 
   // Podcasts
+  podcastCapabilities: () => request<PodcastCapabilities>('/podcasts/capabilities'),
   searchPodcasts: (q: string, country = 'cn', limit = 20) =>
     request<{ items: PodcastSearchResult[] }>(
       `/podcasts/search?q=${encodeURIComponent(q)}&country=${encodeURIComponent(country)}&limit=${limit}`,

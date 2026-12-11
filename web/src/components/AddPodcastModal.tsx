@@ -1,10 +1,12 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Check, Loader2, Plus, Radio, Rss, Search, X } from 'lucide-react'
 import {
   api,
   formatDuration,
   type Podcast,
+  type PodcastCapabilities,
   type PodcastFeedPreview,
+  type PodcastPlatformCapability,
   type PodcastSearchResult,
 } from '../api/client'
 
@@ -19,6 +21,23 @@ const COUNTRIES = [
   { code: 'us', label: '美区 (US)' },
   { code: 'hk', label: '港区 (HK)' },
   { code: 'tw', label: '台区 (TW)' },
+]
+
+const FALLBACK_PLATFORMS: PodcastPlatformCapability[] = [
+  { id: 'xiaoyuzhou', name: '小宇宙', available: true, supportsUrl: true },
+  { id: 'apple_podcasts', name: 'Apple Podcasts', available: true, supportsUrl: true },
+  { id: 'spotify', name: 'Spotify', available: true, supportsUrl: true },
+  { id: 'overcast', name: 'Overcast', available: true, supportsUrl: true },
+  { id: 'pocket_casts', name: 'Pocket Casts', available: true, supportsUrl: true },
+  { id: 'castro', name: 'Castro', available: true, supportsUrl: true },
+  { id: 'substack', name: 'Substack', available: true, supportsUrl: true },
+  { id: 'podbean', name: 'Podbean', available: true, supportsUrl: true },
+  { id: 'castbox', name: 'Castbox', available: true, supportsUrl: true },
+  { id: 'transistor', name: 'Transistor', available: true, supportsUrl: true },
+  { id: 'buzzsprout', name: 'Buzzsprout', available: true, supportsUrl: true },
+  { id: 'snipd', name: 'Snipd', available: true, supportsUrl: true },
+  { id: 'youtube', name: 'YouTube', available: true, supportsUrl: true },
+  { id: 'rss', name: 'RSS / Atom', available: true, supportsUrl: true },
 ]
 
 export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModalProps) {
@@ -43,8 +62,27 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
   const [initialDownloadCount, setInitialDownloadCount] = useState<number>(5)
   const [autoDownload, setAutoDownload] = useState(true)
   const [submitting, setSubmitting] = useState(false)
+  const [capabilities, setCapabilities] = useState<PodcastCapabilities | null>(null)
+
+  useEffect(() => {
+    if (!open) return
+    let active = true
+    api
+      .podcastCapabilities()
+      .then((cap) => {
+        if (active) setCapabilities(cap)
+      })
+      .catch(() => {
+        // Ignore capability probe error and keep fallback platform badges.
+      })
+    return () => {
+      active = false
+    }
+  }, [open])
 
   if (!open) return null
+
+  const platforms = capabilities?.platforms?.length ? capabilities.platforms : FALLBACK_PLATFORMS
 
   const runSearch = async (e?: React.FormEvent) => {
     e?.preventDefault()
@@ -159,7 +197,7 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
           >
             <span className="inline-flex items-center gap-1.5">
               <Rss className="h-3.5 w-3.5" />
-              RSS / Apple Podcasts 链接
+              多平台链接 / RSS
             </span>
           </button>
         </div>
@@ -210,7 +248,7 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
                   type="text"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="搜索播客名称、主播（支持海外与独立播客）"
+                  placeholder="搜索节目/主播，或直接粘贴小宇宙、Spotify、Apple、YouTube 等分享链接"
                   className="min-w-0 flex-1 rounded-xl border border-white/10 bg-black/30 px-3.5 py-2 text-xs text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
                 />
                 <button
@@ -232,7 +270,7 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
               <div className="space-y-2.5">
                 {searchResults.length === 0 && !searching && (
                   <div className="py-10 text-center text-xs text-slate-500">
-                    输入节目名称搜索 Apple Podcasts 公开目录（若遇海外节目无法访问，可在系统设置配置代理，或切换到 RSS 链接直连）
+                    输入节目名称搜索公开目录，或直接粘贴小宇宙、Apple Podcasts、Spotify、Overcast、Pocket Casts、Castro、Substack、Podbean、Castbox、Transistor、Buzzsprout、Snipd、YouTube 等链接与分享文案自动解析
                   </div>
                 )}
                 {searchResults.map((item) => {
@@ -255,7 +293,14 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
                         </div>
                       )}
                       <div className="min-w-0 flex-1">
-                        <div className="truncate text-sm font-semibold text-white">{item.title}</div>
+                        <div className="flex items-center gap-2">
+                          <div className="truncate text-sm font-semibold text-white">{item.title}</div>
+                          {item.sourceLabel && (
+                            <span className="shrink-0 rounded-md border border-amber-500/25 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                              {item.sourceLabel}
+                            </span>
+                          )}
+                        </div>
                         <div className="mt-0.5 truncate text-xs text-slate-400">
                           {item.author || '未知主播'}
                           {item.genre ? ` · ${item.genre}` : ''}
@@ -292,10 +337,10 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
               <form onSubmit={(e) => void runPreview(e)} className="space-y-2">
                 <div className="flex gap-2">
                   <input
-                    type="url"
+                    type="text"
                     value={feedUrl}
                     onChange={(e) => setFeedUrl(e.target.value)}
-                    placeholder="粘贴 RSS 订阅地址、自建 RSSHub 或 Apple Podcasts 节目链接"
+                    placeholder="粘贴 RSS 或小宇宙、Apple、Spotify、Overcast、Pocket Casts、Substack、YouTube 等链接/分享文案"
                     className="min-w-0 flex-1 rounded-xl border border-white/10 bg-black/30 px-3.5 py-2 text-xs text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
                   />
                   <button
@@ -308,8 +353,24 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
                   </button>
                 </div>
                 <p className="text-[11px] text-slate-500">
-                  支持标准 RSS 2.0 / Atom、Patreon / Substack 会员私密 Feed、局域网自建 RSSHub 以及 Apple Podcasts 链接自动转换。
+                  支持标准 RSS 2.0 / Atom、Patreon / Substack 私密 Feed，以及以下平台链接或整段分享文案自动解析：
                 </p>
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  {platforms.map((p) => (
+                    <span
+                      key={p.id}
+                      title={p.hint || p.name}
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] ${
+                        p.available
+                          ? 'border-white/10 bg-white/5 text-slate-300'
+                          : 'border-amber-500/25 bg-amber-500/10 text-amber-300'
+                      }`}
+                    >
+                      <span>{p.name}</span>
+                      {!p.available && <span className="text-[9px] text-amber-400">({p.hint || '需安装 yt-dlp'})</span>}
+                    </span>
+                  ))}
+                </div>
               </form>
 
               {previewErr && (
@@ -333,7 +394,14 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
                       </div>
                     )}
                     <div className="min-w-0 flex-1 space-y-1">
-                      <div className="text-base font-bold text-white">{preview.title}</div>
+                      <div className="flex items-center gap-2">
+                        <div className="truncate text-base font-bold text-white">{preview.title}</div>
+                        {preview.sourceLabel && (
+                          <span className="shrink-0 rounded-md border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-300">
+                            {preview.sourceLabel}
+                          </span>
+                        )}
+                      </div>
                       <div className="text-xs text-slate-400">
                         {preview.author || '未知主播'} · 共检测到 {preview.episodeCount} 期单集
                       </div>

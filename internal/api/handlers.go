@@ -110,6 +110,7 @@ func (s *Server) Routes() http.Handler {
 		pr.Get("/fs/dirs", s.handleBrowseDirs)
 
 		// Podcasts & archival
+		pr.Get("/podcasts/capabilities", s.handlePodcastCapabilities)
 		pr.Get("/podcasts/search", s.handlePodcastSearch)
 		pr.Post("/podcasts/preview", s.handlePodcastPreview)
 		pr.Post("/podcasts/import-opml", s.handleImportOPML)

@@ -59,6 +59,8 @@ type FeedPreview struct {
 	EpisodeCount int             `json:"episodeCount"`
 	AlreadyAdded bool            `json:"alreadyAdded"`
 	ExistingID   string          `json:"existingId,omitempty"`
+	Source       string          `json:"source,omitempty"`
+	SourceLabel  string          `json:"sourceLabel,omitempty"`
 	Episodes     []ParsedEpisode `json:"episodes"`
 }
 
@@ -281,15 +283,22 @@ func (t *uaTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return t.base.RoundTrip(cloned)
 }
 
+func (m *Manager) podcastProxyURL(ctx context.Context) string {
+	if m.Store != nil {
+		if st, err := m.Store.GetRuntimeSettings(ctx); err == nil {
+			return strings.TrimSpace(st.PodcastProxyURL)
+		}
+	}
+	return ""
+}
+
 // BuildHTTPClient constructs an HTTP client respecting runtime PodcastProxyURL settings.
 // If totalTimeout is 0, no overall request timeout is set (suitable for long audio streams).
 func (m *Manager) BuildHTTPClient(ctx context.Context, totalTimeout time.Duration) *http.Client {
 	proxyFunc := http.ProxyFromEnvironment
-	if m.Store != nil {
-		if st, err := m.Store.GetRuntimeSettings(ctx); err == nil && strings.TrimSpace(st.PodcastProxyURL) != "" {
-			if parsed, pErr := url.Parse(strings.TrimSpace(st.PodcastProxyURL)); pErr == nil {
-				proxyFunc = http.ProxyURL(parsed)
-			}
+	if proxyRaw := m.podcastProxyURL(ctx); proxyRaw != "" {
+		if parsed, pErr := url.Parse(proxyRaw); pErr == nil {
+			proxyFunc = http.ProxyURL(parsed)
 		}
 	}
 	tr := &http.Transport{
@@ -323,23 +332,65 @@ func validateHTTPURL(raw string) (string, error) {
 	return u.String(), nil
 }
 
-// Search searches Apple Podcasts directory for shows matching query.
+// Search searches Apple Podcasts directory for keywords, or resolves pasted multi-platform podcast links/share text directly.
 func (m *Manager) Search(ctx context.Context, query, country string, limit int) ([]SearchResult, error) {
 	client := m.BuildHTTPClient(ctx, feedFetchTimeout)
-	return SearchApplePodcasts(ctx, client, query, country, limit)
+	if extracted, ok := ExtractURLFromText(query); ok {
+		res, parsed, extraResults, err := m.resolveAndFetchFeedWithExtras(ctx, extracted, "", "")
+		if err != nil {
+			return nil, err
+		}
+		primary := SearchResult{
+			TrackID:           1,
+			Title:             parsed.Title,
+			Author:            parsed.Author,
+			FeedURL:           res.FeedURL,
+			ImageURL:          parsed.ImageURL,
+			Genre:             parsed.Category,
+			EpisodeCount:      len(parsed.Episodes),
+			CollectionViewURL: parsed.Link,
+			Source:            res.Platform,
+			SourceLabel:       res.PlatformLabel,
+			ResolvedFrom:      res.OriginalURL,
+		}
+		out := []SearchResult{primary}
+		seen := map[string]bool{strings.ToLower(strings.TrimSpace(res.FeedURL)): true}
+		for _, ex := range extraResults {
+			k := strings.ToLower(strings.TrimSpace(ex.FeedURL))
+			if k == "" || seen[k] {
+				continue
+			}
+			seen[k] = true
+			out = append(out, ex)
+			if len(out) >= 5 {
+				break
+			}
+		}
+		return out, nil
+	}
+	return SearchPodcastsMultiCountry(ctx, client, query, country, limit)
 }
 
-func (m *Manager) resolveAndFetchFeed(ctx context.Context, rawURL, etag, lastMod string) (resolvedURL string, parsed *ParsedFeed, newETag, newLastMod string, notModified bool, err error) {
-	cleanURL, err := validateHTTPURL(rawURL)
-	if err != nil {
-		return "", nil, "", "", false, err
-	}
+func (m *Manager) resolveAndFetchFeedWithExtras(ctx context.Context, rawURL, etag, lastMod string) (resolved *ResolvedSource, parsed *ParsedFeed, extras []SearchResult, err error) {
 	client := m.BuildHTTPClient(ctx, feedFetchTimeout)
-	resolvedURL, err = ResolveApplePodcastFeedURL(ctx, client, cleanURL)
+	resolved, err = ResolveSource(ctx, client, m.podcastProxyURL(ctx), rawURL)
 	if err != nil {
-		return "", nil, "", "", false, err
+		return nil, nil, nil, err
 	}
-	resolvedURL, err = validateHTTPURL(resolvedURL)
+	extras = resolved.ExtraResults
+	if resolved.ParsedFeed != nil {
+		sortParsedEpisodesDesc(resolved.ParsedFeed.Episodes)
+		return resolved, resolved.ParsedFeed, extras, nil
+	}
+	_, parsed, _, _, _, fetchErr := m.fetchRSSFeed(ctx, client, resolved.FeedURL, etag, lastMod)
+	if fetchErr != nil {
+		return nil, nil, nil, fetchErr
+	}
+	return resolved, parsed, extras, nil
+}
+
+func (m *Manager) fetchRSSFeed(ctx context.Context, client *http.Client, feedURL, etag, lastMod string) (resolvedURL string, parsed *ParsedFeed, newETag, newLastMod string, notModified bool, err error) {
+	resolvedURL, err = validateHTTPURL(feedURL)
 	if err != nil {
 		return "", nil, "", "", false, err
 	}
@@ -382,6 +433,20 @@ func (m *Manager) resolveAndFetchFeed(ctx context.Context, rawURL, etag, lastMod
 	return resolvedURL, parsed, strings.TrimSpace(resp.Header.Get("ETag")), strings.TrimSpace(resp.Header.Get("Last-Modified")), false, nil
 }
 
+func (m *Manager) resolveAndFetchFeed(ctx context.Context, rawURL, etag, lastMod string) (resolvedURL string, parsed *ParsedFeed, platform string, newETag, newLastMod string, notModified bool, err error) {
+	client := m.BuildHTTPClient(ctx, feedFetchTimeout)
+	res, err := ResolveSource(ctx, client, m.podcastProxyURL(ctx), rawURL)
+	if err != nil {
+		return "", nil, "", "", "", false, err
+	}
+	if res.ParsedFeed != nil {
+		sortParsedEpisodesDesc(res.ParsedFeed.Episodes)
+		return res.FeedURL, res.ParsedFeed, res.Platform, "", "", false, nil
+	}
+	resolvedURL, parsed, newETag, newLastMod, notModified, err = m.fetchRSSFeed(ctx, client, res.FeedURL, etag, lastMod)
+	return resolvedURL, parsed, res.Platform, newETag, newLastMod, notModified, err
+}
+
 func sortParsedEpisodesDesc(eps []ParsedEpisode) {
 	sort.SliceStable(eps, func(i, j int) bool {
 		if eps[i].PublishedAt != eps[j].PublishedAt {
@@ -391,9 +456,9 @@ func sortParsedEpisodesDesc(eps []ParsedEpisode) {
 	})
 }
 
-// PreviewFeed fetches and parses a feed URL (or Apple Podcasts URL) without saving it.
+// PreviewFeed fetches and parses a feed URL (or any supported podcast platform link) without saving it.
 func (m *Manager) PreviewFeed(ctx context.Context, rawURL string) (*FeedPreview, error) {
-	resolvedURL, parsed, _, _, _, err := m.resolveAndFetchFeed(ctx, rawURL, "", "")
+	resolvedURL, parsed, platform, _, _, _, err := m.resolveAndFetchFeed(ctx, rawURL, "", "")
 	if err != nil {
 		return nil, err
 	}
@@ -406,10 +471,14 @@ func (m *Manager) PreviewFeed(ctx context.Context, rawURL string) (*FeedPreview,
 		Category:     parsed.Category,
 		ImageURL:     parsed.ImageURL,
 		EpisodeCount: len(parsed.Episodes),
+		Source:       platform,
+		SourceLabel:  PlatformLabel(platform),
 	}
-	if existing, err := m.Store.GetPodcastByFeedURL(ctx, resolvedURL); err == nil && existing != nil {
-		preview.AlreadyAdded = true
-		preview.ExistingID = existing.ID
+	if m.Store != nil {
+		if existing, err := m.Store.GetPodcastByFeedURL(ctx, resolvedURL); err == nil && existing != nil {
+			preview.AlreadyAdded = true
+			preview.ExistingID = existing.ID
+		}
 	}
 	limit := 5
 	if len(parsed.Episodes) < limit {
@@ -421,7 +490,7 @@ func (m *Manager) PreviewFeed(ctx context.Context, rawURL string) (*FeedPreview,
 
 // Subscribe subscribes to a podcast feed, archives cover/metadata, stores all episodes, and queues initial downloads.
 func (m *Manager) Subscribe(ctx context.Context, req SubscribeRequest) (*db.Podcast, bool, error) {
-	resolvedURL, parsed, etag, lastMod, _, err := m.resolveAndFetchFeed(ctx, req.FeedURL, "", "")
+	resolvedURL, parsed, _, etag, lastMod, _, err := m.resolveAndFetchFeed(ctx, req.FeedURL, "", "")
 	if err != nil {
 		return nil, false, err
 	}
@@ -671,7 +740,7 @@ func (m *Manager) RefreshPodcast(ctx context.Context, podcastID string) (*Refres
 		Title:     pod.Title,
 	}
 	now := time.Now().Unix()
-	_, parsed, newETag, newLastMod, notMod, fetchErr := m.resolveAndFetchFeed(ctx, pod.FeedURL, pod.ETag, pod.LastModified)
+	_, parsed, _, newETag, newLastMod, notMod, fetchErr := m.resolveAndFetchFeed(ctx, pod.FeedURL, pod.ETag, pod.LastModified)
 	if fetchErr != nil {
 		_ = m.Store.UpdatePodcastFetchState(ctx, pod.ID, pod.ETag, pod.LastModified, fetchErr.Error(), now)
 		res.Error = fetchErr.Error()
@@ -887,6 +956,10 @@ func (m *Manager) downloadEpisode(ctx context.Context, pod *db.Podcast, ep *db.P
 	dlCtx, cancel := context.WithTimeout(ctx, episodeDlTimeout)
 	defer cancel()
 
+	if IsYouTubeURL(audioURL) {
+		return m.downloadYouTubeEpisode(dlCtx, pod, ep, audioURL)
+	}
+
 	client := m.BuildHTTPClient(dlCtx, 0)
 	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, audioURL, nil)
 	if err != nil {
@@ -999,6 +1072,71 @@ func (m *Manager) downloadEpisode(ctx context.Context, pod *db.Podcast, ep *db.P
 	return nil
 }
 
+func (m *Manager) downloadYouTubeEpisode(ctx context.Context, pod *db.Podcast, ep *db.PodcastEpisode, watchURL string) error {
+	relDir := pod.RelDir
+	if relDir == "" {
+		relDir = m.allocatePodcastDir(pod.Title, pod.ID)
+	}
+	podDir := filepath.Join(m.Cfg.EffectivePodcastDir(), filepath.FromSlash(relDir))
+	if err := os.MkdirAll(podDir, 0o777); err != nil {
+		return err
+	}
+
+	tempPrefix := "yt-" + sanitizePathSegment(ep.ID, 32) + "-" + randomHex()
+	tmpPath, err := DownloadYouTubeAudio(ctx, m.podcastProxyURL(ctx), watchURL, podDir, tempPrefix)
+	if err != nil {
+		return err
+	}
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	ext := strings.ToLower(filepath.Ext(tmpPath))
+	if ext == "" {
+		ext = ".m4a"
+	}
+	fileName := buildEpisodeFileName(ep, ext)
+	dstPath := filepath.Join(podDir, fileName)
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		return err
+	}
+	cleanupTmp = false
+
+	st, err := os.Stat(dstPath)
+	if err != nil {
+		return err
+	}
+	size := st.Size()
+	meta := audio.ProbeAudioFile(dstPath, false)
+	dur := meta.DurationSec
+	if dur <= 0 {
+		dur = ep.Duration
+	}
+	suffix := strings.TrimPrefix(strings.ToLower(ext), ".")
+	contentType := audio.ContentTypeForExt(ext)
+	if contentType == "application/octet-stream" && suffix == "webm" {
+		contentType = "audio/webm"
+	}
+	relPath := filepath.ToSlash(filepath.Join(relDir, fileName))
+
+	if err := m.Store.MarkPodcastEpisodeDownloaded(
+		ctx, ep.ID, fileName, relPath, size,
+		dur, meta.BitRate, meta.SampleRate, meta.Channels,
+		suffix, contentType, time.Now().Unix(),
+	); err != nil {
+		return err
+	}
+	_ = m.Store.RecalcPodcastStats(ctx, pod.ID)
+
+	if pod.RetentionCount > 0 {
+		m.applyRetention(ctx, pod.ID, pod.RetentionCount)
+	}
+	return nil
+}
+
 // DeleteEpisodeFile removes the locally archived file of an episode while keeping its RSS metadata.
 func (m *Manager) DeleteEpisodeFile(ctx context.Context, episodeID string) error {
 	ep, err := m.Store.GetPodcastEpisodeByID(ctx, episodeID, "")
@@ -1052,6 +1190,14 @@ func (m *Manager) ProxyRemoteAudio(w http.ResponseWriter, r *http.Request, ep *d
 	if err != nil {
 		http.Error(w, "无效的远程音频地址", http.StatusBadRequest)
 		return
+	}
+	if IsYouTubeURL(targetURL) {
+		streamURL, ytErr := ResolveYouTubeAudioStreamURL(r.Context(), m.podcastProxyURL(r.Context()), targetURL)
+		if ytErr != nil {
+			http.Error(w, ytErr.Error(), http.StatusBadGateway)
+			return
+		}
+		targetURL = streamURL
 	}
 	client := m.BuildHTTPClient(r.Context(), 0)
 	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, targetURL, nil)

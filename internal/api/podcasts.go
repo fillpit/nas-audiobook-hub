@@ -26,6 +26,10 @@ func (s *Server) podcastManager() *podcast.Manager {
 	return s.fallbackPodcast
 }
 
+func (s *Server) handlePodcastCapabilities(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, podcast.GetCapabilities())
+}
+
 func (s *Server) handlePodcastSearch(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	if q == "" {

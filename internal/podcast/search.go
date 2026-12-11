@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 )
 
@@ -20,6 +19,9 @@ type SearchResult struct {
 	EpisodeCount      int    `json:"episodeCount"`
 	Country           string `json:"country"`
 	CollectionViewURL string `json:"collectionViewUrl"`
+	Source            string `json:"source,omitempty"`
+	SourceLabel       string `json:"sourceLabel,omitempty"`
+	ResolvedFrom      string `json:"resolvedFrom,omitempty"`
 }
 
 type itunesSearchResp struct {
@@ -40,8 +42,6 @@ type itunesSearchResp struct {
 	} `json:"results"`
 }
 
-var reApplePodcastID = regexp.MustCompile(`podcasts\.apple\.com/(?:[a-z]{2}/)?podcast/(?:[^/]+/)?id(\d+)`)
-
 // SearchApplePodcasts searches the iTunes Search API for podcasts matching query.
 func SearchApplePodcasts(ctx context.Context, client *http.Client, query, country string, limit int) ([]SearchResult, error) {
 	q := strings.TrimSpace(query)
@@ -56,7 +56,8 @@ func SearchApplePodcasts(ctx context.Context, client *http.Client, query, countr
 	}
 
 	u := fmt.Sprintf(
-		"https://itunes.apple.com/search?media=podcast&entity=podcast&term=%s&country=%s&limit=%d",
+		"%s/search?media=podcast&entity=podcast&term=%s&country=%s&limit=%d",
+		itunesAPIBase,
 		url.QueryEscape(q),
 		url.QueryEscape(strings.ToLower(strings.TrimSpace(country))),
 		limit,
@@ -81,11 +82,18 @@ func SearchApplePodcasts(ctx context.Context, client *http.Client, query, countr
 	}
 
 	results := make([]SearchResult, 0, len(parsed.Results))
+	seen := make(map[string]bool, len(parsed.Results))
 	for _, it := range parsed.Results {
 		feedURL := strings.TrimSpace(it.FeedURL)
 		if feedURL == "" {
 			continue
 		}
+		key := strings.ToLower(feedURL)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+
 		title := strings.TrimSpace(it.CollectionName)
 		if title == "" {
 			title = strings.TrimSpace(it.TrackName)
@@ -108,40 +116,49 @@ func SearchApplePodcasts(ctx context.Context, client *http.Client, query, countr
 			EpisodeCount:      it.TrackCount,
 			Country:           strings.TrimSpace(it.Country),
 			CollectionViewURL: strings.TrimSpace(it.CollectionViewURL),
+			Source:            PlatformApple,
+			SourceLabel:       PlatformLabel(PlatformApple),
 		})
 	}
 	return results, nil
 }
 
-// ResolveApplePodcastFeedURL converts an Apple Podcasts web link into its underlying RSS feedUrl via lookup API.
-// Non-Apple URLs are returned unchanged.
-func ResolveApplePodcastFeedURL(ctx context.Context, client *http.Client, rawURL string) (string, error) {
-	trimmed := strings.TrimSpace(rawURL)
-	m := reApplePodcastID.FindStringSubmatch(trimmed)
-	if len(m) < 2 {
-		return trimmed, nil
+// SearchPodcastsMultiCountry searches Apple Podcasts and supplements CN queries with US results when few matches are found.
+func SearchPodcastsMultiCountry(ctx context.Context, client *http.Client, query, country string, limit int) ([]SearchResult, error) {
+	if limit <= 0 || limit > 50 {
+		limit = 20
 	}
-	lookupURL := fmt.Sprintf("https://itunes.apple.com/lookup?id=%s&entity=podcast", m[1])
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, lookupURL, nil)
+	cc := strings.ToLower(strings.TrimSpace(country))
+	if cc == "" {
+		cc = "cn"
+	}
+	primary, err := SearchApplePodcasts(ctx, client, query, cc, limit)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("解析 Apple Podcasts 链接失败: %w", err)
+	if cc != "cn" || len(primary) >= 5 {
+		return primary, nil
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("Apple Podcasts lookup 返回 HTTP %d", resp.StatusCode)
+
+	extra, extraErr := SearchApplePodcasts(ctx, client, query, "us", limit)
+	if extraErr != nil || len(extra) == 0 {
+		return primary, nil
 	}
-	var parsed itunesSearchResp
-	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
-		return "", fmt.Errorf("解析 Apple Podcasts lookup 响应失败: %w", err)
+	seen := make(map[string]bool, len(primary))
+	for _, it := range primary {
+		seen[strings.ToLower(strings.TrimSpace(it.FeedURL))] = true
 	}
-	for _, it := range parsed.Results {
-		if u := strings.TrimSpace(it.FeedURL); u != "" {
-			return u, nil
+	merged := append([]SearchResult{}, primary...)
+	for _, it := range extra {
+		k := strings.ToLower(strings.TrimSpace(it.FeedURL))
+		if k == "" || seen[k] {
+			continue
+		}
+		seen[k] = true
+		merged = append(merged, it)
+		if len(merged) >= limit {
+			break
 		}
 	}
-	return "", fmt.Errorf("未在该 Apple Podcasts 链接中找到公开 RSS 地址")
+	return merged, nil
 }
