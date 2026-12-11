@@ -333,9 +333,10 @@ func (s *Server) handlePodcastCover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mm := s.mediaManager()
+	versioned := r.URL.Query().Get("cid") != "" || r.URL.Query().Get("v") != ""
 	if pod.CoverArtID != "" {
 		if cp := mm.FindCoverFile(pod.CoverArtID); cp != "" {
-			mm.ServeCoverFile(w, r, cp, pod.CoverArtID, size, true)
+			mm.ServeCoverFile(w, r, cp, pod.CoverArtID, size, versioned)
 			return
 		}
 	}

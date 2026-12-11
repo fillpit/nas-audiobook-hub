@@ -11,9 +11,14 @@ interface BookCoverProps {
 }
 
 export function BookCover({ bookId, title, coverArtId, size = 320, className = '' }: BookCoverProps) {
-  const [failed, setFailed] = useState(false)
+  const [failedSrc, setFailedSrc] = useState<string | null>(null)
 
-  if (failed || !bookId) {
+  const src = bookId
+    ? `${coverUrl(bookId, size)}${coverArtId ? `&cid=${encodeURIComponent(coverArtId)}` : ''}`
+    : ''
+  const failed = !bookId || failedSrc === src
+
+  if (failed) {
     return (
       <div
         className={`flex select-none flex-col items-center justify-center bg-gradient-to-br from-amber-900/35 via-slate-800 to-slate-900 text-amber-200/80 ${className}`}
@@ -24,14 +29,13 @@ export function BookCover({ bookId, title, coverArtId, size = 320, className = '
     )
   }
 
-  const src = `${coverUrl(bookId, size)}${coverArtId ? `&cid=${encodeURIComponent(coverArtId)}` : ''}`
-
   return (
     <img
+      key={src}
       src={src}
       alt={title}
       loading="lazy"
-      onError={() => setFailed(true)}
+      onError={() => setFailedSrc(src)}
       className={className}
     />
   )

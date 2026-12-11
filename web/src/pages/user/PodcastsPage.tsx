@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Download, Loader2, Plus, Radio, RefreshCw, Search, Upload } from 'lucide-react'
+import { AlertTriangle, Download, Loader2, Plus, Radio, RefreshCw, Search, Upload } from 'lucide-react'
 import {
   api,
   formatBytes,
@@ -28,16 +28,23 @@ export function PodcastsPage({
   const [msg, setMsg] = useState('')
   const [err, setErr] = useState('')
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const prevDlSigRef = useRef<string | null>(null)
 
-  const loadList = async () => {
-    setLoading(true)
+  const loadList = async (silent = false) => {
+    if (!silent) {
+      setLoading(true)
+    }
     try {
       const res = await api.listPodcasts(query.trim(), sort)
       setPodcasts(res.items || [])
     } catch (e) {
-      setErr(e instanceof Error ? e.message : '加载播客列表失败')
+      if (!silent) {
+        setErr(e instanceof Error ? e.message : '加载播客列表失败')
+      }
     } finally {
-      setLoading(false)
+      if (!silent) {
+        setLoading(false)
+      }
     }
   }
 
@@ -56,19 +63,36 @@ export function PodcastsPage({
     void fetchDownloadStatus()
   }, [sort])
 
+  const hasPodcastPending = podcasts.some((p) => (p.downloadingCount ?? 0) > 0 || (p.queuedCount ?? 0) > 0)
+
   useEffect(() => {
+    const sig = dlStatus
+      ? `${dlStatus.refreshing ? 1 : 0}:${dlStatus.queuedCount}:${dlStatus.activeDownloads
+          .map((d) => d.episodeId)
+          .sort()
+          .join(',')}`
+      : null
+    if (sig !== null && prevDlSigRef.current !== null && prevDlSigRef.current !== sig) {
+      void loadList(true)
+    }
+    if (sig !== null) {
+      prevDlSigRef.current = sig
+    }
+
     const active =
-      dlStatus && (dlStatus.refreshing || dlStatus.queuedCount > 0 || dlStatus.activeDownloads.length > 0)
+      Boolean(
+        dlStatus && (dlStatus.refreshing || dlStatus.queuedCount > 0 || dlStatus.activeDownloads.length > 0),
+      ) || hasPodcastPending
     if (!active) return
     const timer = setInterval(() => {
       void fetchDownloadStatus().then((st) => {
         if (st && !st.refreshing && st.queuedCount === 0 && st.activeDownloads.length === 0) {
-          void loadList()
+          void loadList(true)
         }
       })
     }, 2000)
     return () => clearInterval(timer)
-  }, [dlStatus?.refreshing, dlStatus?.queuedCount, dlStatus?.activeDownloads.length])
+  }, [dlStatus, hasPodcastPending])
 
   const onRefreshAll = async () => {
     setRefreshingAll(true)
@@ -102,9 +126,6 @@ export function PodcastsPage({
       setImporting(false)
     }
   }
-
-  const hasActiveQueue =
-    dlStatus && (dlStatus.refreshing || dlStatus.queuedCount > 0 || dlStatus.activeDownloads.length > 0)
 
   return (
     <div className="space-y-6">
@@ -182,44 +203,6 @@ export function PodcastsPage({
         </div>
       )}
 
-      {/* Active download queue bar */}
-      {hasActiveQueue && dlStatus && (
-        <div className="rounded-2xl border border-amber-500/25 bg-amber-500/8 p-4 text-xs space-y-2">
-          <div className="flex items-center justify-between font-semibold text-amber-300">
-            <span className="flex items-center gap-2">
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              {dlStatus.refreshing ? '正在刷新播客订阅源...' : '正在后台归档播客单集'}
-            </span>
-            <span>
-              下载中 {dlStatus.activeDownloads.length} · 排队 {dlStatus.queuedCount}
-            </span>
-          </div>
-          {dlStatus.activeDownloads.map((ad) => {
-            const pct =
-              ad.bytesTotal > 0 ? Math.min(100, Math.round((ad.bytesDownloaded / ad.bytesTotal) * 100)) : 0
-            return (
-              <div key={ad.episodeId} className="space-y-1">
-                <div className="flex items-center justify-between text-[11px] text-slate-300">
-                  <span className="truncate">
-                    {ad.podcastTitle} — {ad.episodeTitle}
-                  </span>
-                  <span className="shrink-0 tabular-nums text-slate-400">
-                    {formatBytes(ad.bytesDownloaded)}
-                    {ad.bytesTotal > 0 ? ` / ${formatBytes(ad.bytesTotal)} (${pct}%)` : ''}
-                  </span>
-                </div>
-                <div className="h-1.5 overflow-hidden rounded-full bg-black/40">
-                  <div
-                    className="h-full bg-amber-500 transition-all"
-                    style={{ width: ad.bytesTotal > 0 ? `${pct}%` : '45%' }}
-                  />
-                </div>
-              </div>
-            )
-          })}
-        </div>
-      )}
-
       {/* Search & Sort */}
       <form
         onSubmit={(e) => {
@@ -276,45 +259,110 @@ export function PodcastsPage({
         </div>
       ) : (
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-          {podcasts.map((pod) => (
-            <button
-              key={pod.id}
-              type="button"
-              onClick={() => onOpenPodcast(pod.id)}
-              className="group flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-white/8 bg-[#141923] text-left transition hover:border-amber-500/40 hover:bg-[#19202d]"
-            >
-              <div className="relative aspect-square w-full overflow-hidden bg-slate-900">
-                <PodcastCover
-                  podcastId={pod.id}
-                  title={pod.title}
-                  coverArtId={pod.coverArtId}
-                  size={320}
-                  className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
-                />
-                {pod.downloadedCount > 0 && (
-                  <span className="absolute right-2 top-2 rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300 backdrop-blur">
-                    已归档 {pod.downloadedCount}
-                  </span>
-                )}
-              </div>
-              <div className="flex flex-1 flex-col justify-between p-3">
-                <div>
-                  <div className="line-clamp-1 text-sm font-semibold text-white">{pod.title}</div>
-                  <div className="mt-0.5 line-clamp-1 text-xs text-slate-400">
-                    {pod.author || pod.category || '独立播客'}
+          {podcasts.map((pod) => {
+            const activeCount = dlStatus
+              ? dlStatus.activeDownloads.filter((ad) => ad.podcastId === pod.id).length
+              : (pod.downloadingCount ?? 0)
+            const queuedCount = dlStatus?.queuedByPodcast
+              ? (dlStatus.queuedByPodcast[pod.id] ?? 0)
+              : (pod.queuedCount ?? 0)
+            const isDownloading = activeCount > 0 || queuedCount > 0
+            const failedCount = pod.failedCount ?? 0
+            const hasRefreshErr = Boolean(pod.lastError?.trim())
+            const hasError = hasRefreshErr || failedCount > 0
+
+            const dlTooltip =
+              activeCount > 0 && queuedCount > 0
+                ? `正在归档 ${activeCount} 期，排队 ${queuedCount} 期`
+                : activeCount > 0
+                  ? `正在归档 ${activeCount} 期`
+                  : `排队等待归档 ${queuedCount} 期`
+
+            const errParts: string[] = []
+            if (hasRefreshErr) errParts.push(`订阅刷新失败：${pod.lastError.trim()}`)
+            if (failedCount > 0) errParts.push(`${failedCount} 期单集下载失败（点击进入详情查看）`)
+            const errTooltip = errParts.join('；')
+
+            return (
+              <button
+                key={pod.id}
+                type="button"
+                onClick={() => onOpenPodcast(pod.id)}
+                className="group flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-white/8 bg-[#141923] text-left transition hover:border-amber-500/40 hover:bg-[#19202d]"
+              >
+                <div className="relative aspect-square w-full overflow-hidden bg-slate-900">
+                  <PodcastCover
+                    podcastId={pod.id}
+                    title={pod.title}
+                    coverArtId={pod.coverArtId}
+                    size={320}
+                    className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                  />
+                  {(isDownloading || hasError) && (
+                    <div className="absolute left-2 top-2 flex items-center gap-1.5">
+                      {isDownloading && (
+                        <span
+                          title={dlTooltip}
+                          aria-label={dlTooltip}
+                          className={`flex h-7 w-7 items-center justify-center rounded-full bg-black/85 shadow-md ring-1 ${
+                            activeCount > 0
+                              ? 'text-amber-400 ring-amber-400/35'
+                              : 'text-amber-300/80 ring-white/15'
+                          }`}
+                        >
+                          <svg
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2.2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            className={`h-4 w-4 ${activeCount > 0 ? '' : 'animate-pulse'}`}
+                          >
+                            <path d="M5 18.5h14" />
+                            <g className={activeCount > 0 ? 'sh-download-arrow' : undefined}>
+                              <path d="M12 4.5v10" />
+                              <path d="m7.5 10.5 4.5 4.5 4.5-4.5" />
+                            </g>
+                          </svg>
+                        </span>
+                      )}
+                      {hasError && (
+                        <span
+                          title={errTooltip}
+                          aria-label={errTooltip}
+                          className="flex h-7 w-7 items-center justify-center rounded-full bg-red-950/90 text-red-400 ring-1 ring-red-400/50 shadow-md"
+                        >
+                          <AlertTriangle className="h-3.5 w-3.5" />
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  {pod.downloadedCount > 0 && (
+                    <span className="absolute right-2 top-2 rounded-md bg-black/80 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+                      已归档 {pod.downloadedCount}
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-1 flex-col justify-between p-3">
+                  <div>
+                    <div className="line-clamp-1 text-sm font-semibold text-white">{pod.title}</div>
+                    <div className="mt-0.5 line-clamp-1 text-xs text-slate-400">
+                      {pod.author || pod.category || '独立播客'}
+                    </div>
+                  </div>
+                  <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500">
+                    <span>共 {pod.episodeCount} 期</span>
+                    <span>
+                      {pod.lastEpisodeAt > 0
+                        ? new Date(pod.lastEpisodeAt * 1000).toLocaleDateString('zh-CN')
+                        : formatBytes(pod.totalSize)}
+                    </span>
                   </div>
                 </div>
-                <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500">
-                  <span>共 {pod.episodeCount} 期</span>
-                  <span>
-                    {pod.lastEpisodeAt > 0
-                      ? new Date(pod.lastEpisodeAt * 1000).toLocaleDateString('zh-CN')
-                      : formatBytes(pod.totalSize)}
-                  </span>
-                </div>
-              </div>
-            </button>
-          ))}
+              </button>
+            )
+          })}
         </div>
       )}
 

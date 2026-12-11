@@ -114,7 +114,7 @@ func coverCacheControl(immutable bool) string {
 	if immutable {
 		return "private, max-age=31536000, immutable"
 	}
-	return "private, max-age=86400"
+	return "private, no-cache"
 }
 
 // ServeCoverFile serves a cover image file, resizing and disk-caching JPEG thumbnails when size > 0.

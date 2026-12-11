@@ -255,3 +255,300 @@ func TestSubscribeArchiveAndPreserveRemovedEpisode(t *testing.T) {
 		t.Fatalf("expected 16 bytes from Range proxy, got %d", len(outBody))
 	}
 }
+
+func TestPreviewFeedAndAnnotateSearchResults(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.Config{
+		Port:       "4534",
+		BookDir:    filepath.Join(tmp, "audiobooks"),
+		PodcastDir: filepath.Join(tmp, "podcasts"),
+		DataDir:    filepath.Join(tmp, "data"),
+		AdminUser:  "admin",
+		AdminPass:  "admin123",
+	}
+	if err := cfg.EnsureDirs(); err != nil {
+		t.Fatalf("EnsureDirs: %v", err)
+	}
+	key, err := crypto.LoadOrCreateKey(cfg.SecretKeyPath())
+	if err != nil {
+		t.Fatalf("LoadOrCreateKey: %v", err)
+	}
+	store, err := db.Open(cfg.DBPath(), key, cfg)
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	var srvURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/feed.xml":
+			w.Header().Set("Content-Type", "application/rss+xml")
+			var items strings.Builder
+			for i := 12; i >= 1; i-- {
+				_, _ = fmt.Fprintf(&items, `
+    <item>
+      <guid>ep-%02d</guid>
+      <title>第 %d 期</title>
+      <pubDate>Mon, %02d Dec 2024 10:00:00 +0800</pubDate>
+      <enclosure url="%s/ep%d.mp3" length="1024" type="audio/mpeg" />
+    </item>`, i, i, i, srvURL, i)
+			}
+			_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+  <channel>
+    <title>加州101</title>
+    <link>https://example.com/ca101</link>
+    <description>加州生活漫谈</description>
+    <itunes:author>加州101主播</itunes:author>
+    %s
+  </channel>
+</rss>`, items.String())
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	bgCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mgr := NewManager(cfg, store, media.NewManager(cfg), bgCtx)
+
+	feedURL := srv.URL + "/feed.xml"
+	preview, err := mgr.PreviewFeed(bgCtx, feedURL)
+	if err != nil {
+		t.Fatalf("PreviewFeed failed: %v", err)
+	}
+	if preview.Link != "https://example.com/ca101" {
+		t.Fatalf("expected Link to be populated, got %q", preview.Link)
+	}
+	if preview.EpisodeCount != 12 || len(preview.Episodes) != 10 {
+		t.Fatalf("expected EpisodeCount=12 and 10 preview episodes, got count=%d len=%d", preview.EpisodeCount, len(preview.Episodes))
+	}
+	if preview.AlreadyAdded || preview.ExistingID != "" {
+		t.Fatalf("expected unsubscribed preview before Subscribe, got already=%v id=%q", preview.AlreadyAdded, preview.ExistingID)
+	}
+
+	// Subscribe with InitialDownloadCount=0 so no background download runs.
+	autoDl := false
+	pod, already, err := mgr.Subscribe(bgCtx, SubscribeRequest{
+		FeedURL:              feedURL,
+		AutoDownload:         &autoDl,
+		InitialDownloadCount: 0,
+	})
+	if err != nil || already {
+		t.Fatalf("Subscribe failed: err=%v already=%v", err, already)
+	}
+
+	previewAfter, err := mgr.PreviewFeed(bgCtx, feedURL)
+	if err != nil {
+		t.Fatalf("PreviewFeed after subscribe failed: %v", err)
+	}
+	if !previewAfter.AlreadyAdded || previewAfter.ExistingID != pod.ID {
+		t.Fatalf("expected AlreadyAdded=true ExistingID=%q, got already=%v id=%q", pod.ID, previewAfter.AlreadyAdded, previewAfter.ExistingID)
+	}
+
+	annotated := mgr.annotateSearchResults(bgCtx, []SearchResult{
+		{Title: "加州101 (匹配)", FeedURL: strings.ToUpper(feedURL) + "/"},
+		{Title: "同名另一个播客", FeedURL: "https://other.example.com/feed.xml"},
+	})
+	if !annotated[0].AlreadyAdded || annotated[0].ExistingID != pod.ID {
+		t.Fatalf("expected first result annotated as subscribed (%q), got %+v", pod.ID, annotated[0])
+	}
+	if annotated[1].AlreadyAdded || annotated[1].ExistingID != "" {
+		t.Fatalf("expected second result unsubscribed, got %+v", annotated[1])
+	}
+}
+
+func TestPodcastDownloadCountsAndFailedFilter(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.Config{
+		Port:       "4534",
+		BookDir:    filepath.Join(tmp, "audiobooks"),
+		PodcastDir: filepath.Join(tmp, "podcasts"),
+		DataDir:    filepath.Join(tmp, "data"),
+		AdminUser:  "admin",
+		AdminPass:  "admin123",
+	}
+	if err := cfg.EnsureDirs(); err != nil {
+		t.Fatalf("EnsureDirs: %v", err)
+	}
+	key, err := crypto.LoadOrCreateKey(cfg.SecretKeyPath())
+	if err != nil {
+		t.Fatalf("LoadOrCreateKey: %v", err)
+	}
+	store, err := db.Open(cfg.DBPath(), key, cfg)
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	ctx := context.Background()
+	pod := &db.Podcast{
+		ID:      "pod_counts_test",
+		FeedURL: "https://example.com/counts.xml",
+		Title:   "状态计数播客",
+	}
+	if err := store.UpsertPodcast(ctx, pod); err != nil {
+		t.Fatalf("UpsertPodcast: %v", err)
+	}
+
+	eps := []db.PodcastEpisode{
+		{GUID: "g1", Title: "Ep 1", AudioURL: "https://example.com/1.mp3", PublishedAt: 100},
+		{GUID: "g2", Title: "Ep 2", AudioURL: "https://example.com/2.mp3", PublishedAt: 200},
+		{GUID: "g3", Title: "Ep 3", AudioURL: "https://example.com/3.mp3", PublishedAt: 300},
+		{GUID: "g4", Title: "Ep 4", AudioURL: "https://example.com/4.mp3", PublishedAt: 400},
+	}
+	if _, err := store.UpsertPodcastEpisodes(ctx, pod.ID, eps); err != nil {
+		t.Fatalf("UpsertPodcastEpisodes: %v", err)
+	}
+
+	listed, total, err := store.ListPodcastEpisodes(ctx, pod.ID, "admin", db.PodcastEpisodeQuery{Limit: 10, Order: "asc"})
+	if err != nil || total != 4 {
+		t.Fatalf("ListPodcastEpisodes: err=%v total=%d", err, total)
+	}
+
+	if err := store.UpdatePodcastEpisodeDownloadState(ctx, listed[0].ID, "downloading", ""); err != nil {
+		t.Fatalf("set downloading: %v", err)
+	}
+	if err := store.UpdatePodcastEpisodeDownloadState(ctx, listed[1].ID, "queued", ""); err != nil {
+		t.Fatalf("set queued 1: %v", err)
+	}
+	if err := store.UpdatePodcastEpisodeDownloadState(ctx, listed[2].ID, "queued", ""); err != nil {
+		t.Fatalf("set queued 2: %v", err)
+	}
+	if err := store.UpdatePodcastEpisodeDownloadState(ctx, listed[3].ID, "failed", "HTTP 403 Forbidden"); err != nil {
+		t.Fatalf("set failed: %v", err)
+	}
+
+	pods, err := store.ListPodcasts(ctx, db.PodcastFilter{})
+	if err != nil || len(pods) != 1 {
+		t.Fatalf("ListPodcasts: err=%v len=%d", err, len(pods))
+	}
+	if pods[0].DownloadingCount != 1 || pods[0].QueuedCount != 2 || pods[0].FailedCount != 1 {
+		t.Fatalf("unexpected ListPodcasts counts: downloading=%d queued=%d failed=%d",
+			pods[0].DownloadingCount, pods[0].QueuedCount, pods[0].FailedCount)
+	}
+
+	gotPod, err := store.GetPodcastByID(ctx, pod.ID)
+	if err != nil || gotPod == nil {
+		t.Fatalf("GetPodcastByID: err=%v pod=%v", err, gotPod)
+	}
+	if gotPod.DownloadingCount != 1 || gotPod.QueuedCount != 2 || gotPod.FailedCount != 1 {
+		t.Fatalf("unexpected GetPodcastByID counts: downloading=%d queued=%d failed=%d",
+			gotPod.DownloadingCount, gotPod.QueuedCount, gotPod.FailedCount)
+	}
+
+	failedEps, failedTotal, err := store.ListPodcastEpisodes(ctx, pod.ID, "admin", db.PodcastEpisodeQuery{
+		Status: "failed",
+		Limit:  10,
+	})
+	if err != nil || failedTotal != 1 || len(failedEps) != 1 {
+		t.Fatalf("ListPodcastEpisodes(failed): err=%v total=%d len=%d", err, failedTotal, len(failedEps))
+	}
+	if failedEps[0].ID != listed[3].ID || failedEps[0].DownloadError != "HTTP 403 Forbidden" {
+		t.Fatalf("unexpected failed episode: %+v", failedEps[0])
+	}
+
+	mgr := &Manager{
+		Cfg:             cfg,
+		Store:           store,
+		Media:           media.NewManager(cfg),
+		BaseCtx:         ctx,
+		activeDownloads: make(map[string]*ActiveDownload),
+		queuedSet:       make(map[string]bool),
+	}
+	snap := mgr.GetDownloadStatus(ctx)
+	if snap.QueuedCount != 2 || snap.QueuedByPodcast[pod.ID] != 2 {
+		t.Fatalf("unexpected QueuedByPodcast snapshot: queued=%d map=%+v", snap.QueuedCount, snap.QueuedByPodcast)
+	}
+}
+
+func TestParseFeedCommaEpisodeAndTruncatedCDATA(t *testing.T) {
+	// 1. Comma-formatted itunes:episode/season and truncated CDATA after at least one complete episode.
+	truncatedRSS := `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+  <channel>
+    <title>商界早知道测试</title>
+    <item>
+      <guid>ep-1403</guid>
+      <title>第 1403 期</title>
+      <itunes:episode>1,403</itunes:episode>
+      <itunes:season>1,002</itunes:season>
+      <enclosure url="https://example.com/1403.m4a" type="audio/x-m4a" length="1234" />
+    </item>
+    <item>
+      <guid>ep-1402</guid>
+      <title>第 1402 期（尾部被截断）</title>
+      <enclosure url="https://example.com/1402.m4a" type="audio/x-m4a" length="1234" />
+      <description><![CDATA[<p>这段 CDATA 在闭合前被截断了`
+
+	feed, err := ParseFeed(strings.NewReader(truncatedRSS))
+	if err != nil {
+		t.Fatalf("expected truncated RSS with complete episode to recover, got error: %v", err)
+	}
+	if len(feed.Episodes) != 1 {
+		t.Fatalf("expected 1 complete episode and discarded incomplete tail, got %d", len(feed.Episodes))
+	}
+	if feed.Episodes[0].EpisodeNum != 1403 || feed.Episodes[0].Season != 1002 {
+		t.Fatalf("expected EpisodeNum=1403 Season=1002, got EpisodeNum=%d Season=%d",
+			feed.Episodes[0].EpisodeNum, feed.Episodes[0].Season)
+	}
+
+	// 2. Truncated CDATA before any complete episode must still fail.
+	noEpTruncated := `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>空单集截断</title>
+    <item>
+      <title>第一期未闭合</title>
+      <enclosure url="https://example.com/1.mp3" type="audio/mpeg" />
+      <description><![CDATA[没有结束`
+	if _, err := ParseFeed(strings.NewReader(noEpTruncated)); err == nil {
+		t.Fatalf("expected error when RSS truncates before any complete episode")
+	}
+}
+
+func TestFetchLargeRSSFeedOver16MiB(t *testing.T) {
+	// Build a valid RSS feed larger than the previous 16 MiB cap (~18 MiB).
+	padding := strings.Repeat("商界早知道测试内容填充文本。", 300)
+	itemTpl := fmt.Sprintf(`    <item>
+      <guid>ep-%%d</guid>
+      <title>单集 %%d</title>
+      <description><![CDATA[<p>%s</p>]]></description>
+      <enclosure url="https://example.com/ep-%%d.m4a" type="audio/x-m4a" length="1024" />
+    </item>
+`, padding)
+
+	var body bytes.Buffer
+	body.WriteString(`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>超大播客源</title>`)
+	const totalItems = 1500
+	for i := 1; i <= totalItems; i++ {
+		fmt.Fprintf(&body, itemTpl, i, i, i)
+	}
+	body.WriteString(`</channel></rss>`)
+
+	if body.Len() <= 16*1024*1024 {
+		t.Fatalf("expected test RSS > 16 MiB, got %d bytes", body.Len())
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		_, _ = w.Write(body.Bytes())
+	}))
+	defer srv.Close()
+
+	mgr := &Manager{BaseCtx: context.Background()}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	client := mgr.BuildHTTPClient(ctx, feedFetchTimeout)
+	_, parsed, _, _, _, err := mgr.fetchRSSFeed(ctx, client, srv.URL+"/feed.xml", "", "")
+	if err != nil {
+		t.Fatalf("fetchRSSFeed failed on >16MiB feed: %v", err)
+	}
+	if len(parsed.Episodes) != totalItems {
+		t.Fatalf("expected %d episodes, got %d", totalItems, len(parsed.Episodes))
+	}
+}

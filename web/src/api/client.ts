@@ -260,6 +260,9 @@ export interface Podcast {
   lastError: string
   episodeCount: number
   downloadedCount: number
+  downloadingCount?: number
+  queuedCount?: number
+  failedCount?: number
   totalSize: number
   createdAt: number
   updatedAt: number
@@ -417,6 +420,8 @@ export interface PodcastSearchResult {
   source?: string
   sourceLabel?: string
   resolvedFrom?: string
+  alreadyAdded?: boolean
+  existingId?: string
 }
 
 export interface PodcastPlatformCapability {
@@ -438,6 +443,7 @@ export interface PodcastFeedPreview {
   title: string
   author: string
   description: string
+  link?: string
   language: string
   category: string
   imageUrl: string
@@ -460,6 +466,7 @@ export interface PodcastDownloadStatus {
   refreshing: boolean
   lastRefreshAt: number
   queuedCount: number
+  queuedByPodcast?: Record<string, number>
   activeDownloads: {
     episodeId: string
     podcastId: string

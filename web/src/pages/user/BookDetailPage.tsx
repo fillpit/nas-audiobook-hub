@@ -27,6 +27,7 @@ export function BookDetailPage({
   const playBookEpisode = usePlayerStore((s) => s.playBookEpisode)
   const resumeBook = usePlayerStore((s) => s.resumeBook)
   const currentEpisode = usePlayerStore((s) => s.currentEpisode)
+  const updateBookLocally = usePlayerStore((s) => s.updateBookLocally)
   const updateBookPrefsLocally = usePlayerStore((s) => s.updateBookPrefsLocally)
 
   const [book, setBook] = useState<Book | null>(null)
@@ -112,6 +113,13 @@ export function BookDetailPage({
     if (target) {
       await playBookEpisode(book, target, bm.positionSec, allRes.items)
     }
+  }
+
+  const handleBookUpdated = (updated: Book) => {
+    setBook((prev) => ({ ...updated, progress: updated.progress ?? prev?.progress }))
+    setSkipIntro(updated.skipIntroSec || 0)
+    setSkipOutro(updated.skipOutroSec || 0)
+    updateBookLocally(updated)
   }
 
   if (loading || !book) {
@@ -358,12 +366,12 @@ export function BookDetailPage({
       <BookScrapeModal
         book={showScrape ? book : null}
         onClose={() => setShowScrape(false)}
-        onApplied={(updated) => setBook(updated)}
+        onApplied={handleBookUpdated}
       />
       <BookEditModal
         book={showEdit ? book : null}
         onClose={() => setShowEdit(false)}
-        onSaved={(updated) => setBook(updated)}
+        onSaved={handleBookUpdated}
       />
     </div>
   )

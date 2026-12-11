@@ -22,6 +22,8 @@ type SearchResult struct {
 	Source            string `json:"source,omitempty"`
 	SourceLabel       string `json:"sourceLabel,omitempty"`
 	ResolvedFrom      string `json:"resolvedFrom,omitempty"`
+	AlreadyAdded      bool   `json:"alreadyAdded,omitempty"`
+	ExistingID        string `json:"existingId,omitempty"`
 }
 
 type itunesSearchResp struct {

@@ -24,7 +24,7 @@ export function LoginPage() {
 
   return (
     <div className="min-h-screen w-full flex items-center justify-center bg-[#0b0d12] sh-ambient-bg px-4">
-      <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#141923]/90 p-8 shadow-2xl backdrop-blur">
+      <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#141923] p-8 shadow-2xl">
         <div className="flex items-center gap-3 mb-6">
           <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-amber-500/15 border border-amber-400/30 text-amber-400">
             <Headphones className="w-6 h-6" />

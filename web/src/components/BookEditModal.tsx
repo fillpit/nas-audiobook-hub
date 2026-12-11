@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Upload, X } from 'lucide-react'
 import { api, type Book } from '../api/client'
+import { BookCover } from './BookCover'
 
 export function BookEditModal({
   book,
@@ -23,6 +24,9 @@ export function BookEditModal({
   const [skipOutroSec, setSkipOutroSec] = useState(0)
   const [renameDir, setRenameDir] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [uploadingCover, setUploadingCover] = useState(false)
+  const [coverUploaded, setCoverUploaded] = useState(false)
+  const [coverArtId, setCoverArtId] = useState('')
   const [err, setErr] = useState('')
 
   useEffect(() => {
@@ -38,8 +42,13 @@ export function BookEditModal({
     setSkipIntroSec(book.skipIntroSec || 0)
     setSkipOutroSec(book.skipOutroSec || 0)
     setRenameDir(false)
+    setCoverUploaded(false)
     setErr('')
   }, [book?.id])
+
+  useEffect(() => {
+    setCoverArtId(book?.coverArtId || '')
+  }, [book?.id, book?.coverArtId])
 
   if (!book) return null
 
@@ -80,20 +89,23 @@ export function BookEditModal({
 
   const handleCoverUpload = async (file: File | undefined) => {
     if (!file) return
-    setSaving(true)
+    setUploadingCover(true)
+    setCoverUploaded(false)
     setErr('')
     try {
       const res = await api.uploadBookCover(book.id, file)
+      setCoverArtId(res.book.coverArtId || '')
+      setCoverUploaded(true)
       onSaved(res.book)
     } catch (e) {
       setErr(e instanceof Error ? e.message : '封面上传失败')
     } finally {
-      setSaving(false)
+      setUploadingCover(false)
     }
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
       <div className="flex max-h-[90vh] w-full max-w-xl flex-col rounded-2xl border border-white/10 bg-[#141923] shadow-2xl">
         <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
           <h3 className="text-base font-semibold text-white">编辑书籍元数据与封面</h3>
@@ -203,16 +215,40 @@ export function BookEditModal({
             )}
           </div>
 
-          <div className="flex items-center justify-between rounded-xl border border-white/10 bg-black/20 p-3">
-            <span className="text-xs text-slate-400">上传自定义封面（JPG / PNG / WebP）</span>
-            <label className="flex cursor-pointer items-center gap-1.5 rounded-lg bg-white/10 px-3 py-1.5 text-xs text-white hover:bg-white/15">
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-black/20 p-3">
+            <div className="flex min-w-0 items-center gap-3">
+              <BookCover
+                bookId={book.id}
+                title={title || book.title}
+                coverArtId={coverArtId}
+                size={128}
+                className="h-12 w-12 shrink-0 rounded-lg border border-white/10 object-cover"
+              />
+              <span className={`text-xs ${coverUploaded ? 'text-emerald-400' : 'text-slate-400'}`}>
+                {uploadingCover
+                  ? '正在上传封面...'
+                  : coverUploaded
+                    ? '封面已更新'
+                    : '上传自定义封面（JPG / PNG / WebP）'}
+              </span>
+            </div>
+            <label
+              className={`flex shrink-0 items-center gap-1.5 rounded-lg bg-white/10 px-3 py-1.5 text-xs text-white ${
+                uploadingCover ? 'pointer-events-none opacity-60' : 'cursor-pointer hover:bg-white/15'
+              }`}
+            >
               <Upload className="h-3.5 w-3.5" />
-              <span>选择图片</span>
+              <span>{uploadingCover ? '上传中...' : '选择图片'}</span>
               <input
                 type="file"
                 accept="image/*"
+                disabled={uploadingCover}
                 className="hidden"
-                onChange={(e) => void handleCoverUpload(e.target.files?.[0])}
+                onChange={(e) => {
+                  const file = e.target.files?.[0]
+                  e.target.value = ''
+                  void handleCoverUpload(file)
+                }}
               />
             </label>
           </div>
@@ -230,7 +266,7 @@ export function BookEditModal({
           </button>
           <button
             type="button"
-            disabled={saving}
+            disabled={saving || uploadingCover}
             onClick={() => void save()}
             className="cursor-pointer rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-60"
           >

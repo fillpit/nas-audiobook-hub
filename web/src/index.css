@@ -48,8 +48,7 @@
 }
 
 dialog::backdrop {
-  background-color: rgba(4, 6, 12, 0.78);
-  backdrop-filter: blur(8px);
+  background-color: rgba(4, 6, 12, 0.82);
 }
 
 ::-webkit-scrollbar {
@@ -92,4 +91,30 @@ input[type="range"].sh-range::-webkit-slider-thumb {
   border-radius: 9999px;
   background: #f59e0b;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+}
+
+@keyframes sh-download-arrow {
+  0%,
+  100% {
+    transform: translateY(-1.5px);
+    opacity: 0.78;
+  }
+  50% {
+    transform: translateY(2px);
+    opacity: 1;
+  }
+}
+
+.sh-download-arrow {
+  animation: sh-download-arrow 1.35s ease-in-out infinite;
+}
+
+:root:has([aria-modal="true"], dialog:modal) .sh-download-arrow {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sh-download-arrow {
+    animation: none;
+  }
 }

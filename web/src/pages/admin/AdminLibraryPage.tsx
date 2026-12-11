@@ -4,8 +4,10 @@ import { api, formatBytes, formatTotalHours, type Book } from '../../api/client'
 import { BookCover } from '../../components/BookCover'
 import { BookEditModal } from '../../components/BookEditModal'
 import { BookScrapeModal } from '../../components/BookScrapeModal'
+import { usePlayerStore } from '../../stores/usePlayerStore'
 
 export function AdminLibraryPage({ onOpenBook }: { onOpenBook: (bookId: string) => void }) {
+  const updateBookLocally = usePlayerStore((s) => s.updateBookLocally)
   const [books, setBooks] = useState<Book[]>([])
   const [query, setQuery] = useState('')
   const [loading, setLoading] = useState(true)
@@ -51,6 +53,8 @@ export function AdminLibraryPage({ onOpenBook }: { onOpenBook: (bookId: string) 
 
   const updateOne = (updated: Book) => {
     setBooks((prev) => prev.map((b) => (b.id === updated.id ? updated : b)))
+    setEditTarget((prev) => (prev && prev.id === updated.id ? updated : prev))
+    updateBookLocally(updated)
   }
 
   return (

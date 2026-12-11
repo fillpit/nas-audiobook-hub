@@ -187,6 +187,9 @@ type Podcast struct {
 	LastError         string `json:"lastError"`
 	EpisodeCount      int    `json:"episodeCount"`
 	DownloadedCount   int    `json:"downloadedCount"`
+	DownloadingCount  int    `json:"downloadingCount"`
+	QueuedCount       int    `json:"queuedCount"`
+	FailedCount       int    `json:"failedCount"`
 	TotalSize         int64  `json:"totalSize"`
 	CreatedAt         int64  `json:"createdAt"`
 	UpdatedAt         int64  `json:"updatedAt"`

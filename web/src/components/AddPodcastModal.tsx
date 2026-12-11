@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { Check, Loader2, Plus, Radio, Rss, Search, X } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { ArrowLeft, Check, ChevronRight, ExternalLink, Loader2, Plus, Radio, RefreshCw, Rss, Search, X } from 'lucide-react'
 import {
   api,
   formatDuration,
@@ -51,6 +51,13 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
   const [searchErr, setSearchErr] = useState('')
   const [subscribingUrl, setSubscribingUrl] = useState('')
   const [subscribedUrls, setSubscribedUrls] = useState<Record<string, boolean>>({})
+  const [selectedSearchItem, setSelectedSearchItem] = useState<PodcastSearchResult | null>(null)
+  const [detailLoading, setDetailLoading] = useState(false)
+  const [detailPreview, setDetailPreview] = useState<PodcastFeedPreview | null>(null)
+  const [detailErr, setDetailErr] = useState('')
+  const [descExpanded, setDescExpanded] = useState(false)
+  const previewCacheRef = useRef<Record<string, PodcastFeedPreview>>({})
+  const detailReqIdRef = useRef(0)
 
   // RSS tab state
   const [feedUrl, setFeedUrl] = useState('')
@@ -65,7 +72,16 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
   const [capabilities, setCapabilities] = useState<PodcastCapabilities | null>(null)
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      detailReqIdRef.current += 1
+      setSelectedSearchItem(null)
+      setDetailLoading(false)
+      setDetailPreview(null)
+      setDetailErr('')
+      setDescExpanded(false)
+      return
+    }
+    previewCacheRef.current = {}
     let active = true
     api
       .podcastCapabilities()
@@ -84,9 +100,64 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
 
   const platforms = capabilities?.platforms?.length ? capabilities.platforms : FALLBACK_PLATFORMS
 
+  const closeSearchDetail = () => {
+    detailReqIdRef.current += 1
+    setSelectedSearchItem(null)
+    setDetailLoading(false)
+    setDetailPreview(null)
+    setDetailErr('')
+    setDescExpanded(false)
+  }
+
+  const openSearchDetail = async (item: PodcastSearchResult, forceRefresh = false) => {
+    setSelectedSearchItem(item)
+    setDetailErr('')
+    setDescExpanded(false)
+    setSearchErr('')
+
+    const cached = !forceRefresh ? previewCacheRef.current[item.feedUrl] : undefined
+    if (cached) {
+      setDetailPreview(cached)
+      setDetailLoading(false)
+      if (cached.alreadyAdded) {
+        setSubscribedUrls((prev) => ({
+          ...prev,
+          [item.feedUrl]: true,
+          [cached.feedUrl]: true,
+        }))
+      }
+      return
+    }
+
+    const reqId = ++detailReqIdRef.current
+    setDetailPreview(null)
+    setDetailLoading(true)
+    try {
+      const res = await api.previewPodcastFeed(item.feedUrl)
+      if (detailReqIdRef.current !== reqId) return
+      previewCacheRef.current[item.feedUrl] = res.preview
+      setDetailPreview(res.preview)
+      if (res.preview.alreadyAdded) {
+        setSubscribedUrls((prev) => ({
+          ...prev,
+          [item.feedUrl]: true,
+          [res.preview.feedUrl]: true,
+        }))
+      }
+    } catch (err) {
+      if (detailReqIdRef.current !== reqId) return
+      setDetailErr(err instanceof Error ? err.message : '加载播客详情失败')
+    } finally {
+      if (detailReqIdRef.current === reqId) {
+        setDetailLoading(false)
+      }
+    }
+  }
+
   const runSearch = async (e?: React.FormEvent) => {
     e?.preventDefault()
     if (!query.trim()) return
+    closeSearchDetail()
     setSearching(true)
     setSearchErr('')
     try {
@@ -99,7 +170,7 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
     }
   }
 
-  const subscribeDirect = async (url: string) => {
+  const subscribeDirect = async (url: string, originalSearchUrl?: string) => {
     setSubscribingUrl(url)
     setSearchErr('')
     try {
@@ -108,7 +179,30 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
         autoDownload,
         initialDownloadCount,
       })
-      setSubscribedUrls((prev) => ({ ...prev, [url]: true }))
+      setSubscribedUrls((prev) => {
+        const next = { ...prev, [url]: true }
+        if (originalSearchUrl && originalSearchUrl !== url) {
+          next[originalSearchUrl] = true
+        }
+        return next
+      })
+      if (originalSearchUrl && previewCacheRef.current[originalSearchUrl]) {
+        previewCacheRef.current[originalSearchUrl] = {
+          ...previewCacheRef.current[originalSearchUrl],
+          alreadyAdded: true,
+        }
+      }
+      if (previewCacheRef.current[url]) {
+        previewCacheRef.current[url] = {
+          ...previewCacheRef.current[url],
+          alreadyAdded: true,
+        }
+      }
+      setDetailPreview((prev) =>
+        prev && (prev.feedUrl === url || (originalSearchUrl && selectedSearchItem?.feedUrl === originalSearchUrl))
+          ? { ...prev, alreadyAdded: true }
+          : prev,
+      )
       onSubscribed(res.podcast)
     } catch (err) {
       setSearchErr(err instanceof Error ? err.message : '订阅失败')
@@ -153,7 +247,7 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
       <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#141923] shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-white/8 px-5 py-4">
@@ -174,7 +268,9 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
         <div className="flex gap-2 border-b border-white/8 px-5 pt-3 text-xs">
           <button
             type="button"
-            onClick={() => setTab('search')}
+            onClick={() => {
+              setTab('search')
+            }}
             className={`cursor-pointer border-b-2 px-3 pb-2.5 font-semibold transition ${
               tab === 'search'
                 ? 'border-amber-400 text-amber-300'
@@ -188,7 +284,10 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
           </button>
           <button
             type="button"
-            onClick={() => setTab('rss')}
+            onClick={() => {
+              closeSearchDetail()
+              setTab('rss')
+            }}
             className={`cursor-pointer border-b-2 px-3 pb-2.5 font-semibold transition ${
               tab === 'rss'
                 ? 'border-amber-400 text-amber-300'
@@ -231,107 +330,327 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
         {/* Body */}
         <div className="sh-scroll flex-1 space-y-4 overflow-y-auto p-5">
           {tab === 'search' ? (
-            <>
-              <form onSubmit={(e) => void runSearch(e)} className="flex flex-wrap gap-2">
-                <select
-                  value={country}
-                  onChange={(e) => setCountry(e.target.value)}
-                  className="rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-xs text-slate-200"
-                >
-                  {COUNTRIES.map((c) => (
-                    <option key={c.code} value={c.code}>
-                      {c.label}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  type="text"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="搜索节目/主播，或直接粘贴小宇宙、Spotify、Apple、YouTube 等分享链接"
-                  className="min-w-0 flex-1 rounded-xl border border-white/10 bg-black/30 px-3.5 py-2 text-xs text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  disabled={searching || !query.trim()}
-                  className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
-                >
-                  {searching ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />}
-                  <span>搜索</span>
-                </button>
-              </form>
+            selectedSearchItem ? (
+              (() => {
+                const effectiveFeedUrl = detailPreview?.feedUrl || selectedSearchItem.feedUrl
+                const detailImageUrl = detailPreview?.imageUrl || selectedSearchItem.imageUrl
+                const detailTitle = detailPreview?.title || selectedSearchItem.title
+                const detailSourceLabel = detailPreview?.sourceLabel || selectedSearchItem.sourceLabel
+                const detailAuthor = detailPreview?.author || selectedSearchItem.author || '未知主播'
+                const detailGenre = detailPreview?.category || selectedSearchItem.genre
+                const detailEpisodeCount = detailPreview?.episodeCount ?? selectedSearchItem.episodeCount
+                const detailLanguage = detailPreview?.language
+                const latestEpAt = detailPreview?.episodes?.[0]?.publishedAt || 0
+                const externalLink = selectedSearchItem.collectionViewUrl || detailPreview?.link
+                const isDetailBusy =
+                  subscribingUrl === effectiveFeedUrl || subscribingUrl === selectedSearchItem.feedUrl
+                const isDetailDone = Boolean(
+                  selectedSearchItem.alreadyAdded ||
+                    detailPreview?.alreadyAdded ||
+                    subscribedUrls[selectedSearchItem.feedUrl] ||
+                    subscribedUrls[effectiveFeedUrl],
+                )
+                const descText = detailPreview?.description?.trim() || ''
+                const canToggleDesc = descText.length > 140
 
-              {searchErr && (
-                <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2 text-xs text-red-300">
-                  {searchErr}
-                </div>
-              )}
-
-              <div className="space-y-2.5">
-                {searchResults.length === 0 && !searching && (
-                  <div className="py-10 text-center text-xs text-slate-500">
-                    输入节目名称搜索公开目录，或直接粘贴小宇宙、Apple Podcasts、Spotify、Overcast、Pocket Casts、Castro、Substack、Podbean、Castbox、Transistor、Buzzsprout、Snipd、YouTube 等链接与分享文案自动解析
-                  </div>
-                )}
-                {searchResults.map((item) => {
-                  const isBusy = subscribingUrl === item.feedUrl
-                  const isDone = subscribedUrls[item.feedUrl]
-                  return (
-                    <div
-                      key={`${item.trackId}-${item.feedUrl}`}
-                      className="flex items-center gap-3 rounded-xl border border-white/8 bg-black/25 p-3"
-                    >
-                      {item.imageUrl ? (
-                        <img
-                          src={item.imageUrl}
-                          alt={item.title}
-                          className="h-14 w-14 shrink-0 rounded-lg object-cover border border-white/10"
-                        />
-                      ) : (
-                        <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg bg-slate-800 text-slate-500">
-                          <Radio className="h-6 w-6" />
-                        </div>
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
-                          <div className="truncate text-sm font-semibold text-white">{item.title}</div>
-                          {item.sourceLabel && (
-                            <span className="shrink-0 rounded-md border border-amber-500/25 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
-                              {item.sourceLabel}
-                            </span>
-                          )}
-                        </div>
-                        <div className="mt-0.5 truncate text-xs text-slate-400">
-                          {item.author || '未知主播'}
-                          {item.genre ? ` · ${item.genre}` : ''}
-                          {item.episodeCount > 0 ? ` · ${item.episodeCount} 期` : ''}
-                        </div>
-                        <div className="mt-1 truncate font-mono text-[10px] text-slate-500">{item.feedUrl}</div>
-                      </div>
+                return (
+                  <div className="space-y-4">
+                    {/* Detail top bar */}
+                    <div className="flex items-center justify-between gap-3">
                       <button
                         type="button"
-                        disabled={isBusy || isDone}
-                        onClick={() => void subscribeDirect(item.feedUrl)}
-                        className={`flex shrink-0 cursor-pointer items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
-                          isDone
-                            ? 'bg-emerald-500/20 text-emerald-300'
-                            : 'bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-50'
-                        }`}
+                        onClick={closeSearchDetail}
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-white/10 hover:text-white"
                       >
-                        {isBusy ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : isDone ? (
-                          <Check className="h-3.5 w-3.5" />
-                        ) : (
-                          <Plus className="h-3.5 w-3.5" />
-                        )}
-                        <span>{isDone ? '已订阅' : '订阅'}</span>
+                        <ArrowLeft className="h-3.5 w-3.5" />
+                        <span>返回搜索结果</span>
                       </button>
+                      {externalLink && (
+                        <a
+                          href={externalLink}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-slate-400 transition hover:bg-white/5 hover:text-amber-300"
+                        >
+                          <span>查看原页面</span>
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </a>
+                      )}
                     </div>
-                  )
-                })}
-              </div>
-            </>
+
+                    {/* Podcast header card */}
+                    <div className="space-y-3 rounded-2xl border border-white/10 bg-black/30 p-4">
+                      <div className="flex gap-4">
+                        {detailImageUrl ? (
+                          <img
+                            src={detailImageUrl}
+                            alt={detailTitle}
+                            className="h-20 w-20 shrink-0 rounded-xl border border-white/10 object-cover"
+                          />
+                        ) : (
+                          <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-xl bg-slate-800 text-slate-500">
+                            <Radio className="h-8 w-8" />
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center gap-2">
+                            <div className="truncate text-base font-bold text-white">{detailTitle}</div>
+                            {detailSourceLabel && (
+                              <span className="shrink-0 rounded-md border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-300">
+                                {detailSourceLabel}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-400">
+                            <span>{detailAuthor}</span>
+                            {detailGenre && <span>· {detailGenre}</span>}
+                            {detailEpisodeCount > 0 && <span>· 共 {detailEpisodeCount} 期</span>}
+                            {detailLanguage && <span>· {detailLanguage}</span>}
+                            {latestEpAt > 0 && (
+                              <span className="text-amber-300/90">
+                                · 最近更新 {new Date(latestEpAt * 1000).toLocaleDateString('zh-CN')}
+                              </span>
+                            )}
+                          </div>
+                          <div
+                            title={effectiveFeedUrl}
+                            className="truncate pt-0.5 font-mono text-[11px] text-slate-500"
+                          >
+                            {effectiveFeedUrl}
+                          </div>
+                        </div>
+                      </div>
+
+                      {descText && (
+                        <div className="border-t border-white/8 pt-3">
+                          <p
+                            className={`whitespace-pre-line text-xs leading-relaxed text-slate-300 ${
+                              descExpanded ? '' : 'line-clamp-4'
+                            }`}
+                          >
+                            {descText}
+                          </p>
+                          {canToggleDesc && (
+                            <button
+                              type="button"
+                              onClick={() => setDescExpanded((v) => !v)}
+                              className="mt-1 cursor-pointer text-[11px] font-medium text-amber-400 hover:text-amber-300"
+                            >
+                              {descExpanded ? '收起简介' : '展开全部'}
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Episodes preview / loading / error */}
+                    {detailLoading ? (
+                      <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-white/8 bg-black/20 py-10 text-xs text-slate-400">
+                        <Loader2 className="h-5 w-5 animate-spin text-amber-400" />
+                        <span>正在解析 RSS 获取简介与最新单集…</span>
+                      </div>
+                    ) : detailErr ? (
+                      <div className="flex items-center justify-between gap-3 rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300">
+                        <span>{detailErr}</span>
+                        <button
+                          type="button"
+                          onClick={() => void openSearchDetail(selectedSearchItem, true)}
+                          className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-red-400/30 bg-red-500/15 px-2.5 py-1 text-[11px] font-medium text-red-200 hover:bg-red-500/25"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                          <span>重试</span>
+                        </button>
+                      </div>
+                    ) : detailPreview ? (
+                      <div className="space-y-2 rounded-2xl border border-white/10 bg-black/25 p-4">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-semibold text-slate-300">最新单集预览</span>
+                          <span className="text-[11px] text-slate-500">
+                            展示最近 {detailPreview.episodes.length} 期 / 共 {detailPreview.episodeCount} 期
+                          </span>
+                        </div>
+                        {detailPreview.episodes.length === 0 ? (
+                          <div className="py-6 text-center text-xs text-slate-500">
+                            该 RSS 暂未解析到可播放单集
+                          </div>
+                        ) : (
+                          <div className="space-y-1.5">
+                            {detailPreview.episodes.map((ep) => (
+                              <div
+                                key={ep.guid}
+                                className="space-y-1 rounded-xl bg-white/4 px-3 py-2 text-xs"
+                              >
+                                <div className="flex items-start justify-between gap-3">
+                                  <span className="font-medium text-slate-100">{ep.title}</span>
+                                  <span className="shrink-0 text-[11px] text-slate-500">
+                                    {ep.publishedAt > 0
+                                      ? new Date(ep.publishedAt * 1000).toLocaleDateString('zh-CN')
+                                      : ''}
+                                    {ep.duration > 0 ? ` · ${formatDuration(ep.duration)}` : ''}
+                                  </span>
+                                </div>
+                                {ep.summary && (
+                                  <p className="line-clamp-2 text-[11px] leading-relaxed text-slate-400">
+                                    {ep.summary}
+                                  </p>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ) : null}
+
+                    {searchErr && (
+                      <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2 text-xs text-red-300">
+                        {searchErr}
+                      </div>
+                    )}
+
+                    {/* Bottom action bar */}
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/8 pt-3">
+                      <span className="text-[11px] text-slate-500">
+                        {isDetailDone
+                          ? '该播客已在你的订阅列表中'
+                          : '确认简介与最近更新单集无误后点击右侧订阅'}
+                      </span>
+                      {isDetailDone ? (
+                        <span className="inline-flex items-center gap-1 rounded-xl bg-emerald-500/20 px-3.5 py-2 text-xs font-semibold text-emerald-300">
+                          <Check className="h-3.5 w-3.5" />
+                          <span>已订阅</span>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isDetailBusy}
+                          onClick={() => void subscribeDirect(effectiveFeedUrl, selectedSearchItem.feedUrl)}
+                          className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+                        >
+                          {isDetailBusy ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Plus className="h-3.5 w-3.5" />
+                          )}
+                          <span>订阅此播客</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )
+              })()
+            ) : (
+              <>
+                <form onSubmit={(e) => void runSearch(e)} className="flex flex-wrap gap-2">
+                  <select
+                    value={country}
+                    onChange={(e) => setCountry(e.target.value)}
+                    className="rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-xs text-slate-200"
+                  >
+                    {COUNTRIES.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="搜索节目/主播，或直接粘贴小宇宙、Spotify、Apple、YouTube 等分享链接"
+                    className="min-w-0 flex-1 rounded-xl border border-white/10 bg-black/30 px-3.5 py-2 text-xs text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={searching || !query.trim()}
+                    className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+                  >
+                    {searching ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />}
+                    <span>搜索</span>
+                  </button>
+                </form>
+
+                {searchErr && (
+                  <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2 text-xs text-red-300">
+                    {searchErr}
+                  </div>
+                )}
+
+                <div className="space-y-2.5">
+                  {searchResults.length === 0 && !searching && (
+                    <div className="py-10 text-center text-xs text-slate-500">
+                      输入节目名称搜索公开目录，或直接粘贴小宇宙、Apple Podcasts、Spotify、Overcast、Pocket Casts、Castro、Substack、Podbean、Castbox、Transistor、Buzzsprout、Snipd、YouTube 等链接与分享文案自动解析
+                    </div>
+                  )}
+                  {searchResults.map((item) => {
+                    const isBusy = subscribingUrl === item.feedUrl
+                    const isDone = Boolean(item.alreadyAdded || subscribedUrls[item.feedUrl])
+                    return (
+                      <div
+                        key={`${item.trackId}-${item.feedUrl}`}
+                        className="flex items-center gap-3 rounded-xl border border-white/8 bg-black/25 p-3 transition hover:border-amber-400/35 hover:bg-black/35"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => void openSearchDetail(item)}
+                          title="点击查看节目简介与最新单集"
+                          className="group flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left"
+                        >
+                          {item.imageUrl ? (
+                            <img
+                              src={item.imageUrl}
+                              alt={item.title}
+                              className="h-14 w-14 shrink-0 rounded-lg border border-white/10 object-cover"
+                            />
+                          ) : (
+                            <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg bg-slate-800 text-slate-500">
+                              <Radio className="h-6 w-6" />
+                            </div>
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2">
+                              <div className="truncate text-sm font-semibold text-white group-hover:text-amber-300">
+                                {item.title}
+                              </div>
+                              {item.sourceLabel && (
+                                <span className="shrink-0 rounded-md border border-amber-500/25 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                                  {item.sourceLabel}
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-0.5 truncate text-xs text-slate-400">
+                              {item.author || '未知主播'}
+                              {item.genre ? ` · ${item.genre}` : ''}
+                              {item.episodeCount > 0 ? ` · ${item.episodeCount} 期` : ''}
+                            </div>
+                            <div className="mt-1 truncate font-mono text-[10px] text-slate-500">{item.feedUrl}</div>
+                          </div>
+                          <ChevronRight className="h-4 w-4 shrink-0 text-slate-600 transition group-hover:translate-x-0.5 group-hover:text-amber-300" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy || isDone}
+                          onClick={() => void subscribeDirect(item.feedUrl)}
+                          className={`flex shrink-0 cursor-pointer items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                            isDone
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-50'
+                          }`}
+                        >
+                          {isBusy ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : isDone ? (
+                            <Check className="h-3.5 w-3.5" />
+                          ) : (
+                            <Plus className="h-3.5 w-3.5" />
+                          )}
+                          <span>{isDone ? '已订阅' : '订阅'}</span>
+                        </button>
+                      </div>
+                    )
+                  })}
+                </div>
+              </>
+            )
           ) : (
             <>
               <form onSubmit={(e) => void runPreview(e)} className="space-y-2">

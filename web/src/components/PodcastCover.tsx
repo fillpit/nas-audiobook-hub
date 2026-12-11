@@ -17,9 +17,12 @@ export function PodcastCover({
   size = 320,
   className = '',
 }: PodcastCoverProps) {
-  const [failed, setFailed] = useState(false)
+  const [failedSrc, setFailedSrc] = useState<string | null>(null)
 
-  if (failed || !podcastId) {
+  const src = podcastId ? podcastCoverUrl(podcastId, size, coverArtId) : ''
+  const failed = !podcastId || failedSrc === src
+
+  if (failed) {
     return (
       <div
         className={`flex select-none flex-col items-center justify-center bg-gradient-to-br from-amber-900/30 via-slate-800 to-slate-900 text-amber-200/80 ${className}`}
@@ -32,10 +35,11 @@ export function PodcastCover({
 
   return (
     <img
-      src={podcastCoverUrl(podcastId, size, coverArtId)}
+      key={src}
+      src={src}
       alt={title}
       loading="lazy"
-      onError={() => setFailed(true)}
+      onError={() => setFailedSrc(src)}
       className={className}
     />
   )

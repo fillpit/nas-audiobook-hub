@@ -40,6 +40,7 @@ interface PlayerState {
   prevEpisode: () => Promise<void>
   onAudioEnded: () => Promise<void>
   syncProgressNow: () => Promise<void>
+  updateBookLocally: (updated: Book) => void
   updateBookPrefsLocally: (bookId: string, skipIntroSec: number, skipOutroSec: number) => void
   updatePodcastPrefsLocally: (podcastId: string, skipIntroSec: number, skipOutroSec: number) => void
   stop: () => void
@@ -344,6 +345,14 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       // ignore
     }
   },
+
+  updateBookLocally: (updated) =>
+    set((s) => ({
+      book:
+        s.book && s.book.id === updated.id
+          ? { ...s.book, ...updated, progress: updated.progress ?? s.book.progress }
+          : s.book,
+    })),
 
   updateBookPrefsLocally: (bookId, skipIntroSec, skipOutroSec) =>
     set((s) => ({

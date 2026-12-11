@@ -74,7 +74,7 @@ export function PodcastSettingsModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
       <div className="w-full max-w-lg rounded-2xl border border-white/10 bg-[#141923] shadow-2xl">
         <div className="flex items-center justify-between border-b border-white/8 px-5 py-4">
           <h3 className="text-base font-bold text-white">播客订阅与归档设置</h3>

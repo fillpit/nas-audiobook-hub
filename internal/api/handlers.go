@@ -349,9 +349,10 @@ func (s *Server) handleBookCover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mm := s.mediaManager()
+	versioned := r.URL.Query().Get("cid") != "" || r.URL.Query().Get("v") != ""
 	if book.CoverArtID != "" {
 		if cp := mm.FindCoverFile(book.CoverArtID); cp != "" {
-			mm.ServeCoverFile(w, r, cp, book.CoverArtID, size, true)
+			mm.ServeCoverFile(w, r, cp, book.CoverArtID, size, versioned)
 			return
 		}
 	}

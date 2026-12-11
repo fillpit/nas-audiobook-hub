@@ -1,7 +1,6 @@
 package podcast
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -31,10 +30,10 @@ import (
 const (
 	userAgentValue       = "StoryHub/1.0 (+https://github.com/fillpit/nas-audiobook-hub)"
 	maxWorkerConcurrency = 5
-	feedFetchTimeout     = 30 * time.Second
+	feedFetchTimeout     = 60 * time.Second
 	coverFetchTimeout    = 20 * time.Second
 	episodeDlTimeout     = 30 * time.Minute
-	maxFeedBytes         = 16 * 1024 * 1024
+	maxFeedBytes         = 64 * 1024 * 1024
 	maxCoverBytes        = 10 * 1024 * 1024
 )
 
@@ -53,6 +52,7 @@ type FeedPreview struct {
 	Title        string          `json:"title"`
 	Author       string          `json:"author"`
 	Description  string          `json:"description"`
+	Link         string          `json:"link,omitempty"`
 	Language     string          `json:"language"`
 	Category     string          `json:"category"`
 	ImageURL     string          `json:"imageUrl"`
@@ -110,6 +110,7 @@ type DownloadStatusSnapshot struct {
 	Refreshing      bool             `json:"refreshing"`
 	LastRefreshAt   int64            `json:"lastRefreshAt"`
 	QueuedCount     int              `json:"queuedCount"`
+	QueuedByPodcast map[string]int   `json:"queuedByPodcast"`
 	ActiveDownloads []ActiveDownload `json:"activeDownloads"`
 }
 
@@ -366,9 +367,51 @@ func (m *Manager) Search(ctx context.Context, query, country string, limit int) 
 				break
 			}
 		}
-		return out, nil
+		return m.annotateSearchResults(ctx, out), nil
 	}
-	return SearchPodcastsMultiCountry(ctx, client, query, country, limit)
+	items, err := SearchPodcastsMultiCountry(ctx, client, query, country, limit)
+	if err != nil {
+		return nil, err
+	}
+	return m.annotateSearchResults(ctx, items), nil
+}
+
+func normalizeFeedLookupKey(raw string) string {
+	return strings.TrimRight(strings.ToLower(strings.TrimSpace(raw)), "/")
+}
+
+func (m *Manager) annotateSearchResults(ctx context.Context, items []SearchResult) []SearchResult {
+	if m.Store == nil || len(items) == 0 {
+		return items
+	}
+	pods, err := m.Store.ListPodcasts(ctx, db.PodcastFilter{})
+	if err != nil || len(pods) == 0 {
+		return items
+	}
+	byFeed := make(map[string]string, len(pods)*2)
+	for _, p := range pods {
+		exact := strings.ToLower(strings.TrimSpace(p.FeedURL))
+		if exact == "" {
+			continue
+		}
+		byFeed[exact] = p.ID
+		trimmed := normalizeFeedLookupKey(exact)
+		if trimmed != "" {
+			byFeed[trimmed] = p.ID
+		}
+	}
+	for i := range items {
+		exact := strings.ToLower(strings.TrimSpace(items[i].FeedURL))
+		id, ok := byFeed[exact]
+		if !ok {
+			id, ok = byFeed[normalizeFeedLookupKey(exact)]
+		}
+		if ok && id != "" {
+			items[i].AlreadyAdded = true
+			items[i].ExistingID = id
+		}
+	}
+	return items
 }
 
 func (m *Manager) resolveAndFetchFeedWithExtras(ctx context.Context, rawURL, etag, lastMod string) (resolved *ResolvedSource, parsed *ParsedFeed, extras []SearchResult, err error) {
@@ -420,11 +463,7 @@ func (m *Manager) fetchRSSFeed(ctx context.Context, client *http.Client, feedURL
 		return resolvedURL, nil, "", "", false, fmt.Errorf("RSS 服务器返回 HTTP %d", resp.StatusCode)
 	}
 
-	rawBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxFeedBytes))
-	if err != nil {
-		return resolvedURL, nil, "", "", false, fmt.Errorf("读取 RSS 内容失败: %w", err)
-	}
-	parsed, err = ParseFeed(bytes.NewReader(rawBytes))
+	parsed, err = ParseFeed(io.LimitReader(resp.Body, maxFeedBytes))
 	if err != nil {
 		return resolvedURL, nil, "", "", false, err
 	}
@@ -467,6 +506,7 @@ func (m *Manager) PreviewFeed(ctx context.Context, rawURL string) (*FeedPreview,
 		Title:        parsed.Title,
 		Author:       parsed.Author,
 		Description:  parsed.Description,
+		Link:         parsed.Link,
 		Language:     parsed.Language,
 		Category:     parsed.Category,
 		ImageURL:     parsed.ImageURL,
@@ -480,7 +520,8 @@ func (m *Manager) PreviewFeed(ctx context.Context, rawURL string) (*FeedPreview,
 			preview.ExistingID = existing.ID
 		}
 	}
-	limit := 5
+	const previewEpisodeLimit = 10
+	limit := previewEpisodeLimit
 	if len(parsed.Episodes) < limit {
 		limit = len(parsed.Episodes)
 	}
@@ -1252,9 +1293,13 @@ func (m *Manager) GetDownloadStatus(ctx context.Context) DownloadStatusSnapshot 
 		return active[i].StartedAt < active[j].StartedAt
 	})
 
+	queuedByPodcast := make(map[string]int)
 	if m.Store != nil {
 		if list, err := m.Store.ListPodcastEpisodesByStatus(ctx, "queued"); err == nil {
 			queuedCount = len(list)
+			for _, ep := range list {
+				queuedByPodcast[ep.PodcastID]++
+			}
 		}
 	}
 
@@ -1262,6 +1307,7 @@ func (m *Manager) GetDownloadStatus(ctx context.Context) DownloadStatusSnapshot 
 		Refreshing:      refreshing,
 		LastRefreshAt:   lastRefreshAt,
 		QueuedCount:     queuedCount,
+		QueuedByPodcast: queuedByPodcast,
 		ActiveDownloads: active,
 	}
 }

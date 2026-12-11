@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useState } from 'react'
 import {
+  AlertTriangle,
   ArrowLeft,
   CheckCircle2,
   Download,
@@ -277,8 +278,29 @@ export function PodcastDetailPage({
               <p className="line-clamp-3 text-xs leading-relaxed text-slate-300">{podcast.description}</p>
             )}
             {podcast.lastError && (
-              <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200">
-                最近刷新提示：{podcast.lastError}
+              <div className="flex items-start gap-2 rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-2 text-[11px] text-red-200">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-400" />
+                <span className="break-all">订阅刷新失败：{podcast.lastError}</span>
+              </div>
+            )}
+            {(podcast.failedCount ?? 0) > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-2 text-[11px] text-red-200">
+                <span className="flex items-center gap-2">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-red-400" />
+                  <span>有 {podcast.failedCount} 期单集归档失败</span>
+                </span>
+                {statusFilter !== 'failed' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStatusFilter('failed')
+                      setPage(0)
+                    }}
+                    className="cursor-pointer rounded-md bg-red-500/20 px-2 py-0.5 font-medium text-red-200 hover:bg-red-500/30"
+                  >
+                    查看失败单集
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -336,6 +358,9 @@ export function PodcastDetailPage({
             { id: 'unplayed', label: '未听' },
             { id: 'in_progress', label: '收听中' },
             { id: 'finished', label: '已听完' },
+            ...((podcast.failedCount ?? 0) > 0 || statusFilter === 'failed'
+              ? [{ id: 'failed', label: `归档失败 (${podcast.failedCount ?? 0})` }]
+              : []),
           ].map((tab) => (
             <button
               key={tab.id}
@@ -346,7 +371,9 @@ export function PodcastDetailPage({
               }}
               className={`cursor-pointer rounded-xl px-3 py-1.5 font-medium transition ${
                 statusFilter === tab.id
-                  ? 'bg-amber-500/20 text-amber-300'
+                  ? tab.id === 'failed'
+                    ? 'bg-red-500/20 text-red-300'
+                    : 'bg-amber-500/20 text-amber-300'
                   : 'bg-white/5 text-slate-400 hover:text-slate-200'
               }`}
             >
@@ -438,8 +465,9 @@ export function PodcastDetailPage({
                       {ep.downloadStatus === 'failed' && (
                         <span
                           title={ep.downloadError}
-                          className="rounded bg-red-500/15 px-1.5 py-0.5 text-[10px] text-red-300"
+                          className="inline-flex items-center gap-1 rounded bg-red-500/15 px-1.5 py-0.5 text-[10px] text-red-300"
                         >
+                          <AlertTriangle className="h-2.5 w-2.5" />
                           下载失败
                         </span>
                       )}
@@ -489,6 +517,12 @@ export function PodcastDetailPage({
                       )}
                     </div>
 
+                    {ep.downloadStatus === 'failed' && (
+                      <div className="rounded-lg border border-red-500/25 bg-red-500/10 px-2.5 py-1.5 text-[11px] text-red-200 break-all">
+                        失败原因：{ep.downloadError || '音频下载失败，请稍后重试'}
+                      </div>
+                    )}
+
                     {ep.summary && !notesOpen && (
                       <p className="line-clamp-2 text-xs text-slate-400">{ep.summary}</p>
                     )}
@@ -525,11 +559,11 @@ export function PodcastDetailPage({
                       <button
                         type="button"
                         onClick={() => void handleDownloadOne(ep.id)}
-                        title="下载归档到 NAS"
+                        title={ep.downloadStatus === 'failed' ? '重新下载归档到 NAS' : '下载归档到 NAS'}
                         className="flex cursor-pointer items-center gap-1 rounded-xl border border-white/10 bg-white/5 px-2.5 py-1.5 text-slate-200 hover:bg-white/10"
                       >
                         <Download className="h-3.5 w-3.5" />
-                        <span>归档</span>
+                        <span>{ep.downloadStatus === 'failed' ? '重试' : '归档'}</span>
                       </button>
                     )}
 

@@ -47,7 +47,7 @@ export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: P
       : ''
 
   return (
-    <footer className="border-t border-white/10 bg-[#0e121a]/95 backdrop-blur-xl px-4 py-2.5 shrink-0">
+    <footer className="border-t border-white/10 bg-[#0e121a] px-4 py-2.5 shrink-0">
       <div className="mx-auto max-w-7xl flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
         {/* Left: Cover & Title */}
         <button

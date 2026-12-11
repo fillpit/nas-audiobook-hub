@@ -167,6 +167,17 @@ func (s *Store) GetPodcastByID(ctx context.Context, id string) (*Podcast, error)
 	if err != nil {
 		return nil, err
 	}
+	err = s.DB.QueryRowContext(ctx, `
+		SELECT
+			COALESCE(SUM(CASE WHEN download_status = 'downloading' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN download_status = 'queued' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN download_status = 'failed' THEN 1 ELSE 0 END), 0)
+		FROM podcast_episodes
+		WHERE podcast_id = ? AND download_status IN ('downloading', 'queued', 'failed')`, id,
+	).Scan(&p.DownloadingCount, &p.QueuedCount, &p.FailedCount)
+	if err != nil {
+		return nil, err
+	}
 	return &p, nil
 }
 
@@ -222,7 +233,58 @@ func (s *Store) ListPodcasts(ctx context.Context, f PodcastFilter) ([]Podcast, e
 		}
 		res = append(res, p)
 	}
-	return res, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.populatePodcastDownloadCounts(ctx, res); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+func (s *Store) populatePodcastDownloadCounts(ctx context.Context, pods []Podcast) error {
+	if len(pods) == 0 {
+		return nil
+	}
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT podcast_id,
+			COALESCE(SUM(CASE WHEN download_status = 'downloading' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN download_status = 'queued' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN download_status = 'failed' THEN 1 ELSE 0 END), 0)
+		FROM podcast_episodes
+		WHERE download_status IN ('downloading', 'queued', 'failed')
+		GROUP BY podcast_id`,
+	)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	type dlCounts struct {
+		downloading int
+		queued      int
+		failed      int
+	}
+	byPod := make(map[string]dlCounts)
+	for rows.Next() {
+		var podID string
+		var c dlCounts
+		if err := rows.Scan(&podID, &c.downloading, &c.queued, &c.failed); err != nil {
+			return err
+		}
+		byPod[podID] = c
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range pods {
+		if c, ok := byPod[pods[i].ID]; ok {
+			pods[i].DownloadingCount = c.downloading
+			pods[i].QueuedCount = c.queued
+			pods[i].FailedCount = c.failed
+		}
+	}
+	return nil
 }
 
 func (s *Store) UpdatePodcastSettings(ctx context.Context, id string, autoDownload bool, autoDownloadLimit, retentionCount, skipIntroSec, skipOutroSec int) error {
@@ -450,6 +512,8 @@ func (s *Store) ListPodcastEpisodes(ctx context.Context, podcastID, username str
 	switch q.Status {
 	case "downloaded":
 		where = append(where, `pe.download_status = 'downloaded'`)
+	case "failed":
+		where = append(where, `pe.download_status = 'failed'`)
 	case "unplayed":
 		where = append(where, `(pp.episode_id IS NULL OR (pp.is_finished = 0 AND pp.position_sec <= 0))`)
 	case "in_progress":

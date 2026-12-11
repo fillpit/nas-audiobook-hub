@@ -3,6 +3,7 @@ package podcast
 import (
 	"bytes"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -169,6 +170,9 @@ func ParseFeed(r io.Reader) (*ParsedFeed, error) {
 			break
 		}
 		if err != nil {
+			if len(feed.Episodes) > 0 && isTruncatedXMLError(err) {
+				break
+			}
 			return nil, fmt.Errorf("解析 RSS XML 失败: %w", err)
 		}
 
@@ -321,11 +325,13 @@ func ParseFeed(r io.Reader) (*ParsedFeed, error) {
 					cur.Duration = d
 				}
 			case local == "season":
-				if n, convErr := strconv.Atoi(strings.TrimSpace(readText())); convErr == nil && n > 0 {
+				rawSeason := strings.ReplaceAll(strings.TrimSpace(readText()), ",", "")
+				if n, convErr := strconv.Atoi(rawSeason); convErr == nil && n > 0 {
 					cur.Season = n
 				}
 			case local == "episode":
-				if n, convErr := strconv.Atoi(strings.TrimSpace(readText())); convErr == nil && n > 0 {
+				rawEp := strings.ReplaceAll(strings.TrimSpace(readText()), ",", "")
+				if n, convErr := strconv.Atoi(rawEp); convErr == nil && n > 0 {
 					cur.EpisodeNum = n
 				}
 			case local == "episodetype":
@@ -363,6 +369,14 @@ func ParseFeed(r io.Reader) (*ParsedFeed, error) {
 		feed.Title = "未命名播客"
 	}
 	return feed, nil
+}
+
+func isTruncatedXMLError(err error) bool {
+	var synErr *xml.SyntaxError
+	if !errors.As(err, &synErr) {
+		return false
+	}
+	return strings.Contains(strings.ToLower(synErr.Msg), "unexpected eof")
 }
 
 func isItunesTag(space, _ string) bool {

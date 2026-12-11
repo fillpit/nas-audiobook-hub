@@ -13,6 +13,7 @@ import (
 	"nas-audiobook-hub/internal/audio"
 	"nas-audiobook-hub/internal/config"
 	"nas-audiobook-hub/internal/db"
+	"nas-audiobook-hub/internal/media"
 	"nas-audiobook-hub/internal/scraper"
 )
 
@@ -1186,11 +1187,9 @@ func writeBookCoverToDir(dir string, data []byte) error {
 	if len(data) == 0 {
 		return nil
 	}
-	// Standardize on cover.jpg for Audiobookshelf & generic players, or preserve png extension if PNG
-	dst := filepath.Join(dir, "cover.jpg")
-	if len(data) >= 8 && data[0] == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G' {
-		dst = filepath.Join(dir, "cover.png")
-	}
+	ext := media.DetectCoverExt(data)
+	targetName := "cover" + ext
+	dst := filepath.Join(dir, targetName)
 	tmp := dst + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o666); err != nil {
 		_ = os.Remove(tmp)
@@ -1199,6 +1198,11 @@ func writeBookCoverToDir(dir string, data []byte) error {
 	if err := os.Rename(tmp, dst); err != nil {
 		_ = os.Remove(tmp)
 		return err
+	}
+	for _, oldName := range []string{"cover.jpg", "cover.jpeg", "cover.png", "cover.webp", "cover.gif"} {
+		if oldName != targetName {
+			_ = os.Remove(filepath.Join(dir, oldName))
+		}
 	}
 	return nil
 }

@@ -6,7 +6,11 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1046,5 +1050,162 @@ func TestPodcastAIHTTPEndpoints(t *testing.T) {
 	res, _ = doReq(http.MethodDelete, "/api/v1/podcast-episodes/pep-http-ai-1/ai", "")
 	if res.StatusCode != 200 {
 		t.Fatalf("DELETE AI failed: %d", res.StatusCode)
+	}
+}
+
+func TestUploadBookCoverReplacesOldAndCacheHeaders(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.Config{
+		Port:         "4534",
+		DownloadDir:  filepath.Join(tmp, "downloads"),
+		DownloadDirs: []string{filepath.Join(tmp, "downloads")},
+		BookDir:      filepath.Join(tmp, "audiobooks"),
+		DataDir:      filepath.Join(tmp, "data"),
+		AdminUser:    "admin",
+		AdminPass:    "admin123",
+	}
+	if err := cfg.EnsureDirs(); err != nil {
+		t.Fatalf("EnsureDirs: %v", err)
+	}
+	key, err := crypto.LoadOrCreateKey(cfg.SecretKeyPath())
+	if err != nil {
+		t.Fatalf("LoadOrCreateKey: %v", err)
+	}
+	store, err := db.Open(cfg.DBPath(), key, cfg)
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	mm := media.NewManager(cfg)
+	libMgr := &library.Manager{Cfg: cfg, Store: store, Media: mm}
+
+	relDir := "演播者/测试封面书籍"
+	bookDir := filepath.Join(cfg.BookDir, filepath.FromSlash(relDir))
+	if err := os.MkdirAll(bookDir, 0o755); err != nil {
+		t.Fatalf("mkdir bookDir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(bookDir, "01.mp3"), bytes.Repeat([]byte("MP3FRAME"), 64), 0o644); err != nil {
+		t.Fatalf("write audio: %v", err)
+	}
+	oldCoverPath := filepath.Join(bookDir, "cover.jpg")
+	if err := os.WriteFile(oldCoverPath, []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10}, 0o644); err != nil {
+		t.Fatalf("write old cover.jpg: %v", err)
+	}
+
+	bookID := db.StableID("book", relDir)
+	err = store.UpsertBookWithEpisodes(context.Background(), db.Book{
+		ID:     bookID,
+		Title:  "测试封面书籍",
+		Author: "测试作者",
+		RelDir: relDir,
+		Status: "active",
+	}, []db.Episode{{
+		ID:       db.StableID("ep", relDir+"/01.mp3"),
+		Title:    "第1集",
+		FileName: "01.mp3",
+		RelPath:  relDir + "/01.mp3",
+		Duration: 60,
+		Size:     512,
+		Suffix:   "mp3",
+	}})
+	if err != nil {
+		t.Fatalf("UpsertBookWithEpisodes: %v", err)
+	}
+
+	router := NewRouter(cfg, store, libMgr, nil, mm)
+	ts := httptest.NewServer(router)
+	defer ts.Close()
+
+	loginRes, err := http.Post(ts.URL+"/api/v1/auth/login", "application/json",
+		bytes.NewBufferString(`{"username":"admin","password":"admin123"}`))
+	if err != nil || loginRes.StatusCode != 200 {
+		t.Fatalf("login failed: %v", err)
+	}
+	var loginData struct {
+		Token string `json:"token"`
+	}
+	_ = json.NewDecoder(loginRes.Body).Decode(&loginData)
+	loginRes.Body.Close()
+
+	// Build a valid PNG cover
+	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	for y := 0; y < 8; y++ {
+		for x := 0; x < 8; x++ {
+			img.SetRGBA(x, y, color.RGBA{R: 220, G: 150, B: 40, A: 255})
+		}
+	}
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatalf("png.Encode: %v", err)
+	}
+
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	fw, err := mw.CreateFormFile("file", "cover.png")
+	if err != nil {
+		t.Fatalf("CreateFormFile: %v", err)
+	}
+	if _, err := fw.Write(pngBuf.Bytes()); err != nil {
+		t.Fatalf("write png part: %v", err)
+	}
+	_ = mw.Close()
+
+	upReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/books/"+bookID+"/cover", &body)
+	upReq.Header.Set("Authorization", "Bearer "+loginData.Token)
+	upReq.Header.Set("Content-Type", mw.FormDataContentType())
+	upRes, err := http.DefaultClient.Do(upReq)
+	if err != nil {
+		t.Fatalf("upload cover request: %v", err)
+	}
+	defer upRes.Body.Close()
+	if upRes.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(upRes.Body)
+		t.Fatalf("upload cover status=%d body=%s", upRes.StatusCode, string(raw))
+	}
+	var upPayload struct {
+		Book db.Book `json:"book"`
+	}
+	if err := json.NewDecoder(upRes.Body).Decode(&upPayload); err != nil {
+		t.Fatalf("decode upload response: %v", err)
+	}
+	if upPayload.Book.CoverArtID == "" {
+		t.Fatal("expected non-empty coverArtId after upload")
+	}
+
+	// Old cover.jpg must be removed and new cover.png must exist
+	if _, err := os.Stat(oldCoverPath); !os.IsNotExist(err) {
+		t.Fatalf("expected old cover.jpg to be removed, stat err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(bookDir, "cover.png")); err != nil {
+		t.Fatalf("expected new cover.png to exist: %v", err)
+	}
+
+	// Versioned cover request should be immutable
+	verRes, err := http.Get(fmt.Sprintf("%s/api/v1/books/%s/cover?size=128&token=%s&cid=%s",
+		ts.URL, bookID, loginData.Token, upPayload.Book.CoverArtID))
+	if err != nil {
+		t.Fatalf("get versioned cover: %v", err)
+	}
+	verRes.Body.Close()
+	if verRes.StatusCode != http.StatusOK {
+		t.Fatalf("versioned cover status=%d", verRes.StatusCode)
+	}
+	if cc := verRes.Header.Get("Cache-Control"); !strings.Contains(cc, "immutable") {
+		t.Fatalf("expected immutable Cache-Control for versioned cover, got %q", cc)
+	}
+
+	// Unversioned cover request should not be immutable
+	unverRes, err := http.Get(fmt.Sprintf("%s/api/v1/books/%s/cover?size=128&token=%s",
+		ts.URL, bookID, loginData.Token))
+	if err != nil {
+		t.Fatalf("get unversioned cover: %v", err)
+	}
+	unverRes.Body.Close()
+	if unverRes.StatusCode != http.StatusOK {
+		t.Fatalf("unversioned cover status=%d", unverRes.StatusCode)
+	}
+	if cc := unverRes.Header.Get("Cache-Control"); cc != "private, no-cache" {
+		t.Fatalf("expected 'private, no-cache' for unversioned cover, got %q", cc)
 	}
 }
