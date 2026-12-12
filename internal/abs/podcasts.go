@@ -104,7 +104,7 @@ func (s *Server) handlePodcastLibraryPersonalized(w http.ResponseWriter, r *http
 
 	inProgEps, _ := s.DB.ListInProgressPodcastEpisodes(r.Context(), u.Username, 12)
 	latestEps, _, _ := s.DB.ListLatestPodcastEpisodes(r.Context(), u.Username, db.PodcastLatestFilter{
-		Filter: "all",
+		Filter: "unplayed",
 		Limit:  12,
 	})
 	recentPods, _ := s.DB.ListPodcasts(r.Context(), db.PodcastFilter{Sort: "added"})

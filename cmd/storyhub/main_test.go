@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -816,6 +817,39 @@ func TestABSPodcastCompatEndToEnd(t *testing.T) {
 	res, raw = doReq(absTok, http.MethodGet, "/api/me/items-in-progress", "")
 	if res.StatusCode != 200 || !strings.Contains(string(raw), "recentEpisode") || !strings.Contains(string(raw), downloadedEpID) {
 		t.Fatalf("GET /api/me/items-in-progress missing podcast episode: %d %s", res.StatusCode, string(raw))
+	}
+
+	// 7b. Personalized newest-episodes shelf should exclude finished episodes (remoteEpID) and keep unplayed ones (downloadedEpID)
+	res, raw = doReq(absTok, http.MethodGet, "/api/libraries/lib-podcasts/personalized", "")
+	if res.StatusCode != 200 {
+		t.Fatalf("GET lib-podcasts personalized after finishing failed: %d %s", res.StatusCode, string(raw))
+	}
+	var shelves []struct {
+		ID       string `json:"id"`
+		Entities []struct {
+			RecentEpisode *struct {
+				ID string `json:"id"`
+			} `json:"recentEpisode"`
+		} `json:"entities"`
+	}
+	if err := json.Unmarshal(raw, &shelves); err != nil {
+		t.Fatalf("unmarshal personalized shelves failed: %v", err)
+	}
+	var newestEpIDs []string
+	for _, sh := range shelves {
+		if sh.ID == "newest-episodes" {
+			for _, ent := range sh.Entities {
+				if ent.RecentEpisode != nil {
+					newestEpIDs = append(newestEpIDs, ent.RecentEpisode.ID)
+				}
+			}
+		}
+	}
+	if !slices.Contains(newestEpIDs, downloadedEpID) {
+		t.Fatalf("expected unplayed episode %s in newest-episodes shelf, got %v", downloadedEpID, newestEpIDs)
+	}
+	if slices.Contains(newestEpIDs, remoteEpID) {
+		t.Fatalf("expected finished episode %s excluded from newest-episodes shelf, got %v", remoteEpID, newestEpIDs)
 	}
 
 	// 8. Cross-protocol consistency with /api/v1/podcast-episodes/{epID}
