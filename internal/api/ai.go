@@ -185,29 +185,33 @@ func (s *Server) handleTestAISettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Target      string  `json:"target"` // "asr" | "llm"
-		UseProxy    *bool   `json:"useProxy"`
-		ASRProvider *string `json:"asrProvider"`
-		ASRBaseURL  *string `json:"asrBaseUrl"`
-		ASRAPIKey   *string `json:"asrApiKey"`
-		ASRModel    *string `json:"asrModel"`
-		LLMBaseURL  *string `json:"llmBaseUrl"`
-		LLMAPIKey   *string `json:"llmApiKey"`
-		LLMModel    *string `json:"llmModel"`
+		Target         string  `json:"target"` // "asr" | "llm"
+		UseProxy       *bool   `json:"useProxy"`
+		ASRProvider    *string `json:"asrProvider"`
+		ASRBaseURL     *string `json:"asrBaseUrl"`
+		ASRAPIKey      *string `json:"asrApiKey"`
+		ClearASRAPIKey bool    `json:"clearAsrApiKey"`
+		ASRModel       *string `json:"asrModel"`
+		LLMBaseURL     *string `json:"llmBaseUrl"`
+		LLMAPIKey      *string `json:"llmApiKey"`
+		ClearLLMAPIKey bool    `json:"clearLlmApiKey"`
+		LLMModel       *string `json:"llmModel"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
 		return
 	}
 	res := s.aiManager().TestConnection(r.Context(), req.Target, &ai.TestOverride{
-		UseProxy:    req.UseProxy,
-		ASRProvider: req.ASRProvider,
-		ASRBaseURL:  req.ASRBaseURL,
-		ASRAPIKey:   req.ASRAPIKey,
-		ASRModel:    req.ASRModel,
-		LLMBaseURL:  req.LLMBaseURL,
-		LLMAPIKey:   req.LLMAPIKey,
-		LLMModel:    req.LLMModel,
+		UseProxy:       req.UseProxy,
+		ASRProvider:    req.ASRProvider,
+		ASRBaseURL:     req.ASRBaseURL,
+		ASRAPIKey:      req.ASRAPIKey,
+		ClearASRAPIKey: req.ClearASRAPIKey,
+		ASRModel:       req.ASRModel,
+		LLMBaseURL:     req.LLMBaseURL,
+		LLMAPIKey:      req.LLMAPIKey,
+		ClearLLMAPIKey: req.ClearLLMAPIKey,
+		LLMModel:       req.LLMModel,
 	})
 	writeJSON(w, http.StatusOK, res)
 }

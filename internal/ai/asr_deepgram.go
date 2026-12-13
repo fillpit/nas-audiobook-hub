@@ -104,7 +104,9 @@ func transcribeDeepgram(ctx context.Context, client *http.Client, st config.AISe
 		return nil, err
 	}
 	req.ContentLength = fi.Size()
-	req.Header.Set("Authorization", "Token "+strings.TrimSpace(st.ASRAPIKey))
+	if key := strings.TrimSpace(st.ASRAPIKey); key != "" {
+		req.Header.Set("Authorization", "Token "+key)
+	}
 	ct := strings.TrimSpace(chunk.ContentType)
 	if ct == "" {
 		ct = "audio/mpeg"

@@ -155,6 +155,34 @@ func DefaultAISettings() AISettings {
 	}
 }
 
+// HasCustomASRBaseURL reports whether ASRBaseURL points to a non-default endpoint.
+func (s AISettings) HasCustomASRBaseURL() bool {
+	b := strings.TrimRight(strings.TrimSpace(s.ASRBaseURL), "/")
+	if b == "" {
+		return false
+	}
+	if NormalizeASRProvider(s.ASRProvider) == ASRProviderOpenAI {
+		return !strings.EqualFold(b, DefaultOpenAIBaseURL)
+	}
+	return !strings.EqualFold(b, DefaultDeepgramBaseURL)
+}
+
+// HasCustomLLMBaseURL reports whether LLMBaseURL points to a non-default endpoint.
+func (s AISettings) HasCustomLLMBaseURL() bool {
+	b := strings.TrimRight(strings.TrimSpace(s.LLMBaseURL), "/")
+	return b != "" && !strings.EqualFold(b, DefaultOpenAIBaseURL)
+}
+
+// IsASRConfigured reports whether ASR has an API key or a custom base URL (e.g. keyless local service).
+func (s AISettings) IsASRConfigured() bool {
+	return strings.TrimSpace(s.ASRAPIKey) != "" || s.HasCustomASRBaseURL()
+}
+
+// IsLLMConfigured reports whether LLM has an API key or a custom base URL (e.g. keyless local service).
+func (s AISettings) IsLLMConfigured() bool {
+	return strings.TrimSpace(s.LLMAPIKey) != "" || s.HasCustomLLMBaseURL()
+}
+
 // NormalizeASRProvider normalizes an ASR provider identifier to deepgram or openai.
 func NormalizeASRProvider(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {

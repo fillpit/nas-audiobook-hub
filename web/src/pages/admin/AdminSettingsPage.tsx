@@ -197,6 +197,15 @@ export function AdminSettingsPage() {
   const enabledSources = settings.scraperSources ?? []
   const enabledSet = new Set(enabledSources)
 
+  const asrBaseTrimmed = (aiForm?.asrBaseUrl || '').trim().replace(/\/+$/, '')
+  const defaultAsrBase =
+    aiForm?.asrProvider === 'openai' ? 'https://api.openai.com/v1' : 'https://api.deepgram.com'
+  const hasCustomAsrBaseUrl =
+    asrBaseTrimmed !== '' && asrBaseTrimmed.toLowerCase() !== defaultAsrBase
+  const llmBaseTrimmed = (aiForm?.llmBaseUrl || '').trim().replace(/\/+$/, '')
+  const hasCustomLlmBaseUrl =
+    llmBaseTrimmed !== '' && llmBaseTrimmed.toLowerCase() !== 'https://api.openai.com/v1'
+
   const toggleScraperSource = (id: string) => {
     const next = enabledSet.has(id)
       ? enabledSources.filter((s) => s !== id)
@@ -477,7 +486,7 @@ export function AdminSettingsPage() {
                 </span>
               </div>
               <p className="mt-1 text-slate-400">
-                纯云端 API 按单集按需触发，支持带时间戳说话人分离逐字稿与可跳转章节摘要（API Key 经 AES-GCM 加密存储）。
+                支持云端 API 或本地自建兼容服务（如 Voicebox / Ollama / faster-whisper），按单集按需触发，API Key 经 AES-GCM 加密存储。
               </p>
             </div>
             <button
@@ -523,6 +532,7 @@ export function AdminSettingsPage() {
               <span>
                 复用播客网络代理
                 {aiView.podcastProxyUrl ? ` (${aiView.podcastProxyUrl})` : '（当前未配置代理）'}
+                （本地 / 局域网地址自动直连不走代理）
               </span>
             </label>
           </div>
@@ -584,7 +594,7 @@ export function AdminSettingsPage() {
                   className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-white"
                 >
                   <option value="deepgram">Deepgram（推荐：极速 + 原生精准说话人分离）</option>
-                  <option value="openai">OpenAI 兼容 Audio API（gpt-4o-transcribe-diarize / Groq / 中转）</option>
+                  <option value="openai">OpenAI 兼容 Audio API（gpt-4o-transcribe-diarize / Voicebox / Groq / 本地服务）</option>
                 </select>
               </label>
 
@@ -606,7 +616,7 @@ export function AdminSettingsPage() {
 
               <div className="space-y-1">
                 <div className="flex items-center justify-between text-slate-400">
-                  <span>ASR API Key</span>
+                  <span>ASR API Key{hasCustomAsrBaseUrl ? '（自定义地址可留空）' : ''}</span>
                   {aiView.hasAsrApiKey && !aiForm.clearAsrApiKey && (
                     <span className="flex items-center gap-2">
                       <span className="font-mono text-[11px] text-emerald-300">
@@ -631,7 +641,13 @@ export function AdminSettingsPage() {
                   onChange={(e) =>
                     setAiForm({ ...aiForm, asrApiKey: e.target.value, clearAsrApiKey: false })
                   }
-                  placeholder={aiView.hasAsrApiKey ? '留空表示保持现有密钥不变' : '输入 API Key'}
+                  placeholder={
+                    aiView.hasAsrApiKey && !aiForm.clearAsrApiKey
+                      ? '留空表示保持现有密钥不变'
+                      : hasCustomAsrBaseUrl
+                        ? '本地 / 免鉴权服务可留空'
+                        : '输入 API Key'
+                  }
                   className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 font-mono text-white placeholder-slate-500"
                 />
               </div>
@@ -726,7 +742,7 @@ export function AdminSettingsPage() {
 
               <label className="block">
                 <span className="mb-1 block text-slate-400">
-                  LLM Base URL（支持 OpenAI / DeepSeek / 通义百炼 / OpenRouter）
+                  LLM Base URL（支持 OpenAI / DeepSeek / 通义百炼 / OpenRouter / Ollama 本地服务）
                 </span>
                 <input
                   type="text"
@@ -739,7 +755,7 @@ export function AdminSettingsPage() {
 
               <div className="space-y-1">
                 <div className="flex items-center justify-between text-slate-400">
-                  <span>LLM API Key</span>
+                  <span>LLM API Key{hasCustomLlmBaseUrl ? '（自定义地址可留空）' : ''}</span>
                   {aiView.hasLlmApiKey && !aiForm.clearLlmApiKey && (
                     <span className="flex items-center gap-2">
                       <span className="font-mono text-[11px] text-emerald-300">
@@ -764,7 +780,13 @@ export function AdminSettingsPage() {
                   onChange={(e) =>
                     setAiForm({ ...aiForm, llmApiKey: e.target.value, clearLlmApiKey: false })
                   }
-                  placeholder={aiView.hasLlmApiKey ? '留空表示保持现有密钥不变' : '输入 API Key'}
+                  placeholder={
+                    aiView.hasLlmApiKey && !aiForm.clearLlmApiKey
+                      ? '留空表示保持现有密钥不变'
+                      : hasCustomLlmBaseUrl
+                        ? '本地 / 免鉴权服务（如 Ollama）可留空'
+                        : '输入 API Key'
+                  }
                   className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 font-mono text-white placeholder-slate-500"
                 />
               </div>

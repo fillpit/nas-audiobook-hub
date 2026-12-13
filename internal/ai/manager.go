@@ -7,6 +7,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -36,14 +37,16 @@ type Capabilities struct {
 }
 
 type TestOverride struct {
-	UseProxy    *bool
-	ASRProvider *string
-	ASRBaseURL  *string
-	ASRAPIKey   *string
-	ASRModel    *string
-	LLMBaseURL  *string
-	LLMAPIKey   *string
-	LLMModel    *string
+	UseProxy       *bool
+	ASRProvider    *string
+	ASRBaseURL     *string
+	ASRAPIKey      *string
+	ClearASRAPIKey bool
+	ASRModel       *string
+	LLMBaseURL     *string
+	LLMAPIKey      *string
+	ClearLLMAPIKey bool
+	LLMModel       *string
 }
 
 type TestResult struct {
@@ -127,8 +130,8 @@ func (m *Manager) Capabilities(ctx context.Context) Capabilities {
 	}
 	return Capabilities{
 		Enabled:       st.Enabled,
-		ASRConfigured: strings.TrimSpace(st.ASRAPIKey) != "",
-		LLMConfigured: strings.TrimSpace(st.LLMAPIKey) != "",
+		ASRConfigured: st.IsASRConfigured(),
+		LLMConfigured: st.IsLLMConfigured(),
 		ASRProvider:   st.ASRProvider,
 		ASRModel:      st.ASRModel,
 		LLMModel:      st.LLMModel,
@@ -143,8 +146,8 @@ func (m *Manager) EnqueueTranscribe(ctx context.Context, episodeID string, autoS
 	if !st.Enabled {
 		return nil, false, fmt.Errorf("AI 功能尚未开启，请先前往「系统设置」启用")
 	}
-	if strings.TrimSpace(st.ASRAPIKey) == "" {
-		return nil, false, fmt.Errorf("请先在「系统设置」配置 ASR 语音转写 API Key")
+	if !st.IsASRConfigured() {
+		return nil, false, fmt.Errorf("请先在「系统设置」配置 ASR API Key 或自定义 ASR Base URL")
 	}
 
 	ep, err := m.Store.GetPodcastEpisodeByID(ctx, episodeID, "")
@@ -166,10 +169,10 @@ func (m *Manager) EnqueueTranscribe(ctx context.Context, episodeID string, autoS
 		return existing, false, nil
 	}
 	if existing != nil && existing.TranscriptStatus == "completed" && !force {
-		if autoTranslate && strings.TrimSpace(st.LLMAPIKey) != "" && existing.TranslationStatus != "completed" && existing.TranslationStatus != "queued" && existing.TranslationStatus != "processing" {
+		if autoTranslate && st.IsLLMConfigured() && existing.TranslationStatus != "completed" && existing.TranslationStatus != "queued" && existing.TranslationStatus != "processing" {
 			_, _, _ = m.EnqueueTranslate(ctx, episodeID, "", false)
 		}
-		if autoSummarize && strings.TrimSpace(st.LLMAPIKey) != "" && existing.SummaryStatus != "completed" && existing.SummaryStatus != "queued" && existing.SummaryStatus != "processing" {
+		if autoSummarize && st.IsLLMConfigured() && existing.SummaryStatus != "completed" && existing.SummaryStatus != "queued" && existing.SummaryStatus != "processing" {
 			return m.EnqueueSummarize(ctx, episodeID, false)
 		}
 		cur, _ := m.Store.GetPodcastEpisodeAI(ctx, episodeID)
@@ -221,8 +224,8 @@ func (m *Manager) EnqueueSummarize(ctx context.Context, episodeID string, force 
 	if !st.Enabled {
 		return nil, false, fmt.Errorf("AI 功能尚未开启，请先前往「系统设置」启用")
 	}
-	if strings.TrimSpace(st.LLMAPIKey) == "" {
-		return nil, false, fmt.Errorf("请先在「系统设置」配置 LLM 摘要 API Key")
+	if !st.IsLLMConfigured() {
+		return nil, false, fmt.Errorf("请先在「系统设置」配置 LLM API Key 或自定义 LLM Base URL")
 	}
 
 	ep, err := m.Store.GetPodcastEpisodeByID(ctx, episodeID, "")
@@ -289,8 +292,8 @@ func (m *Manager) EnqueueTranslate(ctx context.Context, episodeID, targetLang st
 	if !st.Enabled {
 		return nil, false, fmt.Errorf("AI 功能尚未开启，请先前往「系统设置」启用")
 	}
-	if strings.TrimSpace(st.LLMAPIKey) == "" {
-		return nil, false, fmt.Errorf("请先在「系统设置」配置 LLM API Key")
+	if !st.IsLLMConfigured() {
+		return nil, false, fmt.Errorf("请先在「系统设置」配置 LLM API Key 或自定义 LLM Base URL")
 	}
 
 	ep, err := m.Store.GetPodcastEpisodeByID(ctx, episodeID, "")
@@ -409,8 +412,8 @@ func (m *Manager) executeTranscribeJob(ctx context.Context, episodeID string, au
 		_ = m.Store.UpsertPodcastEpisodeAITranscriptState(m.BaseCtx, episodeID, ep.PodcastID, "failed", "", err.Error())
 		return
 	}
-	if !st.Enabled || strings.TrimSpace(st.ASRAPIKey) == "" {
-		_ = m.Store.UpsertPodcastEpisodeAITranscriptState(m.BaseCtx, episodeID, ep.PodcastID, "failed", "", "AI 未启用或未配置 ASR Key")
+	if !st.Enabled || !st.IsASRConfigured() {
+		_ = m.Store.UpsertPodcastEpisodeAITranscriptState(m.BaseCtx, episodeID, ep.PodcastID, "failed", "", "AI 未启用或未配置 ASR 服务")
 		return
 	}
 
@@ -466,10 +469,10 @@ func (m *Manager) executeTranscribeJob(ctx context.Context, episodeID string, au
 		return
 	}
 
-	if autoTranslate && strings.TrimSpace(st.LLMAPIKey) != "" {
+	if autoTranslate && st.IsLLMConfigured() {
 		m.executeTranslateJob(ctx, episodeID, "")
 	}
-	if autoSummarize && strings.TrimSpace(st.LLMAPIKey) != "" {
+	if autoSummarize && st.IsLLMConfigured() {
 		m.executeSummarizeJob(ctx, episodeID)
 	}
 }
@@ -489,8 +492,8 @@ func (m *Manager) executeTranslateJob(ctx context.Context, episodeID, targetLang
 		return
 	}
 	resolvedLang := resolveTargetLanguage(targetLang, st.SummaryLanguage)
-	if !st.Enabled || strings.TrimSpace(st.LLMAPIKey) == "" {
-		_ = m.Store.UpdatePodcastEpisodeAITranslationState(m.BaseCtx, episodeID, ep.PodcastID, "failed", resolvedLang, "AI 未启用或未配置 LLM Key")
+	if !st.Enabled || !st.IsLLMConfigured() {
+		_ = m.Store.UpdatePodcastEpisodeAITranslationState(m.BaseCtx, episodeID, ep.PodcastID, "failed", resolvedLang, "AI 未启用或未配置 LLM 服务")
 		return
 	}
 
@@ -536,8 +539,8 @@ func (m *Manager) executeSummarizeJob(ctx context.Context, episodeID string) {
 		_ = m.Store.UpdatePodcastEpisodeAISummaryState(m.BaseCtx, episodeID, ep.PodcastID, "failed", err.Error())
 		return
 	}
-	if !st.Enabled || strings.TrimSpace(st.LLMAPIKey) == "" {
-		_ = m.Store.UpdatePodcastEpisodeAISummaryState(m.BaseCtx, episodeID, ep.PodcastID, "failed", "AI 未启用或未配置 LLM Key")
+	if !st.Enabled || !st.IsLLMConfigured() {
+		_ = m.Store.UpdatePodcastEpisodeAISummaryState(m.BaseCtx, episodeID, ep.PodcastID, "failed", "AI 未启用或未配置 LLM 服务")
 		return
 	}
 
@@ -600,7 +603,9 @@ func (m *Manager) TestConnection(ctx context.Context, target string, override *T
 			}
 			st.ASRBaseURL = v
 		}
-		if override.ASRAPIKey != nil && strings.TrimSpace(*override.ASRAPIKey) != "" {
+		if override.ClearASRAPIKey {
+			st.ASRAPIKey = ""
+		} else if override.ASRAPIKey != nil && strings.TrimSpace(*override.ASRAPIKey) != "" {
 			st.ASRAPIKey = strings.TrimSpace(*override.ASRAPIKey)
 		}
 		if override.ASRModel != nil && strings.TrimSpace(*override.ASRModel) != "" {
@@ -613,9 +618,13 @@ func (m *Manager) TestConnection(ctx context.Context, target string, override *T
 			}
 			if v != "" {
 				st.LLMBaseURL = v
+			} else {
+				st.LLMBaseURL = config.DefaultOpenAIBaseURL
 			}
 		}
-		if override.LLMAPIKey != nil && strings.TrimSpace(*override.LLMAPIKey) != "" {
+		if override.ClearLLMAPIKey {
+			st.LLMAPIKey = ""
+		} else if override.LLMAPIKey != nil && strings.TrimSpace(*override.LLMAPIKey) != "" {
 			st.LLMAPIKey = strings.TrimSpace(*override.LLMAPIKey)
 		}
 		if override.LLMModel != nil && strings.TrimSpace(*override.LLMModel) != "" {
@@ -629,8 +638,8 @@ func (m *Manager) TestConnection(ctx context.Context, target string, override *T
 
 	switch strings.ToLower(strings.TrimSpace(target)) {
 	case "asr":
-		if strings.TrimSpace(st.ASRAPIKey) == "" {
-			return TestResult{OK: false, Message: "请先填写 ASR API Key", LatencyMs: time.Since(started).Milliseconds()}
+		if !st.IsASRConfigured() {
+			return TestResult{OK: false, Message: "请先填写 ASR API Key（或配置自定义 ASR Base URL）", LatencyMs: time.Since(started).Milliseconds()}
 		}
 		if st.ASRProvider == config.ASRProviderOpenAI {
 			base := strings.TrimRight(strings.TrimSpace(st.ASRBaseURL), "/")
@@ -642,7 +651,9 @@ func (m *Manager) TestConnection(ctx context.Context, target string, override *T
 			if reqErr != nil {
 				return TestResult{OK: false, Message: reqErr.Error(), LatencyMs: time.Since(started).Milliseconds()}
 			}
-			req.Header.Set("Authorization", "Bearer "+st.ASRAPIKey)
+			if key := strings.TrimSpace(st.ASRAPIKey); key != "" {
+				req.Header.Set("Authorization", "Bearer "+key)
+			}
 			resp, doErr := client.Do(req)
 			if doErr != nil {
 				return TestResult{OK: false, Message: fmt.Sprintf("连接 ASR 失败: %v", doErr), LatencyMs: time.Since(started).Milliseconds()}
@@ -663,7 +674,9 @@ func (m *Manager) TestConnection(ctx context.Context, target string, override *T
 		if reqErr != nil {
 			return TestResult{OK: false, Message: reqErr.Error(), LatencyMs: time.Since(started).Milliseconds()}
 		}
-		req.Header.Set("Authorization", "Token "+st.ASRAPIKey)
+		if key := strings.TrimSpace(st.ASRAPIKey); key != "" {
+			req.Header.Set("Authorization", "Token "+key)
+		}
 		resp, doErr := client.Do(req)
 		if doErr != nil {
 			return TestResult{OK: false, Message: fmt.Sprintf("连接 Deepgram 失败: %v", doErr), LatencyMs: time.Since(started).Milliseconds()}
@@ -676,8 +689,8 @@ func (m *Manager) TestConnection(ctx context.Context, target string, override *T
 		return TestResult{OK: true, Message: "Deepgram 连接验证通过", LatencyMs: time.Since(started).Milliseconds()}
 
 	case "llm":
-		if strings.TrimSpace(st.LLMAPIKey) == "" {
-			return TestResult{OK: false, Message: "请先填写 LLM API Key", LatencyMs: time.Since(started).Milliseconds()}
+		if !st.IsLLMConfigured() {
+			return TestResult{OK: false, Message: "请先填写 LLM API Key（或配置自定义 LLM Base URL）", LatencyMs: time.Since(started).Milliseconds()}
 		}
 		endpoint := resolveLLMChatURL(st.LLMBaseURL)
 		model := strings.TrimSpace(st.LLMModel)
@@ -708,17 +721,57 @@ func (m *Manager) TestConnection(ctx context.Context, target string, override *T
 	}
 }
 
+var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
+
+func isLocalOrLANHost(host string) bool {
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if h == "" {
+		return false
+	}
+	if h == "localhost" ||
+		strings.HasSuffix(h, ".localhost") ||
+		strings.HasSuffix(h, ".local") ||
+		strings.HasSuffix(h, ".lan") ||
+		strings.HasSuffix(h, ".home.arpa") ||
+		strings.HasSuffix(h, ".internal") {
+		return true
+	}
+	if addr, err := netip.ParseAddr(h); err == nil {
+		addr = addr.Unmap()
+		return addr.IsLoopback() ||
+			addr.IsPrivate() ||
+			addr.IsLinkLocalUnicast() ||
+			addr.IsLinkLocalMulticast() ||
+			addr.IsUnspecified() ||
+			cgnatPrefix.Contains(addr)
+	}
+	return !strings.Contains(h, ".") && !strings.Contains(h, ":")
+}
+
+func buildProxyFunc(proxyURL string) func(*http.Request) (*url.URL, error) {
+	baseProxy := http.ProxyFromEnvironment
+	if trimmed := strings.TrimSpace(proxyURL); trimmed != "" {
+		if parsed, err := url.Parse(trimmed); err == nil {
+			baseProxy = http.ProxyURL(parsed)
+		}
+	}
+	return func(req *http.Request) (*url.URL, error) {
+		if req != nil && req.URL != nil && isLocalOrLANHost(req.URL.Hostname()) {
+			return nil, nil
+		}
+		return baseProxy(req)
+	}
+}
+
 func (m *Manager) buildHTTPClient(ctx context.Context, useProxy bool, respHeaderTimeout, totalTimeout time.Duration) *http.Client {
-	proxyFunc := http.ProxyFromEnvironment
+	proxyURL := ""
 	if useProxy && m.Store != nil {
-		if rt, err := m.Store.GetRuntimeSettings(ctx); err == nil && strings.TrimSpace(rt.PodcastProxyURL) != "" {
-			if parsed, pErr := url.Parse(strings.TrimSpace(rt.PodcastProxyURL)); pErr == nil {
-				proxyFunc = http.ProxyURL(parsed)
-			}
+		if rt, err := m.Store.GetRuntimeSettings(ctx); err == nil {
+			proxyURL = rt.PodcastProxyURL
 		}
 	}
 	tr := &http.Transport{
-		Proxy: proxyFunc,
+		Proxy: buildProxyFunc(proxyURL),
 		DialContext: (&net.Dialer{
 			Timeout:   20 * time.Second,
 			KeepAlive: 30 * time.Second,

@@ -439,6 +439,233 @@ func TestSplitLongSegmentsAndBatchTranslate(t *testing.T) {
 	}
 }
 
+func TestAISettingsConfiguredWithoutKeyForCustomBaseURL(t *testing.T) {
+	def := config.DefaultAISettings()
+	if def.IsASRConfigured() || def.IsLLMConfigured() {
+		t.Fatalf("expected default empty-key settings not configured: %+v", def)
+	}
+
+	officialOpenAI := config.DefaultAISettings()
+	officialOpenAI.ASRProvider = config.ASRProviderOpenAI
+	officialOpenAI.ASRBaseURL = config.DefaultOpenAIBaseURL + "/"
+	officialOpenAI.LLMBaseURL = config.DefaultOpenAIBaseURL + "/"
+	if officialOpenAI.IsASRConfigured() || officialOpenAI.IsLLMConfigured() {
+		t.Fatalf("expected official OpenAI base URL without key to remain unconfigured: %+v", officialOpenAI)
+	}
+
+	officialDeepgram := config.DefaultAISettings()
+	officialDeepgram.ASRProvider = config.ASRProviderDeepgram
+	officialDeepgram.ASRBaseURL = config.DefaultDeepgramBaseURL
+	if officialDeepgram.IsASRConfigured() {
+		t.Fatalf("expected official Deepgram base URL without key to remain unconfigured")
+	}
+
+	custom := config.DefaultAISettings()
+	custom.ASRProvider = config.ASRProviderOpenAI
+	custom.ASRBaseURL = "http://192.168.1.50:17493/v1"
+	custom.LLMBaseURL = "http://localhost:11434/v1"
+	if !custom.IsASRConfigured() || !custom.IsLLMConfigured() {
+		t.Fatalf("expected custom ASR/LLM base URLs without keys to be considered configured: %+v", custom)
+	}
+}
+
+func TestLocalOrLANHostAndProxyBypass(t *testing.T) {
+	proxyFn := buildProxyFunc("http://127.0.0.1:7890")
+
+	directURLs := []string{
+		"http://localhost:17493/v1/models",
+		"http://127.0.0.1:17493/v1/audio/transcriptions",
+		"http://[::1]:11434/v1/chat/completions",
+		"http://192.168.1.50:17493/v1/models",
+		"http://10.0.0.5:8000/v1/models",
+		"http://172.16.0.2:8000/v1/models",
+		"http://100.64.1.2:17493/v1/models",
+		"http://macbook.local:17493/v1/models",
+		"http://host.docker.internal:17493/v1/models",
+		"http://voicebox:17493/v1/models",
+	}
+	for _, raw := range directURLs {
+		req, err := http.NewRequest(http.MethodGet, raw, nil)
+		if err != nil {
+			t.Fatalf("NewRequest(%s): %v", raw, err)
+		}
+		p, err := proxyFn(req)
+		if err != nil {
+			t.Fatalf("proxyFn(%s) error: %v", raw, err)
+		}
+		if p != nil {
+			t.Fatalf("expected direct connection (nil proxy) for %s, got %s", raw, p.String())
+		}
+	}
+
+	proxiedURLs := []string{
+		"https://api.openai.com/v1/models",
+		"https://api.deepgram.com/v1/listen",
+		"https://8.8.8.8/",
+	}
+	for _, raw := range proxiedURLs {
+		req, err := http.NewRequest(http.MethodGet, raw, nil)
+		if err != nil {
+			t.Fatalf("NewRequest(%s): %v", raw, err)
+		}
+		p, err := proxyFn(req)
+		if err != nil {
+			t.Fatalf("proxyFn(%s) error: %v", raw, err)
+		}
+		if p == nil || p.String() != "http://127.0.0.1:7890" {
+			t.Fatalf("expected configured proxy for %s, got %v", raw, p)
+		}
+	}
+}
+
+func TestKeylessCustomOpenAIASRAndLLMFlow(t *testing.T) {
+	cfg, store := openTestDB(t)
+	ctx := context.Background()
+
+	var authSawHeader atomic.Bool
+	mockVoicebox := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			authSawHeader.Store(true)
+			http.Error(w, "unexpected authorization header", http.StatusBadRequest)
+			return
+		}
+		switch r.URL.Path {
+		case "/v1/models":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"whisper-large-v3-turbo"}]}`))
+		case "/v1/audio/transcriptions":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"language": "zh",
+				"duration": 10.0,
+				"segments": [{"start": 0.0, "end": 5.0, "text": "本地无密钥转写成功。"}]
+			}`))
+		case "/v1/chat/completions":
+			w.Header().Set("Content-Type", "application/json")
+			var reqBody map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&reqBody)
+			content := `{"overview":"本地大模型摘要。","keyPoints":["免鉴权直连"],"chapters":[{"title":"开篇","startSec":0,"endSec":10,"summary":"本地转写测试"}]}`
+			if msgs, ok := reqBody["messages"].([]any); ok && len(msgs) > 1 {
+				if m, ok := msgs[1].(map[string]any); ok && m["content"] == "ping" {
+					content = "OK"
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{
+					{"message": map[string]string{"content": content}},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockVoicebox.Close()
+
+	// Configure an unreachable proxy and enable UseProxy to verify loopback/LAN auto-bypass.
+	rt := config.DefaultRuntimeSettings()
+	rt.DownloadDirs = cfg.DefaultDownloadDirs()
+	rt.PodcastProxyURL = "http://127.0.0.1:1"
+	if err := store.SaveRuntimeSettings(ctx, rt); err != nil {
+		t.Fatalf("SaveRuntimeSettings: %v", err)
+	}
+
+	if err := store.SaveAISettings(ctx, config.AISettings{
+		Enabled:         true,
+		UseProxy:        true,
+		ASRProvider:     config.ASRProviderOpenAI,
+		ASRBaseURL:      mockVoicebox.URL + "/v1",
+		ASRAPIKey:       "",
+		ASRModel:        "whisper-large-v3-turbo",
+		ASRLanguage:     "auto",
+		ASRDiarize:      false,
+		LLMBaseURL:      mockVoicebox.URL + "/v1",
+		LLMAPIKey:       "",
+		LLMModel:        "qwen2.5:7b",
+		SummaryLanguage: "zh-CN",
+	}); err != nil {
+		t.Fatalf("SaveAISettings: %v", err)
+	}
+
+	podRelDir := "VoiceboxPod"
+	podDir := filepath.Join(cfg.EffectivePodcastDir(), podRelDir)
+	_ = os.MkdirAll(podDir, 0o777)
+	wavPath := filepath.Join(podDir, "ep1.wav")
+	if err := os.WriteFile(wavPath, buildSilentWAV(8000), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	pod := &db.Podcast{ID: "pod-keyless", FeedURL: "https://example.com/rss", Title: "本地电台", RelDir: podRelDir}
+	if err := store.UpsertPodcast(ctx, pod); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertPodcastEpisodes(ctx, pod.ID, []db.PodcastEpisode{{
+		ID:             "pep-keyless-1",
+		GUID:           "g-keyless-1",
+		Title:          "无 Key 测试集",
+		DownloadStatus: "downloaded",
+		RelPath:        podRelDir + "/ep1.wav",
+		ContentType:    "audio/wav",
+		Duration:       10,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	mgrCtx, mgrCancel := context.WithCancel(context.Background())
+	defer mgrCancel()
+	mgr := NewManager(cfg, store, mgrCtx)
+
+	caps := mgr.Capabilities(ctx)
+	if !caps.Enabled || !caps.ASRConfigured || !caps.LLMConfigured {
+		t.Fatalf("expected capabilities configured without API keys, got %+v", caps)
+	}
+	if res := mgr.TestConnection(ctx, "asr", nil); !res.OK {
+		t.Fatalf("expected keyless local ASR TestConnection ok, got %+v", res)
+	}
+	if res := mgr.TestConnection(ctx, "llm", nil); !res.OK {
+		t.Fatalf("expected keyless local LLM TestConnection ok, got %+v", res)
+	}
+
+	_, started, err := mgr.EnqueueTranscribe(ctx, "pep-keyless-1", true, false, false)
+	if err != nil || !started {
+		t.Fatalf("EnqueueTranscribe failed: started=%v err=%v", started, err)
+	}
+
+	deadline := time.Now().Add(15 * time.Second)
+	var finalAI *db.PodcastEpisodeAI
+	for time.Now().Before(deadline) {
+		rec, gErr := store.GetPodcastEpisodeAI(ctx, "pep-keyless-1")
+		if gErr == nil && rec != nil && rec.TranscriptStatus == "completed" && rec.SummaryStatus == "completed" {
+			finalAI = rec
+			break
+		}
+		if rec != nil && (rec.TranscriptStatus == "failed" || rec.SummaryStatus == "failed") {
+			t.Fatalf("keyless AI job failed: transcript=%s summary=%s", rec.TranscriptError, rec.SummaryError)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if finalAI == nil || len(finalAI.Segments) == 0 || !strings.Contains(finalAI.Overview, "本地") {
+		t.Fatalf("unexpected keyless AI result: %+v", finalAI)
+	}
+
+	// Verify ClearASRAPIKey in TestOverride clears a previously saved key instead of sending it.
+	if err := store.SaveAISettings(ctx, config.AISettings{
+		Enabled:     true,
+		UseProxy:    true,
+		ASRProvider: config.ASRProviderOpenAI,
+		ASRBaseURL:  mockVoicebox.URL + "/v1",
+		ASRAPIKey:   "stale-secret-key",
+		ASRModel:    "whisper-large-v3-turbo",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if res := mgr.TestConnection(ctx, "asr", &TestOverride{ClearASRAPIKey: true}); !res.OK {
+		t.Fatalf("expected ClearASRAPIKey TestConnection ok without sending stale key, got %+v", res)
+	}
+	if authSawHeader.Load() {
+		t.Fatalf("expected no Authorization header to be sent to keyless server")
+	}
+}
+
 func buildSilentWAV(sampleCount int) []byte {
 	dataSize := sampleCount * 2
 	fileSize := 36 + dataSize

@@ -200,7 +200,9 @@ func doOpenAITranscribeOnce(
 		return nil, 0, err
 	}
 	req.ContentLength = fi.Size()
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(apiKey))
+	if key := strings.TrimSpace(apiKey); key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
 	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("Accept", "application/json")
 
