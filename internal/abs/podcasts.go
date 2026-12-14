@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"nas-audiobook-hub/internal/auth"
 	"nas-audiobook-hub/internal/db"
+	"nas-audiobook-hub/internal/syncbus"
 )
 
 func (s *Server) absPodcastLibraryObject() map[string]any {
@@ -268,6 +269,13 @@ func (s *Server) handlePlayPodcastEpisode(w http.ResponseWriter, r *http.Request
 		currentTime = pr.PositionSec
 	}
 
+	var playReq struct {
+		DeviceInfo struct {
+			DeviceID string `json:"deviceId"`
+		} `json:"deviceInfo"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&playReq)
+
 	sessID := "sess-" + uuid.NewString()
 	s.sessMu.Lock()
 	s.sessions[sessID] = playSession{
@@ -276,6 +284,7 @@ func (s *Server) handlePlayPodcastEpisode(w http.ResponseWriter, r *http.Request
 		MediaType: "podcast",
 		PodcastID: podID,
 		EpisodeID: epID,
+		DeviceID:  strings.TrimSpace(playReq.DeviceInfo.DeviceID),
 		Created:   time.Now().Unix(),
 	}
 	s.sessMu.Unlock()
@@ -339,9 +348,13 @@ func (s *Server) handlePatchPodcastProgress(w http.ResponseWriter, r *http.Reque
 	}
 
 	var req struct {
-		CurrentTime *float64 `json:"currentTime"`
-		Duration    *float64 `json:"duration"`
-		IsFinished  *bool    `json:"isFinished"`
+		CurrentTime       *float64 `json:"currentTime"`
+		Duration          *float64 `json:"duration"`
+		IsFinished        *bool    `json:"isFinished"`
+		ClientUpdatedAtMs *int64   `json:"clientUpdatedAtMs"`
+		UpdatedAt         *int64   `json:"updatedAt"`
+		DeviceID          string   `json:"deviceId"`
+		Force             bool     `json:"force"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "Bad Request", http.StatusBadRequest)
@@ -356,23 +369,46 @@ func (s *Server) handlePatchPodcastProgress(w http.ResponseWriter, r *http.Reque
 	if req.Duration != nil {
 		durSec = *req.Duration
 	}
+	clientMs := req.ClientUpdatedAtMs
+	if clientMs == nil && req.UpdatedAt != nil && *req.UpdatedAt > 0 {
+		clientMs = req.UpdatedAt
+	}
 
-	pr, err := s.DB.UpsertPodcastProgress(r.Context(), u.Username, epID, posSec, durSec, 0, req.IsFinished)
+	res, err := s.DB.UpsertPodcastProgressWithResult(r.Context(), db.PodcastProgressUpdateInput{
+		Username:          u.Username,
+		EpisodeID:         epID,
+		PositionSec:       posSec,
+		DurationSec:       durSec,
+		IsFinished:        req.IsFinished,
+		ClientUpdatedAtMs: clientMs,
+		DeviceID:          strings.TrimSpace(req.DeviceID),
+		Force:             req.Force,
+	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	writeJSON(w, http.StatusOK, buildABSPodcastProgress(*pr))
+	if res.Applied && res.Progress != nil && s.SyncHub != nil {
+		s.SyncHub.Publish(u.Username, syncbus.PodcastEvent(*res.Progress))
+	}
+	payload := buildABSPodcastProgress(*res.Progress)
+	payload["applied"] = res.Applied
+	payload["stale"] = res.Stale
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (s *Server) handleBatchUpdateProgress(w http.ResponseWriter, r *http.Request) {
 	u := auth.UserFromContext(r.Context())
 	var items []struct {
-		LibraryItemID string   `json:"libraryItemId"`
-		EpisodeID     string   `json:"episodeId"`
-		CurrentTime   *float64 `json:"currentTime"`
-		Duration      *float64 `json:"duration"`
-		IsFinished    *bool    `json:"isFinished"`
+		LibraryItemID     string   `json:"libraryItemId"`
+		EpisodeID         string   `json:"episodeId"`
+		CurrentTime       *float64 `json:"currentTime"`
+		Duration          *float64 `json:"duration"`
+		IsFinished        *bool    `json:"isFinished"`
+		ClientUpdatedAtMs *int64   `json:"clientUpdatedAtMs"`
+		UpdatedAt         *int64   `json:"updatedAt"`
+		DeviceID          string   `json:"deviceId"`
+		Force             bool     `json:"force"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&items); err != nil {
 		http.Error(w, "Bad Request", http.StatusBadRequest)
@@ -380,6 +416,11 @@ func (s *Server) handleBatchUpdateProgress(w http.ResponseWriter, r *http.Reques
 	}
 
 	for _, it := range items {
+		clientMs := it.ClientUpdatedAtMs
+		if clientMs == nil && it.UpdatedAt != nil && *it.UpdatedAt > 0 {
+			clientMs = it.UpdatedAt
+		}
+		deviceID := strings.TrimSpace(it.DeviceID)
 		if strings.TrimSpace(it.EpisodeID) != "" {
 			posSec := -1.0
 			if it.CurrentTime != nil {
@@ -389,14 +430,30 @@ func (s *Server) handleBatchUpdateProgress(w http.ResponseWriter, r *http.Reques
 			if it.Duration != nil {
 				durSec = *it.Duration
 			}
-			_, _ = s.DB.UpsertPodcastProgress(r.Context(), u.Username, it.EpisodeID, posSec, durSec, 0, it.IsFinished)
+			if res, err := s.DB.UpsertPodcastProgressWithResult(r.Context(), db.PodcastProgressUpdateInput{
+				Username:          u.Username,
+				EpisodeID:         it.EpisodeID,
+				PositionSec:       posSec,
+				DurationSec:       durSec,
+				IsFinished:        it.IsFinished,
+				ClientUpdatedAtMs: clientMs,
+				DeviceID:          deviceID,
+				Force:             it.Force,
+			}); err == nil && res.Applied && res.Progress != nil && s.SyncHub != nil {
+				s.SyncHub.Publish(u.Username, syncbus.PodcastEvent(*res.Progress))
+			}
 		} else if strings.TrimSpace(it.LibraryItemID) != "" {
-			_, _ = s.DB.UpsertProgress(r.Context(), db.ProgressUpdateInput{
-				Username:         u.Username,
-				BookID:           it.LibraryItemID,
-				TotalPositionSec: it.CurrentTime,
-				IsFinished:       it.IsFinished,
-			})
+			if res, err := s.DB.UpsertProgressWithResult(r.Context(), db.ProgressUpdateInput{
+				Username:          u.Username,
+				BookID:            it.LibraryItemID,
+				TotalPositionSec:  it.CurrentTime,
+				IsFinished:        it.IsFinished,
+				ClientUpdatedAtMs: clientMs,
+				DeviceID:          deviceID,
+				Force:             it.Force,
+			}); err == nil && res.Applied && s.SyncHub != nil {
+				s.SyncHub.Publish(u.Username, syncbus.BookEvent(res.Progress))
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -580,6 +637,10 @@ func (s *Server) buildABSPodcastEpisode(ep db.PodcastEpisode, idx int) map[strin
 }
 
 func buildABSPodcastProgress(p db.PodcastProgress) map[string]any {
+	lastUpdateMs := p.UpdatedAtMs
+	if lastUpdateMs <= 0 {
+		lastUpdateMs = p.UpdatedAt * 1000
+	}
 	return map[string]any{
 		"id":                        p.PodcastID + "-" + p.EpisodeID,
 		"libraryItemId":             p.PodcastID,
@@ -591,7 +652,7 @@ func buildABSPodcastProgress(p db.PodcastProgress) map[string]any {
 		"currentTime":               p.PositionSec,
 		"isFinished":                p.IsFinished,
 		"hideFromContinueListening": false,
-		"lastUpdate":                p.UpdatedAt * 1000,
+		"lastUpdate":                lastUpdateMs,
 		"startedAt":                 p.LastPlayedAt * 1000,
 	}
 }

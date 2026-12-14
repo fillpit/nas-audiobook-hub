@@ -14,6 +14,7 @@ import (
 	"nas-audiobook-hub/internal/db"
 	"nas-audiobook-hub/internal/media"
 	"nas-audiobook-hub/internal/podcast"
+	"nas-audiobook-hub/internal/syncbus"
 )
 
 func (s *Server) podcastManager() *podcast.Manager {
@@ -303,25 +304,56 @@ func (s *Server) handleDeletePodcastEpisodeFile(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-func (s *Server) handleUpsertPodcastProgress(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleGetPodcastProgress(w http.ResponseWriter, r *http.Request) {
 	u := auth.UserFromContext(r.Context())
 	id := chi.URLParam(r, "id")
-	var req struct {
-		PositionSec   float64 `json:"positionSec"`
-		DurationSec   float64 `json:"durationSec"`
-		PlaybackSpeed float64 `json:"playbackSpeed"`
-		IsFinished    *bool   `json:"isFinished"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
-		return
-	}
-	pr, err := s.DB.UpsertPodcastProgress(r.Context(), u.Username, id, req.PositionSec, req.DurationSec, req.PlaybackSpeed, req.IsFinished)
+	pr, err := s.DB.GetPodcastProgress(r.Context(), u.Username, id)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"progress": pr})
+}
+
+func (s *Server) handleUpsertPodcastProgress(w http.ResponseWriter, r *http.Request) {
+	u := auth.UserFromContext(r.Context())
+	id := chi.URLParam(r, "id")
+	var req struct {
+		PositionSec       float64 `json:"positionSec"`
+		DurationSec       float64 `json:"durationSec"`
+		PlaybackSpeed     float64 `json:"playbackSpeed"`
+		IsFinished        *bool   `json:"isFinished"`
+		ClientUpdatedAtMs *int64  `json:"clientUpdatedAtMs"`
+		DeviceID          string  `json:"deviceId"`
+		Force             bool    `json:"force"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
+		return
+	}
+	res, err := s.DB.UpsertPodcastProgressWithResult(r.Context(), db.PodcastProgressUpdateInput{
+		Username:          u.Username,
+		EpisodeID:         id,
+		PositionSec:       req.PositionSec,
+		DurationSec:       req.DurationSec,
+		PlaybackSpeed:     req.PlaybackSpeed,
+		IsFinished:        req.IsFinished,
+		ClientUpdatedAtMs: req.ClientUpdatedAtMs,
+		DeviceID:          strings.TrimSpace(req.DeviceID),
+		Force:             req.Force,
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if res.Applied && res.Progress != nil && s.SyncHub != nil {
+		s.SyncHub.Publish(u.Username, syncbus.PodcastEvent(*res.Progress))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"progress": res.Progress,
+		"applied":  res.Applied,
+		"stale":    res.Stale,
+	})
 }
 
 func (s *Server) handlePodcastCover(w http.ResponseWriter, r *http.Request) {

@@ -29,6 +29,7 @@ export function BookDetailPage({
   const currentEpisode = usePlayerStore((s) => s.currentEpisode)
   const updateBookLocally = usePlayerStore((s) => s.updateBookLocally)
   const updateBookPrefsLocally = usePlayerStore((s) => s.updateBookPrefsLocally)
+  const progressSyncVersion = usePlayerStore((s) => s.progressSyncVersion)
 
   const [book, setBook] = useState<Book | null>(null)
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([])
@@ -43,8 +44,8 @@ export function BookDetailPage({
   const [showScrape, setShowScrape] = useState(false)
   const [showEdit, setShowEdit] = useState(false)
 
-  const loadBook = async () => {
-    setLoading(true)
+  const loadBook = async (silent = false) => {
+    if (!silent) setLoading(true)
     try {
       const res = await api.getBook(bookId)
       setBook(res.book)
@@ -52,7 +53,7 @@ export function BookDetailPage({
       setSkipIntro(res.book.skipIntroSec || 0)
       setSkipOutro(res.book.skipOutroSec || 0)
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }
 
@@ -63,9 +64,14 @@ export function BookDetailPage({
   }
 
   useEffect(() => {
-    void loadBook()
+    void loadBook(false)
     setChunkIdx(0)
   }, [bookId])
+
+  useEffect(() => {
+    if (progressSyncVersion === 0) return
+    void loadBook(true)
+  }, [progressSyncVersion, bookId])
 
   useEffect(() => {
     void loadEpisodeChunk(chunkIdx, order)

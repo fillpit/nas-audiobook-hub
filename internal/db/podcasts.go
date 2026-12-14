@@ -55,19 +55,21 @@ func scanPodcastEpisodeWithMeta(scanner interface{ Scan(dest ...any) error }, wi
 	}
 
 	var (
-		podTitle   sql.NullString
-		podAuthor  sql.NullString
-		podCoverID sql.NullString
-		prUser     sql.NullString
-		prPodID    sql.NullString
-		prEpID     sql.NullString
-		prPos      sql.NullFloat64
-		prDur      sql.NullFloat64
-		prRatio    sql.NullFloat64
-		prSpeed    sql.NullFloat64
-		prFin      sql.NullInt64
-		prPlayedAt sql.NullInt64
+		podTitle    sql.NullString
+		podAuthor   sql.NullString
+		podCoverID  sql.NullString
+		prUser      sql.NullString
+		prPodID     sql.NullString
+		prEpID      sql.NullString
+		prPos       sql.NullFloat64
+		prDur       sql.NullFloat64
+		prRatio     sql.NullFloat64
+		prSpeed     sql.NullFloat64
+		prFin       sql.NullInt64
+		prPlayedAt  sql.NullInt64
 		prUpdAt     sql.NullInt64
+		prUpdAtMs   sql.NullInt64
+		prDeviceID  sql.NullString
 		aiTrStatus  sql.NullString
 		aiSmStatus  sql.NullString
 		aiTrlStatus sql.NullString
@@ -80,6 +82,7 @@ func scanPodcastEpisodeWithMeta(scanner interface{ Scan(dest ...any) error }, wi
 		&ep.CreatedAt, &ep.UpdatedAt,
 		&podTitle, &podAuthor, &podCoverID,
 		&prUser, &prPodID, &prEpID, &prPos, &prDur, &prRatio, &prSpeed, &prFin, &prPlayedAt, &prUpdAt,
+		&prUpdAtMs, &prDeviceID,
 		&aiTrStatus, &aiSmStatus, &aiTrlStatus,
 	)
 	if err != nil {
@@ -93,6 +96,10 @@ func scanPodcastEpisodeWithMeta(scanner interface{ Scan(dest ...any) error }, wi
 	ep.AISummaryStatus = aiSmStatus.String
 	ep.AITranslationStatus = aiTrlStatus.String
 	if prEpID.Valid && prEpID.String != "" {
+		updMs := prUpdAtMs.Int64
+		if updMs == 0 && prUpdAt.Int64 > 0 {
+			updMs = prUpdAt.Int64 * 1000
+		}
 		ep.Progress = &PodcastProgress{
 			Username:      prUser.String,
 			PodcastID:     prPodID.String,
@@ -104,6 +111,8 @@ func scanPodcastEpisodeWithMeta(scanner interface{ Scan(dest ...any) error }, wi
 			IsFinished:    prFin.Int64 == 1,
 			LastPlayedAt:  prPlayedAt.Int64,
 			UpdatedAt:     prUpdAt.Int64,
+			UpdatedAtMs:   updMs,
+			DeviceID:      prDeviceID.String,
 		}
 	}
 	return ep, nil
@@ -482,6 +491,7 @@ func (s *Store) GetPodcastEpisodeByID(ctx context.Context, id, username string) 
 		p.title, p.author, p.cover_art_id,
 		pp.username, pp.podcast_id, pp.episode_id, pp.position_sec, pp.duration_sec,
 		pp.progress_ratio, pp.playback_speed, pp.is_finished, pp.last_played_at, pp.updated_at,
+		pp.updated_at_ms, pp.device_id,
 		ai.transcript_status, ai.summary_status, ai.translation_status
 		FROM podcast_episodes pe
 		JOIN podcasts p ON p.id = pe.podcast_id
@@ -551,6 +561,7 @@ func (s *Store) ListPodcastEpisodes(ctx context.Context, podcastID, username str
 		p.title, p.author, p.cover_art_id,
 		pp.username, pp.podcast_id, pp.episode_id, pp.position_sec, pp.duration_sec,
 		pp.progress_ratio, pp.playback_speed, pp.is_finished, pp.last_played_at, pp.updated_at,
+		pp.updated_at_ms, pp.device_id,
 		ai.transcript_status, ai.summary_status, ai.translation_status
 		FROM podcast_episodes pe
 		JOIN podcasts p ON p.id = pe.podcast_id
@@ -612,6 +623,7 @@ func (s *Store) ListLatestPodcastEpisodes(ctx context.Context, username string, 
 		p.title, p.author, p.cover_art_id,
 		pp.username, pp.podcast_id, pp.episode_id, pp.position_sec, pp.duration_sec,
 		pp.progress_ratio, pp.playback_speed, pp.is_finished, pp.last_played_at, pp.updated_at,
+		pp.updated_at_ms, pp.device_id,
 		ai.transcript_status, ai.summary_status, ai.translation_status
 		FROM podcast_episodes pe
 		JOIN podcasts p ON p.id = pe.podcast_id
@@ -645,6 +657,7 @@ func (s *Store) ListInProgressPodcastEpisodes(ctx context.Context, username stri
 		p.title, p.author, p.cover_art_id,
 		pp.username, pp.podcast_id, pp.episode_id, pp.position_sec, pp.duration_sec,
 		pp.progress_ratio, pp.playback_speed, pp.is_finished, pp.last_played_at, pp.updated_at,
+		pp.updated_at_ms, pp.device_id,
 		ai.transcript_status, ai.summary_status, ai.translation_status
 		FROM podcast_progress pp
 		JOIN podcast_episodes pe ON pe.id = pp.episode_id
@@ -827,11 +840,13 @@ func (s *Store) GetPodcastProgress(ctx context.Context, username, episodeID stri
 	var isFin int
 	err := s.DB.QueryRowContext(ctx, `
 		SELECT username, podcast_id, episode_id, position_sec, duration_sec,
-			progress_ratio, playback_speed, is_finished, last_played_at, updated_at
+			progress_ratio, playback_speed, is_finished, last_played_at, updated_at,
+			updated_at_ms, client_updated_at_ms, device_id
 		FROM podcast_progress WHERE username = ? AND episode_id = ?`, username, episodeID,
 	).Scan(
 		&p.Username, &p.PodcastID, &p.EpisodeID, &p.PositionSec, &p.DurationSec,
 		&p.ProgressRatio, &p.PlaybackSpeed, &isFin, &p.LastPlayedAt, &p.UpdatedAt,
+		&p.UpdatedAtMs, &p.ClientUpdatedAtMs, &p.DeviceID,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -840,13 +855,17 @@ func (s *Store) GetPodcastProgress(ctx context.Context, username, episodeID stri
 		return nil, err
 	}
 	p.IsFinished = isFin == 1
+	if p.UpdatedAtMs == 0 && p.UpdatedAt > 0 {
+		p.UpdatedAtMs = p.UpdatedAt * 1000
+	}
 	return &p, nil
 }
 
 func (s *Store) ListPodcastProgressByUser(ctx context.Context, username string) ([]PodcastProgress, error) {
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT username, podcast_id, episode_id, position_sec, duration_sec,
-			progress_ratio, playback_speed, is_finished, last_played_at, updated_at
+			progress_ratio, playback_speed, is_finished, last_played_at, updated_at,
+			updated_at_ms, client_updated_at_ms, device_id
 		FROM podcast_progress
 		WHERE username = ?
 		ORDER BY updated_at DESC`, username,
@@ -863,51 +882,96 @@ func (s *Store) ListPodcastProgressByUser(ctx context.Context, username string) 
 		if err := rows.Scan(
 			&p.Username, &p.PodcastID, &p.EpisodeID, &p.PositionSec, &p.DurationSec,
 			&p.ProgressRatio, &p.PlaybackSpeed, &isFin, &p.LastPlayedAt, &p.UpdatedAt,
+			&p.UpdatedAtMs, &p.ClientUpdatedAtMs, &p.DeviceID,
 		); err != nil {
 			return nil, err
 		}
 		p.IsFinished = isFin == 1
+		if p.UpdatedAtMs == 0 && p.UpdatedAt > 0 {
+			p.UpdatedAtMs = p.UpdatedAt * 1000
+		}
 		res = append(res, p)
 	}
 	return res, rows.Err()
 }
 
+type PodcastProgressUpdateInput struct {
+	Username          string
+	EpisodeID         string
+	PositionSec       float64
+	DurationSec       float64
+	PlaybackSpeed     float64
+	IsFinished        *bool
+	ClientUpdatedAtMs *int64
+	DeviceID          string
+	Force             bool
+}
+
+type PodcastProgressWriteResult struct {
+	Progress *PodcastProgress
+	Applied  bool
+	Stale    bool
+}
+
 func (s *Store) UpsertPodcastProgress(ctx context.Context, username, episodeID string, posSec, durSec, speed float64, isFinished *bool) (*PodcastProgress, error) {
+	res, err := s.UpsertPodcastProgressWithResult(ctx, PodcastProgressUpdateInput{
+		Username:      username,
+		EpisodeID:     episodeID,
+		PositionSec:   posSec,
+		DurationSec:   durSec,
+		PlaybackSpeed: speed,
+		IsFinished:    isFinished,
+	})
+	return res.Progress, err
+}
+
+func (s *Store) UpsertPodcastProgressWithResult(ctx context.Context, in PodcastProgressUpdateInput) (PodcastProgressWriteResult, error) {
 	var podcastID string
 	var epDur int
-	err := s.DB.QueryRowContext(ctx, `SELECT podcast_id, duration FROM podcast_episodes WHERE id = ?`, episodeID).Scan(&podcastID, &epDur)
+	err := s.DB.QueryRowContext(ctx, `SELECT podcast_id, duration FROM podcast_episodes WHERE id = ?`, in.EpisodeID).Scan(&podcastID, &epDur)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, sql.ErrNoRows
+		return PodcastProgressWriteResult{}, sql.ErrNoRows
 	}
 	if err != nil {
-		return nil, err
+		return PodcastProgressWriteResult{}, err
 	}
 
-	existing, err := s.GetPodcastProgress(ctx, username, episodeID)
+	existing, err := s.GetPodcastProgress(ctx, in.Username, in.EpisodeID)
 	if err != nil {
-		return nil, err
+		return PodcastProgressWriteResult{}, err
+	}
+
+	if existing != nil && !in.Force && in.ClientUpdatedAtMs != nil && *in.ClientUpdatedAtMs > 0 {
+		existingMs := effectiveProgressTimestampMs(existing.ClientUpdatedAtMs, existing.UpdatedAtMs, existing.UpdatedAt)
+		if existingMs > 0 && *in.ClientUpdatedAtMs+staleToleranceMs < existingMs {
+			return PodcastProgressWriteResult{
+				Progress: existing,
+				Applied:  false,
+				Stale:    true,
+			}, nil
+		}
 	}
 
 	p := PodcastProgress{
-		Username:      username,
+		Username:      in.Username,
 		PodcastID:     podcastID,
-		EpisodeID:     episodeID,
+		EpisodeID:     in.EpisodeID,
 		PlaybackSpeed: 1.0,
 	}
 	if existing != nil {
 		p = *existing
 	}
 
-	if posSec >= 0 {
-		p.PositionSec = posSec
+	if in.PositionSec >= 0 {
+		p.PositionSec = in.PositionSec
 	}
-	if durSec > 0 {
-		p.DurationSec = durSec
+	if in.DurationSec > 0 {
+		p.DurationSec = in.DurationSec
 	} else if p.DurationSec <= 0 && epDur > 0 {
 		p.DurationSec = float64(epDur)
 	}
-	if speed >= 0.5 && speed <= 3.5 {
-		p.PlaybackSpeed = speed
+	if in.PlaybackSpeed >= 0.5 && in.PlaybackSpeed <= 3.5 {
+		p.PlaybackSpeed = in.PlaybackSpeed
 	}
 	if p.PlaybackSpeed <= 0 {
 		p.PlaybackSpeed = 1.0
@@ -920,14 +984,14 @@ func (s *Store) UpsertPodcastProgress(ctx context.Context, username, episodeID s
 		p.ProgressRatio = math.Min(1.0, math.Max(0.0, p.PositionSec/p.DurationSec))
 	}
 
-	if isFinished != nil {
-		p.IsFinished = *isFinished
+	if in.IsFinished != nil {
+		p.IsFinished = *in.IsFinished
 		if p.IsFinished {
 			p.ProgressRatio = 1.0
 			if p.DurationSec > 0 && p.PositionSec == 0 {
 				p.PositionSec = p.DurationSec
 			}
-		} else if posSec == 0 && p.ProgressRatio >= 1.0 {
+		} else if in.PositionSec == 0 && p.ProgressRatio >= 1.0 {
 			p.ProgressRatio = 0
 			p.PositionSec = 0
 		}
@@ -936,15 +1000,22 @@ func (s *Store) UpsertPodcastProgress(ctx context.Context, username, episodeID s
 		p.ProgressRatio = 1.0
 	}
 
-	now := time.Now().Unix()
+	nowMs := time.Now().UnixMilli()
+	now := nowMs / 1000
 	p.LastPlayedAt = now
 	p.UpdatedAt = now
+	p.UpdatedAtMs = nowMs
+	p.ClientUpdatedAtMs = clampClientTimestampMs(in.ClientUpdatedAtMs, nowMs)
+	if in.DeviceID != "" {
+		p.DeviceID = in.DeviceID
+	}
 
 	_, err = s.DB.ExecContext(ctx, `
 		INSERT INTO podcast_progress (
 			username, podcast_id, episode_id, position_sec, duration_sec,
-			progress_ratio, playback_speed, is_finished, last_played_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			progress_ratio, playback_speed, is_finished, last_played_at, updated_at,
+			updated_at_ms, client_updated_at_ms, device_id
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(username, episode_id) DO UPDATE SET
 			position_sec=excluded.position_sec,
 			duration_sec=excluded.duration_sec,
@@ -952,12 +1023,16 @@ func (s *Store) UpsertPodcastProgress(ctx context.Context, username, episodeID s
 			playback_speed=excluded.playback_speed,
 			is_finished=excluded.is_finished,
 			last_played_at=excluded.last_played_at,
-			updated_at=excluded.updated_at`,
+			updated_at=excluded.updated_at,
+			updated_at_ms=excluded.updated_at_ms,
+			client_updated_at_ms=excluded.client_updated_at_ms,
+			device_id=excluded.device_id`,
 		p.Username, p.PodcastID, p.EpisodeID, p.PositionSec, p.DurationSec,
 		p.ProgressRatio, p.PlaybackSpeed, boolToInt(p.IsFinished), p.LastPlayedAt, p.UpdatedAt,
+		p.UpdatedAtMs, p.ClientUpdatedAtMs, p.DeviceID,
 	)
 	if err != nil {
-		return nil, err
+		return PodcastProgressWriteResult{}, err
 	}
-	return &p, nil
+	return PodcastProgressWriteResult{Progress: &p, Applied: true, Stale: false}, nil
 }

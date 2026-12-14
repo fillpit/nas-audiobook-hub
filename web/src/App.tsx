@@ -19,6 +19,7 @@ import {
 import { AudioController } from './components/AudioController'
 import { LoginPage } from './components/LoginPage'
 import { PlayerBar } from './components/PlayerBar'
+import { ProgressSyncManager } from './components/ProgressSyncManager'
 import { AdminConnectPage } from './pages/admin/AdminConnectPage'
 import { AdminLibraryPage } from './pages/admin/AdminLibraryPage'
 import { AdminScraperPage } from './pages/admin/AdminScraperPage'
@@ -291,6 +292,7 @@ export default function App() {
         </div>
       </div>
 
+      <ProgressSyncManager />
       <PlayerBar
         onOpenBook={openBook}
         onOpenPodcast={openPodcast}

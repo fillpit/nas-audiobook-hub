@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -1241,5 +1242,169 @@ func TestUploadBookCoverReplacesOldAndCacheHeaders(t *testing.T) {
 	}
 	if cc := unverRes.Header.Get("Cache-Control"); cc != "private, no-cache" {
 		t.Fatalf("expected 'private, no-cache' for unversioned cover, got %q", cc)
+	}
+}
+
+func TestCrossDeviceProgressSyncAndSSE(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.Config{
+		Port:         "4534",
+		DownloadDir:  filepath.Join(tmp, "downloads"),
+		DownloadDirs: []string{filepath.Join(tmp, "downloads")},
+		TransferMode: config.TransferModeMove,
+		BookDir:      filepath.Join(tmp, "audiobooks"),
+		DataDir:      filepath.Join(tmp, "data"),
+		AdminUser:    "admin",
+		AdminPass:    "admin123",
+	}
+	if err := cfg.EnsureDirs(); err != nil {
+		t.Fatalf("EnsureDirs: %v", err)
+	}
+	key, err := crypto.LoadOrCreateKey(cfg.SecretKeyPath())
+	if err != nil {
+		t.Fatalf("LoadOrCreateKey: %v", err)
+	}
+	store, err := db.Open(cfg.DBPath(), key, cfg)
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	book := db.Book{ID: "book-sse-1", Title: "跨端同步测试", RelDir: "cross-sync"}
+	eps := []db.Episode{
+		{ID: "ep-sse-1", Title: "第1集", FileName: "01.mp3", RelPath: "cross-sync/01.mp3", Duration: 500, Suffix: "mp3", ContentType: "audio/mpeg"},
+	}
+	if err := store.UpsertBookWithEpisodes(context.Background(), book, eps); err != nil {
+		t.Fatalf("UpsertBookWithEpisodes: %v", err)
+	}
+
+	mm := media.NewManager(cfg)
+	libMgr := &library.Manager{Cfg: cfg, Store: store, Media: mm}
+	router := NewRouterWithAll(cfg, store, libMgr, nil, mm, nil, nil)
+	ts := httptest.NewServer(router)
+	defer ts.Close()
+
+	// Login to get token
+	loginRes, err := http.Post(ts.URL+"/api/v1/auth/login", "application/json",
+		bytes.NewBufferString(`{"username":"admin","password":"admin123"}`))
+	if err != nil || loginRes.StatusCode != 200 {
+		t.Fatalf("login failed: %v", err)
+	}
+	var loginPayload struct {
+		Token string `json:"token"`
+	}
+	_ = json.NewDecoder(loginRes.Body).Decode(&loginPayload)
+	loginRes.Body.Close()
+
+	// 1. Connect Web SSE /api/v1/events/progress?token=...
+	sseCtx, sseCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer sseCancel()
+	sseReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, ts.URL+"/api/v1/events/progress?token="+loginPayload.Token, nil)
+	sseRes, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatalf("SSE connect failed: %v", err)
+	}
+	defer sseRes.Body.Close()
+	if sseRes.StatusCode != http.StatusOK {
+		t.Fatalf("SSE status=%d", sseRes.StatusCode)
+	}
+	if ct := sseRes.Header.Get("Content-Type"); !strings.Contains(ct, "text/event-stream") {
+		t.Fatalf("expected text/event-stream, got %q", ct)
+	}
+
+	reader := bufio.NewReader(sseRes.Body)
+	// Read initial ": connected" comment line
+	line, err := reader.ReadString('\n')
+	if err != nil || !strings.Contains(line, ": connected") {
+		t.Fatalf("expected : connected line, got %q err=%v", line, err)
+	}
+	_, _ = reader.ReadString('\n') // blank line
+
+	// 2. iOS (ABS) starts playback session & syncs 220s with newer timestamp
+	playBody := `{"deviceInfo":{"deviceId":"ios-test-1"}}`
+	playReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/items/"+book.ID+"/play", bytes.NewBufferString(playBody))
+	playReq.Header.Set("Authorization", "Bearer "+loginPayload.Token)
+	playRes, err := http.DefaultClient.Do(playReq)
+	if err != nil || playRes.StatusCode != http.StatusOK {
+		t.Fatalf("ABS play failed: %v", err)
+	}
+	var playData struct {
+		ID string `json:"id"`
+	}
+	_ = json.NewDecoder(playRes.Body).Decode(&playData)
+	playRes.Body.Close()
+
+	tNew := time.Now().UnixMilli()
+	syncBody := fmt.Sprintf(`{"currentTime":220,"duration":500,"clientUpdatedAtMs":%d}`, tNew)
+	syncReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/sessions/"+playData.ID+"/sync", bytes.NewBufferString(syncBody))
+	syncReq.Header.Set("Authorization", "Bearer "+loginPayload.Token)
+	syncRes, err := http.DefaultClient.Do(syncReq)
+	if err != nil || syncRes.StatusCode != http.StatusOK {
+		t.Fatalf("ABS sync failed: %v", err)
+	}
+	syncRes.Body.Close()
+
+	// 3. Verify Web SSE receives the ABS progress event
+	var eventData string
+	for {
+		l, rErr := reader.ReadString('\n')
+		if rErr != nil {
+			t.Fatalf("read SSE event failed: %v", rErr)
+		}
+		if strings.HasPrefix(l, "data: ") {
+			eventData = strings.TrimSpace(strings.TrimPrefix(l, "data: "))
+			break
+		}
+	}
+	var sseEvt struct {
+		MediaType        string  `json:"mediaType"`
+		BookID           string  `json:"bookId"`
+		TotalPositionSec float64 `json:"totalPositionSec"`
+		DeviceID         string  `json:"deviceId"`
+	}
+	if err := json.Unmarshal([]byte(eventData), &sseEvt); err != nil {
+		t.Fatalf("unmarshal SSE event: %v (raw=%s)", err, eventData)
+	}
+	if sseEvt.MediaType != "book" || sseEvt.BookID != book.ID || sseEvt.TotalPositionSec != 220 || sseEvt.DeviceID != "ios-test-1" {
+		t.Fatalf("unexpected SSE event: %+v", sseEvt)
+	}
+
+	// 4. Web sends stale update (10s older) -> rejected with stale=true, keeping 220s
+	tOld := tNew - 10000
+	staleBody := fmt.Sprintf(`{"episodeId":"ep-sse-1","episodePositionSec":45,"clientUpdatedAtMs":%d,"deviceId":"web-test-1"}`, tOld)
+	staleReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/books/"+book.ID+"/progress", bytes.NewBufferString(staleBody))
+	staleReq.Header.Set("Authorization", "Bearer "+loginPayload.Token)
+	staleRes, err := http.DefaultClient.Do(staleReq)
+	if err != nil || staleRes.StatusCode != http.StatusOK {
+		t.Fatalf("Web stale PUT failed: %v", err)
+	}
+	var staleResp struct {
+		Applied  bool                `json:"applied"`
+		Stale    bool                `json:"stale"`
+		Progress db.PlaybackProgress `json:"progress"`
+	}
+	_ = json.NewDecoder(staleRes.Body).Decode(&staleResp)
+	staleRes.Body.Close()
+	if staleResp.Applied || !staleResp.Stale || staleResp.Progress.TotalPositionSec != 220 {
+		t.Fatalf("expected stale response keeping 220s, got %+v", staleResp)
+	}
+
+	// 5. Web sends forced update -> accepted
+	forceBody := fmt.Sprintf(`{"episodeId":"ep-sse-1","episodePositionSec":45,"clientUpdatedAtMs":%d,"deviceId":"web-test-1","force":true}`, tOld)
+	forceReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/books/"+book.ID+"/progress", bytes.NewBufferString(forceBody))
+	forceReq.Header.Set("Authorization", "Bearer "+loginPayload.Token)
+	forceRes, err := http.DefaultClient.Do(forceReq)
+	if err != nil || forceRes.StatusCode != http.StatusOK {
+		t.Fatalf("Web force PUT failed: %v", err)
+	}
+	var forceResp struct {
+		Applied  bool                `json:"applied"`
+		Stale    bool                `json:"stale"`
+		Progress db.PlaybackProgress `json:"progress"`
+	}
+	_ = json.NewDecoder(forceRes.Body).Decode(&forceResp)
+	forceRes.Body.Close()
+	if !forceResp.Applied || forceResp.Stale || forceResp.Progress.TotalPositionSec != 45 {
+		t.Fatalf("expected forced write at 45s, got %+v", forceResp)
 	}
 }

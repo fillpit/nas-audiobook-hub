@@ -113,6 +113,7 @@ export function PodcastEpisodePage({
   const playPodcastEpisode = usePlayerStore((s) => s.playPodcastEpisode)
   const togglePlay = usePlayerStore((s) => s.togglePlay)
   const seekTo = usePlayerStore((s) => s.seekTo)
+  const progressSyncVersion = usePlayerStore((s) => s.progressSyncVersion)
 
   const activeSegRef = useRef<HTMLDivElement | null>(null)
   const lastScrolledSegIdRef = useRef<number>(-1)
@@ -156,6 +157,11 @@ export function PodcastEpisodePage({
     setUserPickedDisplayMode(false)
     void loadData(false)
   }, [episodeId])
+
+  useEffect(() => {
+    if (progressSyncVersion === 0) return
+    void loadData(true)
+  }, [progressSyncVersion, episodeId])
 
   const isJobRunning =
     ai?.transcriptStatus === 'queued' ||

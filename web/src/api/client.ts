@@ -16,6 +16,14 @@ export interface PlaybackProgress {
   isFinished: boolean
   lastPlayedAt: number
   updatedAt: number
+  updatedAtMs?: number
+  deviceId?: string
+}
+
+export interface ProgressSyncResponse<T> {
+  progress: T
+  applied?: boolean
+  stale?: boolean
 }
 
 export interface Book {
@@ -235,6 +243,8 @@ export interface PodcastProgress {
   isFinished: boolean
   lastPlayedAt: number
   updatedAt: number
+  updatedAtMs?: number
+  deviceId?: string
 }
 
 export interface Podcast {
@@ -518,6 +528,33 @@ export interface BrowseDirsResult {
 }
 
 const TOKEN_KEY = 'storyhub_token'
+const WEB_DEVICE_ID_KEY = 'storyhub_web_device_id'
+
+let fallbackWebDeviceId = ''
+
+export function getWebDeviceId(): string {
+  try {
+    const existing = sessionStorage.getItem(WEB_DEVICE_ID_KEY)
+    if (existing) return existing
+    const rand =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+    const created = `web-${rand}`
+    sessionStorage.setItem(WEB_DEVICE_ID_KEY, created)
+    return created
+  } catch {
+    if (!fallbackWebDeviceId) {
+      fallbackWebDeviceId = `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+    }
+    return fallbackWebDeviceId
+  }
+}
+
+export function progressEventsUrl(): string {
+  const tok = encodeURIComponent(getToken())
+  return `/api/v1/events/progress?token=${tok}`
+}
 
 export function getToken(): string {
   return localStorage.getItem(TOKEN_KEY) || ''
@@ -623,6 +660,9 @@ export const api = {
       `/books/${encodeURIComponent(bookId)}/episodes?offset=${offset}&limit=${limit}&order=${order}`,
     ),
 
+  getBookProgress: (bookId: string) =>
+    request<{ progress: PlaybackProgress | null }>(`/books/${encodeURIComponent(bookId)}/progress`),
+
   updateProgress: (
     bookId: string,
     payload: {
@@ -631,12 +671,49 @@ export const api = {
       totalPositionSec?: number
       playbackSpeed?: number
       isFinished?: boolean
+      clientUpdatedAtMs?: number
+      deviceId?: string
+      force?: boolean
     },
   ) =>
-    request<{ progress: PlaybackProgress }>(`/books/${encodeURIComponent(bookId)}/progress`, {
+    request<ProgressSyncResponse<PlaybackProgress>>(`/books/${encodeURIComponent(bookId)}/progress`, {
       method: 'PUT',
-      body: JSON.stringify(payload),
+      body: JSON.stringify({
+        clientUpdatedAtMs: Date.now(),
+        deviceId: getWebDeviceId(),
+        ...payload,
+      }),
     }),
+
+  syncBookProgressKeepalive: (
+    bookId: string,
+    payload: {
+      episodeId?: string
+      episodePositionSec?: number
+      totalPositionSec?: number
+      playbackSpeed?: number
+      isFinished?: boolean
+      clientUpdatedAtMs?: number
+      deviceId?: string
+      force?: boolean
+    },
+  ) => {
+    const tok = getToken()
+    if (!tok) return
+    void fetch(`/api/v1/books/${encodeURIComponent(bookId)}/progress`, {
+      method: 'PUT',
+      keepalive: true,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${tok}`,
+      },
+      body: JSON.stringify({
+        clientUpdatedAtMs: Date.now(),
+        deviceId: getWebDeviceId(),
+        ...payload,
+      }),
+    }).catch(() => {})
+  },
 
   updatePlaybackPrefs: (bookId: string, skipIntroSec: number, skipOutroSec: number) =>
     request<{ ok: boolean }>(`/books/${encodeURIComponent(bookId)}/playback-prefs`, {
@@ -855,6 +932,9 @@ export const api = {
     request<{ ok: boolean }>(`/podcast-episodes/${encodeURIComponent(id)}/file`, {
       method: 'DELETE',
     }),
+  getPodcastEpisodeProgress: (id: string) =>
+    request<{ progress: PodcastProgress | null }>(`/podcast-episodes/${encodeURIComponent(id)}/progress`),
+
   updatePodcastEpisodeProgress: (
     id: string,
     payload: {
@@ -862,12 +942,48 @@ export const api = {
       durationSec?: number
       playbackSpeed?: number
       isFinished?: boolean
+      clientUpdatedAtMs?: number
+      deviceId?: string
+      force?: boolean
     },
   ) =>
-    request<{ progress: PodcastProgress }>(`/podcast-episodes/${encodeURIComponent(id)}/progress`, {
+    request<ProgressSyncResponse<PodcastProgress>>(`/podcast-episodes/${encodeURIComponent(id)}/progress`, {
       method: 'PUT',
-      body: JSON.stringify(payload),
+      body: JSON.stringify({
+        clientUpdatedAtMs: Date.now(),
+        deviceId: getWebDeviceId(),
+        ...payload,
+      }),
     }),
+
+  syncPodcastProgressKeepalive: (
+    id: string,
+    payload: {
+      positionSec: number
+      durationSec?: number
+      playbackSpeed?: number
+      isFinished?: boolean
+      clientUpdatedAtMs?: number
+      deviceId?: string
+      force?: boolean
+    },
+  ) => {
+    const tok = getToken()
+    if (!tok) return
+    void fetch(`/api/v1/podcast-episodes/${encodeURIComponent(id)}/progress`, {
+      method: 'PUT',
+      keepalive: true,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${tok}`,
+      },
+      body: JSON.stringify({
+        clientUpdatedAtMs: Date.now(),
+        deviceId: getWebDeviceId(),
+        ...payload,
+      }),
+    }).catch(() => {})
+  },
   podcastDownloadStatus: () => request<PodcastDownloadStatus>('/podcasts/download-status'),
   importOPML: (file: File, autoDownload = true, initialDownloadCount = 5) => {
     const fd = new FormData()

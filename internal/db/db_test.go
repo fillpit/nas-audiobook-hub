@@ -324,3 +324,140 @@ func TestAISettingsAndPodcastEpisodeAI(t *testing.T) {
 		t.Fatalf("expected nil after delete, got %+v", rec3)
 	}
 }
+
+func TestProgressStaleOverwriteProtection(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	book := Book{
+		ID:     "book-sync",
+		Title:  "同步测试书籍",
+		RelDir: "sync-book",
+	}
+	eps := []Episode{
+		{ID: "sync-ep-1", Title: "第1集", FileName: "01.mp3", RelPath: "sync-book/01.mp3", Duration: 500, Suffix: "mp3", ContentType: "audio/mpeg"},
+	}
+	if err := st.UpsertBookWithEpisodes(ctx, book, eps); err != nil {
+		t.Fatalf("UpsertBookWithEpisodes: %v", err)
+	}
+
+	pod := &Podcast{
+		ID:      "pod-sync-1",
+		FeedURL: "https://example.com/sync-pod.xml",
+		Title:   "Sync Pod",
+	}
+	if err := st.UpsertPodcast(ctx, pod); err != nil {
+		t.Fatalf("UpsertPodcast: %v", err)
+	}
+	if _, err := st.UpsertPodcastEpisodes(ctx, pod.ID, []PodcastEpisode{{
+		ID: "pep-sync-1", GUID: "sync-guid-1", Title: "Ep 1", AudioURL: "https://example.com/1.mp3", Duration: 600,
+	}}); err != nil {
+		t.Fatalf("UpsertPodcastEpisodes: %v", err)
+	}
+
+	// 1. Book progress: newer write succeeds, stale write (>2s older) is rejected, force write succeeds.
+	tNew := int64(1700000010000)
+	tOld := int64(1700000005000) // 5s older than tNew
+	posNew := 180.0
+	posOld := 60.0
+
+	res1, err := st.UpsertProgressWithResult(ctx, ProgressUpdateInput{
+		Username:           "admin",
+		BookID:             book.ID,
+		EpisodeID:          "sync-ep-1",
+		EpisodePositionSec: &posNew,
+		ClientUpdatedAtMs:  &tNew,
+		DeviceID:           "web-1",
+	})
+	if err != nil || !res1.Applied || res1.Stale {
+		t.Fatalf("expected initial book write applied, got res=%+v err=%v", res1, err)
+	}
+
+	resStale, err := st.UpsertProgressWithResult(ctx, ProgressUpdateInput{
+		Username:           "admin",
+		BookID:             book.ID,
+		EpisodeID:          "sync-ep-1",
+		EpisodePositionSec: &posOld,
+		ClientUpdatedAtMs:  &tOld,
+		DeviceID:           "ios-1",
+	})
+	if err != nil || resStale.Applied || !resStale.Stale {
+		t.Fatalf("expected stale book write rejected, got res=%+v err=%v", resStale, err)
+	}
+	if math.Abs(resStale.Progress.TotalPositionSec-180.0) > 0.01 || resStale.Progress.DeviceID != "web-1" {
+		t.Fatalf("expected existing progress returned intact, got %+v", resStale.Progress)
+	}
+
+	resForce, err := st.UpsertProgressWithResult(ctx, ProgressUpdateInput{
+		Username:           "admin",
+		BookID:             book.ID,
+		EpisodeID:          "sync-ep-1",
+		EpisodePositionSec: &posOld,
+		ClientUpdatedAtMs:  &tOld,
+		DeviceID:           "ios-1",
+		Force:              true,
+	})
+	if err != nil || !resForce.Applied || resForce.Stale || math.Abs(resForce.Progress.TotalPositionSec-60.0) > 0.01 {
+		t.Fatalf("expected forced write applied at 60s, got res=%+v err=%v", resForce, err)
+	}
+
+	// Compatibility: write without ClientUpdatedAtMs still applies and populates UpdatedAtMs.
+	posCompat := 90.0
+	resCompat, err := st.UpsertProgressWithResult(ctx, ProgressUpdateInput{
+		Username:         "admin",
+		BookID:           book.ID,
+		TotalPositionSec: &posCompat,
+	})
+	if err != nil || !resCompat.Applied || resCompat.Progress.UpdatedAtMs == 0 {
+		t.Fatalf("expected compat write applied with UpdatedAtMs, got res=%+v err=%v", resCompat, err)
+	}
+
+	// ListBookProgressByUser returns book progress without 200-book limit.
+	allBookProg, err := st.ListBookProgressByUser(ctx, "admin")
+	if err != nil || len(allBookProg) != 1 || allBookProg[0].BookID != book.ID {
+		t.Fatalf("ListBookProgressByUser failed: len=%d err=%v", len(allBookProg), err)
+	}
+
+	// 2. Podcast progress stale check + force override.
+	resPod1, err := st.UpsertPodcastProgressWithResult(ctx, PodcastProgressUpdateInput{
+		Username:          "admin",
+		EpisodeID:         "pep-sync-1",
+		PositionSec:       240,
+		DurationSec:       600,
+		ClientUpdatedAtMs: &tNew,
+		DeviceID:          "ios-1",
+	})
+	if err != nil || !resPod1.Applied || resPod1.Stale {
+		t.Fatalf("expected initial podcast write applied, got res=%+v err=%v", resPod1, err)
+	}
+
+	resPodStale, err := st.UpsertPodcastProgressWithResult(ctx, PodcastProgressUpdateInput{
+		Username:          "admin",
+		EpisodeID:         "pep-sync-1",
+		PositionSec:       30,
+		DurationSec:       600,
+		ClientUpdatedAtMs: &tOld,
+		DeviceID:          "web-1",
+	})
+	if err != nil || resPodStale.Applied || !resPodStale.Stale || math.Abs(resPodStale.Progress.PositionSec-240) > 0.01 {
+		t.Fatalf("expected stale podcast write rejected, got res=%+v err=%v", resPodStale, err)
+	}
+
+	resPodForce, err := st.UpsertPodcastProgressWithResult(ctx, PodcastProgressUpdateInput{
+		Username:          "admin",
+		EpisodeID:         "pep-sync-1",
+		PositionSec:       30,
+		DurationSec:       600,
+		ClientUpdatedAtMs: &tOld,
+		DeviceID:          "web-1",
+		Force:             true,
+	})
+	if err != nil || !resPodForce.Applied || math.Abs(resPodForce.Progress.PositionSec-30) > 0.01 {
+		t.Fatalf("expected forced podcast write applied, got res=%+v err=%v", resPodForce, err)
+	}
+
+	// Idempotent column migration check.
+	if err := st.ensureProgressSyncColumns(ctx); err != nil {
+		t.Fatalf("ensureProgressSyncColumns idempotency failed: %v", err)
+	}
+}

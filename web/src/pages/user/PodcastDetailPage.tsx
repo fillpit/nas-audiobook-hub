@@ -80,6 +80,7 @@ export function PodcastDetailPage({
   const playPodcastEpisode = usePlayerStore((s) => s.playPodcastEpisode)
   const togglePlay = usePlayerStore((s) => s.togglePlay)
   const updatePodcastPrefsLocally = usePlayerStore((s) => s.updatePodcastPrefsLocally)
+  const progressSyncVersion = usePlayerStore((s) => s.progressSyncVersion)
 
   const loadPodcast = async () => {
     const res = await api.getPodcast(podcastId)
@@ -121,6 +122,11 @@ export function PodcastDetailPage({
     if (!podcast) return
     void loadEpisodes(page)
   }, [page, statusFilter, order])
+
+  useEffect(() => {
+    if (progressSyncVersion === 0 || !podcast) return
+    void loadEpisodes(page)
+  }, [progressSyncVersion])
 
   useEffect(() => {
     const hasPending =

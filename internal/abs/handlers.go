@@ -18,6 +18,7 @@ import (
 	"nas-audiobook-hub/internal/db"
 	"nas-audiobook-hub/internal/media"
 	"nas-audiobook-hub/internal/podcast"
+	"nas-audiobook-hub/internal/syncbus"
 )
 
 const (
@@ -32,6 +33,7 @@ type playSession struct {
 	BookID    string
 	PodcastID string
 	EpisodeID string
+	DeviceID  string
 	Created   int64
 }
 
@@ -40,6 +42,7 @@ type Server struct {
 	DB      *db.Store
 	Media   *media.Manager
 	Podcast *podcast.Manager
+	SyncHub *syncbus.Hub
 
 	sessMu   sync.RWMutex
 	sessions map[string]playSession
@@ -200,21 +203,18 @@ func (s *Server) buildLoginPayload(ctx context.Context, u *db.User, tok string) 
 }
 
 func (s *Server) buildABSUser(ctx context.Context, u *db.User, tok string) map[string]any {
-	books, _, _ := s.DB.ListBooks(ctx, db.BookFilter{Limit: 200, Username: u.Username})
 	mediaProgress := make([]map[string]any, 0)
-	var bookmarks []map[string]any
-	for _, b := range books {
-		if b.Progress != nil {
-			mediaProgress = append(mediaProgress, buildABSProgress(b, *b.Progress))
-		}
-		if bms, err := s.DB.ListBookmarks(ctx, u.Username, b.ID); err == nil {
-			for _, bm := range bms {
-				bookmarks = append(bookmarks, buildABSBookmark(bm))
-			}
+	if bookProgs, err := s.DB.ListBookProgressByUser(ctx, u.Username); err == nil {
+		for _, item := range bookProgs {
+			b := db.Book{ID: item.BookID, TotalDuration: item.TotalDuration}
+			mediaProgress = append(mediaProgress, buildABSProgress(b, item.Progress))
 		}
 	}
-	if bookmarks == nil {
-		bookmarks = []map[string]any{}
+	bookmarks := make([]map[string]any, 0)
+	if bms, err := s.DB.ListAllBookmarksByUser(ctx, u.Username); err == nil {
+		for _, bm := range bms {
+			bookmarks = append(bookmarks, buildABSBookmark(bm))
+		}
 	}
 	if podProgs, err := s.DB.ListPodcastProgressByUser(ctx, u.Username); err == nil {
 		for _, pp := range podProgs {
@@ -628,6 +628,13 @@ func (s *Server) handlePlayItem(w http.ResponseWriter, r *http.Request) {
 		currentTime = pr.TotalPositionSec
 	}
 
+	var playReq struct {
+		DeviceInfo struct {
+			DeviceID string `json:"deviceId"`
+		} `json:"deviceInfo"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&playReq)
+
 	sessID := "sess-" + uuid.NewString()
 	s.sessMu.Lock()
 	s.sessions[sessID] = playSession{
@@ -635,6 +642,7 @@ func (s *Server) handlePlayItem(w http.ResponseWriter, r *http.Request) {
 		Username:  u.Username,
 		MediaType: "book",
 		BookID:    id,
+		DeviceID:  strings.TrimSpace(playReq.DeviceInfo.DeviceID),
 		Created:   time.Now().Unix(),
 	}
 	s.sessMu.Unlock()
@@ -680,6 +688,62 @@ func (s *Server) handlePlayItem(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) applySessionProgressPayload(ctx context.Context, username string, sess playSession, r *http.Request) {
+	var req struct {
+		CurrentTime       *float64 `json:"currentTime"`
+		Duration          *float64 `json:"duration"`
+		ClientUpdatedAtMs *int64   `json:"clientUpdatedAtMs"`
+		UpdatedAt         *int64   `json:"updatedAt"`
+		DeviceID          string   `json:"deviceId"`
+		Force             bool     `json:"force"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		return
+	}
+	clientMs := req.ClientUpdatedAtMs
+	if clientMs == nil && req.UpdatedAt != nil && *req.UpdatedAt > 0 {
+		clientMs = req.UpdatedAt
+	}
+	deviceID := strings.TrimSpace(req.DeviceID)
+	if deviceID == "" {
+		deviceID = sess.DeviceID
+	}
+	if sess.MediaType == "podcast" {
+		posSec := -1.0
+		if req.CurrentTime != nil {
+			posSec = *req.CurrentTime
+		}
+		durSec := 0.0
+		if req.Duration != nil {
+			durSec = *req.Duration
+		}
+		if posSec >= 0 || durSec > 0 {
+			if res, err := s.DB.UpsertPodcastProgressWithResult(ctx, db.PodcastProgressUpdateInput{
+				Username:          username,
+				EpisodeID:         sess.EpisodeID,
+				PositionSec:       posSec,
+				DurationSec:       durSec,
+				ClientUpdatedAtMs: clientMs,
+				DeviceID:          deviceID,
+				Force:             req.Force,
+			}); err == nil && res.Applied && res.Progress != nil && s.SyncHub != nil {
+				s.SyncHub.Publish(username, syncbus.PodcastEvent(*res.Progress))
+			}
+		}
+	} else if req.CurrentTime != nil {
+		if res, err := s.DB.UpsertProgressWithResult(ctx, db.ProgressUpdateInput{
+			Username:          username,
+			BookID:            sess.BookID,
+			TotalPositionSec:  req.CurrentTime,
+			ClientUpdatedAtMs: clientMs,
+			DeviceID:          deviceID,
+			Force:             req.Force,
+		}); err == nil && res.Applied && s.SyncHub != nil {
+			s.SyncHub.Publish(username, syncbus.BookEvent(res.Progress))
+		}
+	}
+}
+
 func (s *Server) handleSyncSession(w http.ResponseWriter, r *http.Request) {
 	u := auth.UserFromContext(r.Context())
 	sessID := chi.URLParam(r, "id")
@@ -690,31 +754,7 @@ func (s *Server) handleSyncSession(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	var req struct {
-		CurrentTime *float64 `json:"currentTime"`
-		Duration    *float64 `json:"duration"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err == nil {
-		if sess.MediaType == "podcast" {
-			posSec := -1.0
-			if req.CurrentTime != nil {
-				posSec = *req.CurrentTime
-			}
-			durSec := 0.0
-			if req.Duration != nil {
-				durSec = *req.Duration
-			}
-			if posSec >= 0 || durSec > 0 {
-				_, _ = s.DB.UpsertPodcastProgress(r.Context(), u.Username, sess.EpisodeID, posSec, durSec, 0, nil)
-			}
-		} else if req.CurrentTime != nil {
-			_, _ = s.DB.UpsertProgress(r.Context(), db.ProgressUpdateInput{
-				Username:         u.Username,
-				BookID:           sess.BookID,
-				TotalPositionSec: req.CurrentTime,
-			})
-		}
-	}
+	s.applySessionProgressPayload(r.Context(), u.Username, sess, r)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -728,31 +768,7 @@ func (s *Server) handleCloseSession(w http.ResponseWriter, r *http.Request) {
 	}
 	s.sessMu.Unlock()
 	if ok {
-		var req struct {
-			CurrentTime *float64 `json:"currentTime"`
-			Duration    *float64 `json:"duration"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err == nil {
-			if sess.MediaType == "podcast" {
-				posSec := -1.0
-				if req.CurrentTime != nil {
-					posSec = *req.CurrentTime
-				}
-				durSec := 0.0
-				if req.Duration != nil {
-					durSec = *req.Duration
-				}
-				if posSec >= 0 || durSec > 0 {
-					_, _ = s.DB.UpsertPodcastProgress(r.Context(), u.Username, sess.EpisodeID, posSec, durSec, 0, nil)
-				}
-			} else if req.CurrentTime != nil {
-				_, _ = s.DB.UpsertProgress(r.Context(), db.ProgressUpdateInput{
-					Username:         u.Username,
-					BookID:           sess.BookID,
-					TotalPositionSec: req.CurrentTime,
-				})
-			}
-		}
+		s.applySessionProgressPayload(r.Context(), u.Username, sess, r)
 	}
 	w.WriteHeader(http.StatusOK)
 }
@@ -803,29 +819,46 @@ func (s *Server) handlePatchProgress(w http.ResponseWriter, r *http.Request) {
 	u := auth.UserFromContext(r.Context())
 	id := chi.URLParam(r, "id")
 	var req struct {
-		CurrentTime *float64 `json:"currentTime"`
-		IsFinished  *bool    `json:"isFinished"`
+		CurrentTime       *float64 `json:"currentTime"`
+		IsFinished        *bool    `json:"isFinished"`
+		ClientUpdatedAtMs *int64   `json:"clientUpdatedAtMs"`
+		UpdatedAt         *int64   `json:"updatedAt"`
+		DeviceID          string   `json:"deviceId"`
+		Force             bool     `json:"force"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "Bad Request", http.StatusBadRequest)
 		return
 	}
-	pr, err := s.DB.UpsertProgress(r.Context(), db.ProgressUpdateInput{
-		Username:         u.Username,
-		BookID:           id,
-		TotalPositionSec: req.CurrentTime,
-		IsFinished:       req.IsFinished,
+	clientMs := req.ClientUpdatedAtMs
+	if clientMs == nil && req.UpdatedAt != nil && *req.UpdatedAt > 0 {
+		clientMs = req.UpdatedAt
+	}
+	res, err := s.DB.UpsertProgressWithResult(r.Context(), db.ProgressUpdateInput{
+		Username:          u.Username,
+		BookID:            id,
+		TotalPositionSec:  req.CurrentTime,
+		IsFinished:        req.IsFinished,
+		ClientUpdatedAtMs: clientMs,
+		DeviceID:          strings.TrimSpace(req.DeviceID),
+		Force:             req.Force,
 	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if res.Applied && s.SyncHub != nil {
+		s.SyncHub.Publish(u.Username, syncbus.BookEvent(res.Progress))
+	}
 	book, _ := s.DB.GetBookByID(r.Context(), id)
 	if book == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "applied": res.Applied, "stale": res.Stale})
 		return
 	}
-	writeJSON(w, http.StatusOK, buildABSProgress(*book, pr))
+	payload := buildABSProgress(*book, res.Progress)
+	payload["applied"] = res.Applied
+	payload["stale"] = res.Stale
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (s *Server) handleCreateBookmark(w http.ResponseWriter, r *http.Request) {
@@ -984,6 +1017,10 @@ func (s *Server) buildABSLibraryItem(b db.Book, eps []db.Episode, expanded bool)
 }
 
 func buildABSProgress(b db.Book, p db.PlaybackProgress) map[string]any {
+	lastUpdateMs := p.UpdatedAtMs
+	if lastUpdateMs <= 0 {
+		lastUpdateMs = p.UpdatedAt * 1000
+	}
 	return map[string]any{
 		"id":                        "prog-" + b.ID,
 		"libraryItemId":             b.ID,
@@ -995,7 +1032,7 @@ func buildABSProgress(b db.Book, p db.PlaybackProgress) map[string]any {
 		"currentTime":               p.TotalPositionSec,
 		"isFinished":                p.IsFinished,
 		"hideFromContinueListening": false,
-		"lastUpdate":                p.UpdatedAt * 1000,
+		"lastUpdate":                lastUpdateMs,
 		"startedAt":                 p.LastPlayedAt * 1000,
 	}
 }

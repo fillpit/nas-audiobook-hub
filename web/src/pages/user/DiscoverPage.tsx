@@ -16,32 +16,37 @@ export function DiscoverPage({
 }) {
   const resumeBook = usePlayerStore((s) => s.resumeBook)
   const playPodcastEpisode = usePlayerStore((s) => s.playPodcastEpisode)
+  const progressSyncVersion = usePlayerStore((s) => s.progressSyncVersion)
   const [inProgress, setInProgress] = useState<Book[]>([])
   const [inProgressPodcasts, setInProgressPodcasts] = useState<PodcastEpisode[]>([])
   const [recent, setRecent] = useState<Book[]>([])
   const [loading, setLoading] = useState(true)
 
-  useEffect(() => {
-    let alive = true
-    setLoading(true)
-    Promise.all([
+  const loadDiscover = (silent: boolean) => {
+    if (!silent) setLoading(true)
+    return Promise.all([
       api.inProgressBooks(8),
       api.listBooks({ limit: 12, sort: 'recent' }),
       api.inProgressPodcastEpisodes(8).catch(() => ({ items: [] as PodcastEpisode[] })),
     ])
       .then(([pRes, rRes, podRes]) => {
-        if (!alive) return
         setInProgress(pRes.items || [])
         setRecent(rRes.items || [])
         setInProgressPodcasts(podRes.items || [])
       })
       .finally(() => {
-        if (alive) setLoading(false)
+        if (!silent) setLoading(false)
       })
-    return () => {
-      alive = false
-    }
+  }
+
+  useEffect(() => {
+    void loadDiscover(false)
   }, [])
+
+  useEffect(() => {
+    if (progressSyncVersion === 0) return
+    void loadDiscover(true)
+  }, [progressSyncVersion])
 
   return (
     <div className="space-y-8">

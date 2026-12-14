@@ -68,6 +68,9 @@ type PlaybackProgress struct {
 	IsFinished         bool    `json:"isFinished"`
 	LastPlayedAt       int64   `json:"lastPlayedAt"`
 	UpdatedAt          int64   `json:"updatedAt"`
+	UpdatedAtMs        int64   `json:"updatedAtMs"`
+	ClientUpdatedAtMs  int64   `json:"-"`
+	DeviceID           string  `json:"deviceId,omitempty"`
 }
 
 type Bookmark struct {
@@ -196,16 +199,19 @@ type Podcast struct {
 }
 
 type PodcastProgress struct {
-	Username      string  `json:"username"`
-	PodcastID     string  `json:"podcastId"`
-	EpisodeID     string  `json:"episodeId"`
-	PositionSec   float64 `json:"positionSec"`
-	DurationSec   float64 `json:"durationSec"`
-	ProgressRatio float64 `json:"progressRatio"`
-	PlaybackSpeed float64 `json:"playbackSpeed"`
-	IsFinished    bool    `json:"isFinished"`
-	LastPlayedAt  int64   `json:"lastPlayedAt"`
-	UpdatedAt     int64   `json:"updatedAt"`
+	Username          string  `json:"username"`
+	PodcastID         string  `json:"podcastId"`
+	EpisodeID         string  `json:"episodeId"`
+	PositionSec       float64 `json:"positionSec"`
+	DurationSec       float64 `json:"durationSec"`
+	ProgressRatio     float64 `json:"progressRatio"`
+	PlaybackSpeed     float64 `json:"playbackSpeed"`
+	IsFinished        bool    `json:"isFinished"`
+	LastPlayedAt      int64   `json:"lastPlayedAt"`
+	UpdatedAt         int64   `json:"updatedAt"`
+	UpdatedAtMs       int64   `json:"updatedAtMs"`
+	ClientUpdatedAtMs int64   `json:"-"`
+	DeviceID          string  `json:"deviceId,omitempty"`
 }
 
 type PodcastEpisode struct {

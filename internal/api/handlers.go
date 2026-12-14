@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"nas-audiobook-hub/internal/ai"
@@ -20,6 +21,7 @@ import (
 	"nas-audiobook-hub/internal/media"
 	"nas-audiobook-hub/internal/podcast"
 	"nas-audiobook-hub/internal/scraper"
+	"nas-audiobook-hub/internal/syncbus"
 )
 
 type Server struct {
@@ -30,6 +32,7 @@ type Server struct {
 	Media   *media.Manager
 	Podcast *podcast.Manager
 	AI      *ai.Manager
+	SyncHub *syncbus.Hub
 
 	mediaOnce       sync.Once
 	fallbackMedia   *media.Manager
@@ -68,6 +71,7 @@ func (s *Server) Routes() http.Handler {
 		pr.Get("/auth/me", s.handleMe)
 		pr.Post("/auth/password", s.handleChangePassword)
 
+		pr.Get("/events/progress", s.handleProgressEvents)
 		pr.Get("/stats", s.handleStats)
 
 		pr.Get("/books", s.handleListBooks)
@@ -130,6 +134,7 @@ func (s *Server) Routes() http.Handler {
 		pr.Get("/podcast-episodes/{id}", s.handleGetPodcastEpisode)
 		pr.Post("/podcast-episodes/{id}/download", s.handleDownloadPodcastEpisode)
 		pr.Delete("/podcast-episodes/{id}/file", s.handleDeletePodcastEpisodeFile)
+		pr.Get("/podcast-episodes/{id}/progress", s.handleGetPodcastProgress)
 		pr.Put("/podcast-episodes/{id}/progress", s.handleUpsertPodcastProgress)
 
 		// Podcast AI transcription & chapter summary
@@ -401,12 +406,15 @@ func (s *Server) handleUpsertProgress(w http.ResponseWriter, r *http.Request) {
 		TotalPositionSec   *float64 `json:"totalPositionSec"`
 		PlaybackSpeed      *float64 `json:"playbackSpeed"`
 		IsFinished         *bool    `json:"isFinished"`
+		ClientUpdatedAtMs  *int64   `json:"clientUpdatedAtMs"`
+		DeviceID           string   `json:"deviceId"`
+		Force              bool     `json:"force"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
 		return
 	}
-	pr, err := s.DB.UpsertProgress(r.Context(), db.ProgressUpdateInput{
+	res, err := s.DB.UpsertProgressWithResult(r.Context(), db.ProgressUpdateInput{
 		Username:           u.Username,
 		BookID:             id,
 		EpisodeID:          req.EpisodeID,
@@ -414,12 +422,68 @@ func (s *Server) handleUpsertProgress(w http.ResponseWriter, r *http.Request) {
 		TotalPositionSec:   req.TotalPositionSec,
 		PlaybackSpeed:      req.PlaybackSpeed,
 		IsFinished:         req.IsFinished,
+		ClientUpdatedAtMs:  req.ClientUpdatedAtMs,
+		DeviceID:           strings.TrimSpace(req.DeviceID),
+		Force:              req.Force,
 	})
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"progress": pr})
+	if res.Applied && s.SyncHub != nil {
+		s.SyncHub.Publish(u.Username, syncbus.BookEvent(res.Progress))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"progress": res.Progress,
+		"applied":  res.Applied,
+		"stale":    res.Stale,
+	})
+}
+
+func (s *Server) handleProgressEvents(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "Streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+	u := auth.UserFromContext(r.Context())
+	if s.SyncHub == nil {
+		http.Error(w, "Sync hub unavailable", http.StatusServiceUnavailable)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	ch, cancel := s.SyncHub.Subscribe(u.Username)
+	defer cancel()
+
+	_, _ = w.Write([]byte(": connected\n\n"))
+	flusher.Flush()
+
+	heartbeat := time.NewTicker(25 * time.Second)
+	defer heartbeat.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-heartbeat.C:
+			_, _ = w.Write([]byte(": ping\n\n"))
+			flusher.Flush()
+		case evt := <-ch:
+			data, err := json.Marshal(evt)
+			if err != nil {
+				continue
+			}
+			_, _ = w.Write([]byte("event: progress\ndata: "))
+			_, _ = w.Write(data)
+			_, _ = w.Write([]byte("\n\n"))
+			flusher.Flush()
+		}
+	}
 }
 
 func (s *Server) handleUpdatePlaybackPrefs(w http.ResponseWriter, r *http.Request) {

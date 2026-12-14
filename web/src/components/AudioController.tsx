@@ -64,6 +64,29 @@ export function AudioController() {
     }
   }, [speed])
 
+  // Flush progress with keepalive when hiding tab or leaving page
+  useEffect(() => {
+    const flushIfActive = () => {
+      const st = usePlayerStore.getState()
+      const hasMedia = st.mode === 'podcast' ? Boolean(st.currentPodcastEpisode) : Boolean(st.book && st.currentEpisode)
+      if (!hasMedia) return
+      if (st.playing || Date.now() - st.lastLocalActivityAt < 15000) {
+        void st.syncProgressNow({ keepalive: true })
+      }
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        flushIfActive()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('pagehide', flushIfActive)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('pagehide', flushIfActive)
+    }
+  }, [])
+
   // Apply seek requests
   useEffect(() => {
     const audio = audioRef.current

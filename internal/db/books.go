@@ -263,7 +263,8 @@ func (s *Store) ListBooks(ctx context.Context, f BookFilter) ([]Book, int, error
 			COALESCE(p.current_episode_id, ''), COALESCE(p.episode_position_sec, 0),
 			COALESCE(p.total_position_sec, 0), COALESCE(p.progress_ratio, 0),
 			COALESCE(p.playback_speed, 1.0), COALESCE(p.is_finished, 0),
-			COALESCE(p.last_played_at, 0), COALESCE(p.updated_at, 0)
+			COALESCE(p.last_played_at, 0), COALESCE(p.updated_at, 0),
+			COALESCE(p.updated_at_ms, 0), COALESCE(p.device_id, '')
 			%s %s ORDER BY %s LIMIT ? OFFSET ?`,
 			bookColumns, fromClause, whereSQL, orderBy)
 	} else {
@@ -292,6 +293,7 @@ func (s *Store) ListBooks(ctx context.Context, f BookFilter) ([]Book, int, error
 				&b.SkipIntroSec, &b.SkipOutroSec, &b.Status, &b.TrashedAt, &b.CreatedAt, &b.UpdatedAt,
 				&pr.CurrentEpisodeID, &pr.EpisodePositionSec, &pr.TotalPositionSec, &pr.ProgressRatio,
 				&pr.PlaybackSpeed, &isFin, &pr.LastPlayedAt, &pr.UpdatedAt,
+				&pr.UpdatedAtMs, &pr.DeviceID,
 			)
 			if err != nil {
 				return nil, 0, err
@@ -300,6 +302,9 @@ func (s *Store) ListBooks(ctx context.Context, f BookFilter) ([]Book, int, error
 				pr.Username = f.Username
 				pr.BookID = b.ID
 				pr.IsFinished = isFin == 1
+				if pr.UpdatedAtMs == 0 && pr.UpdatedAt > 0 {
+					pr.UpdatedAtMs = pr.UpdatedAt * 1000
+				}
 				b.Progress = &pr
 			}
 			books = append(books, b)
@@ -321,7 +326,8 @@ func (s *Store) ListInProgressBooks(ctx context.Context, username string, limit 
 	rows, err := s.DB.QueryContext(ctx, fmt.Sprintf(`
 		SELECT %s,
 			p.current_episode_id, p.episode_position_sec, p.total_position_sec,
-			p.progress_ratio, p.playback_speed, p.is_finished, p.last_played_at, p.updated_at
+			p.progress_ratio, p.playback_speed, p.is_finished, p.last_played_at, p.updated_at,
+			p.updated_at_ms, p.device_id
 		FROM books b
 		INNER JOIN playback_progress p ON p.book_id = b.id AND p.username = ?
 		WHERE b.status = 'active' AND p.is_finished = 0 AND p.total_position_sec > 0
@@ -345,6 +351,7 @@ func (s *Store) ListInProgressBooks(ctx context.Context, username string, limit 
 			&b.SkipIntroSec, &b.SkipOutroSec, &b.Status, &b.TrashedAt, &b.CreatedAt, &b.UpdatedAt,
 			&pr.CurrentEpisodeID, &pr.EpisodePositionSec, &pr.TotalPositionSec, &pr.ProgressRatio,
 			&pr.PlaybackSpeed, &isFin, &pr.LastPlayedAt, &pr.UpdatedAt,
+			&pr.UpdatedAtMs, &pr.DeviceID,
 		)
 		if err != nil {
 			return nil, err
@@ -352,6 +359,9 @@ func (s *Store) ListInProgressBooks(ctx context.Context, username string, limit 
 		pr.Username = username
 		pr.BookID = b.ID
 		pr.IsFinished = isFin == 1
+		if pr.UpdatedAtMs == 0 && pr.UpdatedAt > 0 {
+			pr.UpdatedAtMs = pr.UpdatedAt * 1000
+		}
 		b.Progress = &pr
 		books = append(books, b)
 	}

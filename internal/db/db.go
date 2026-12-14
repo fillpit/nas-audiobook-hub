@@ -324,6 +324,63 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.ensurePodcastEpisodeAIColumns(ctx); err != nil {
 		return err
 	}
+	if err := s.ensureProgressSyncColumns(ctx); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *Store) ensureTableColumns(ctx context.Context, table string, addCols []struct {
+	name string
+	ddl  string
+}) error {
+	rows, err := s.DB.QueryContext(ctx, fmt.Sprintf(`PRAGMA table_info(%s)`, table))
+	if err != nil {
+		return fmt.Errorf("inspect %s columns: %w", table, err)
+	}
+	existing := make(map[string]bool)
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull int
+		var dflt sql.NullString
+		var pk int
+		if scanErr := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); scanErr != nil {
+			_ = rows.Close()
+			return scanErr
+		}
+		existing[strings.ToLower(strings.TrimSpace(name))] = true
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+
+	for _, col := range addCols {
+		if !existing[col.name] {
+			if _, err := s.DB.ExecContext(ctx, col.ddl); err != nil {
+				return fmt.Errorf("alter %s add %s: %w", table, col.name, err)
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Store) ensureProgressSyncColumns(ctx context.Context) error {
+	for _, table := range []string{"playback_progress", "podcast_progress"} {
+		cols := []struct {
+			name string
+			ddl  string
+		}{
+			{"updated_at_ms", fmt.Sprintf(`ALTER TABLE %s ADD COLUMN updated_at_ms INTEGER NOT NULL DEFAULT 0`, table)},
+			{"client_updated_at_ms", fmt.Sprintf(`ALTER TABLE %s ADD COLUMN client_updated_at_ms INTEGER NOT NULL DEFAULT 0`, table)},
+			{"device_id", fmt.Sprintf(`ALTER TABLE %s ADD COLUMN device_id TEXT NOT NULL DEFAULT ''`, table)},
+		}
+		if err := s.ensureTableColumns(ctx, table, cols); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

@@ -23,6 +23,7 @@ import (
 	"nas-audiobook-hub/internal/media"
 	"nas-audiobook-hub/internal/podcast"
 	"nas-audiobook-hub/internal/scraper"
+	"nas-audiobook-hub/internal/syncbus"
 	"nas-audiobook-hub/internal/webui"
 )
 
@@ -118,8 +119,10 @@ func NewRouterWithAll(cfg config.Config, store *db.Store, libMgr *library.Manage
 	if aiMgr == nil {
 		aiMgr = ai.NewManager(cfg, store, context.Background())
 	}
-	apiSrv := &api.Server{Cfg: cfg, DB: store, Lib: libMgr, Scraper: sc, Media: mediaMgr, Podcast: podMgr, AI: aiMgr}
+	syncHub := syncbus.NewHub()
+	apiSrv := &api.Server{Cfg: cfg, DB: store, Lib: libMgr, Scraper: sc, Media: mediaMgr, Podcast: podMgr, AI: aiMgr, SyncHub: syncHub}
 	absSrv := abs.NewServerWithPodcast(cfg, store, mediaMgr, podMgr)
+	absSrv.SyncHub = syncHub
 
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
