@@ -244,7 +244,9 @@ export default function App() {
                 <DiscoverPage
                   onOpenBook={openBook}
                   onOpenPodcast={openPodcast}
+                  onOpenPodcastEpisode={openPodcastEpisode}
                   onGoLibrary={() => navigate('library')}
+                  onGoPodcastInbox={() => navigate('podcast-inbox')}
                 />
               ) : page === 'library' ? (
                 <LibraryPage

@@ -1,24 +1,47 @@
 import { useEffect, useState } from 'react'
-import { Clock, Headphones, Play, Radio, Sparkles } from 'lucide-react'
+import { ChevronRight, Clock, HardDrive, Headphones, Pause, Play, Radio, Rss, Sparkles } from 'lucide-react'
 import { api, formatDuration, type Book, type PodcastEpisode } from '../../api/client'
 import { BookCard } from '../../components/BookCard'
 import { PodcastCover } from '../../components/PodcastCover'
 import { usePlayerStore } from '../../stores/usePlayerStore'
 
+function formatEpisodeDate(unixSec: number): string {
+  if (!unixSec || unixSec <= 0) return ''
+  const d = new Date(unixSec * 1000)
+  const now = new Date()
+  const startOfDay = (dt: Date) => new Date(dt.getFullYear(), dt.getMonth(), dt.getDate()).getTime()
+  const diffDays = Math.round((startOfDay(now) - startOfDay(d)) / 86_400_000)
+  if (diffDays === 0) return '今天'
+  if (diffDays === 1) return '昨天'
+  if (diffDays > 1 && diffDays < 7) return `${diffDays} 天前`
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  return d.getFullYear() === now.getFullYear() ? `${mm}/${dd}` : `${d.getFullYear()}/${mm}/${dd}`
+}
+
 export function DiscoverPage({
   onOpenBook,
   onOpenPodcast,
+  onOpenPodcastEpisode,
   onGoLibrary,
+  onGoPodcastInbox,
 }: {
   onOpenBook: (bookId: string) => void
   onOpenPodcast?: (podcastId: string) => void
+  onOpenPodcastEpisode?: (episodeId: string) => void
   onGoLibrary: () => void
+  onGoPodcastInbox?: () => void
 }) {
   const resumeBook = usePlayerStore((s) => s.resumeBook)
+  const mode = usePlayerStore((s) => s.mode)
+  const currentPodcastEpisode = usePlayerStore((s) => s.currentPodcastEpisode)
+  const playing = usePlayerStore((s) => s.playing)
   const playPodcastEpisode = usePlayerStore((s) => s.playPodcastEpisode)
+  const togglePlay = usePlayerStore((s) => s.togglePlay)
   const progressSyncVersion = usePlayerStore((s) => s.progressSyncVersion)
   const [inProgress, setInProgress] = useState<Book[]>([])
   const [inProgressPodcasts, setInProgressPodcasts] = useState<PodcastEpisode[]>([])
+  const [latestPodcasts, setLatestPodcasts] = useState<PodcastEpisode[]>([])
   const [recent, setRecent] = useState<Book[]>([])
   const [loading, setLoading] = useState(true)
 
@@ -28,11 +51,18 @@ export function DiscoverPage({
       api.inProgressBooks(8),
       api.listBooks({ limit: 12, sort: 'recent' }),
       api.inProgressPodcastEpisodes(8).catch(() => ({ items: [] as PodcastEpisode[] })),
+      api.latestPodcastEpisodes('unplayed', 0, 16).catch(() => ({ items: [] as PodcastEpisode[], total: 0 })),
     ])
-      .then(([pRes, rRes, podRes]) => {
+      .then(([pRes, rRes, podRes, latestRes]) => {
+        const podItems = podRes.items || []
+        const inProgressIds = new Set(podItems.map((ep) => ep.id))
+        const filteredLatest = (latestRes.items || [])
+          .filter((ep) => !inProgressIds.has(ep.id))
+          .slice(0, 8)
         setInProgress(pRes.items || [])
         setRecent(rRes.items || [])
-        setInProgressPodcasts(podRes.items || [])
+        setInProgressPodcasts(podItems)
+        setLatestPodcasts(filteredLatest)
       })
       .finally(() => {
         if (!silent) setLoading(false)
@@ -47,6 +77,27 @@ export function DiscoverPage({
     if (progressSyncVersion === 0) return
     void loadDiscover(true)
   }, [progressSyncVersion])
+
+  const renderPodcastPlayButton = (ep: PodcastEpisode, isPlaying: boolean, isCurrent: boolean) => (
+    <button
+      type="button"
+      onClick={() => {
+        if (isCurrent) {
+          void togglePlay()
+        } else {
+          void playPodcastEpisode(null, ep)
+        }
+      }}
+      title={isPlaying ? '暂停' : '播放'}
+      className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full bg-amber-500 text-slate-950 shadow hover:bg-amber-400"
+    >
+      {isPlaying ? (
+        <Pause className="h-4 w-4 fill-current" />
+      ) : (
+        <Play className="ml-0.5 h-4 w-4 fill-current" />
+      )}
+    </button>
+  )
 
   return (
     <div className="space-y-8">
@@ -94,10 +145,16 @@ export function DiscoverPage({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {inProgressPodcasts.map((ep) => {
               const pct = ep.progress ? Math.round((ep.progress.progressRatio || 0) * 100) : 0
+              const isCurrent = mode === 'podcast' && currentPodcastEpisode?.id === ep.id
+              const isPlaying = isCurrent && playing
               return (
                 <div
                   key={ep.id}
-                  className="group flex items-center gap-3 rounded-2xl border border-white/8 bg-[#141923] p-3 transition hover:border-amber-500/40 hover:bg-[#19202d]"
+                  className={`group flex items-center gap-3 rounded-2xl border p-3 transition ${
+                    isCurrent
+                      ? 'border-amber-500/40 bg-amber-500/8'
+                      : 'border-white/8 bg-[#141923] hover:border-amber-500/40 hover:bg-[#19202d]'
+                  }`}
                 >
                   <button
                     type="button"
@@ -120,20 +177,115 @@ export function DiscoverPage({
                     >
                       {ep.podcastTitle || '播客节目'}
                     </button>
-                    <div className="truncate text-xs font-semibold text-white">{ep.title}</div>
+                    <button
+                      type="button"
+                      onClick={() => onOpenPodcastEpisode?.(ep.id)}
+                      className="block max-w-full cursor-pointer truncate text-left text-xs font-semibold text-white hover:text-amber-200"
+                    >
+                      {ep.title}
+                    </button>
                     <div className="mt-1 flex items-center gap-2 text-[11px] text-slate-500">
                       <span>已播 {formatDuration(ep.progress?.positionSec || 0)}</span>
                       {pct > 0 && <span>· {pct}%</span>}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => void playPodcastEpisode(null, ep)}
-                    title="继续播放"
-                    className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full bg-amber-500 text-slate-950 shadow hover:bg-amber-400"
-                  >
-                    <Play className="ml-0.5 h-4 w-4 fill-current" />
-                  </button>
+                  {renderPodcastPlayButton(ep, isPlaying, isCurrent)}
+                </div>
+              )
+            })}
+          </div>
+        </section>
+      )}
+
+      {!loading && latestPodcasts.length > 0 && (
+        <section>
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-semibold text-slate-200">
+              <Rss className="h-4 w-4 text-amber-400" />
+              <span>最新播客单集</span>
+            </div>
+            {onGoPodcastInbox && (
+              <button
+                type="button"
+                onClick={onGoPodcastInbox}
+                className="flex cursor-pointer items-center gap-0.5 text-xs text-slate-400 transition hover:text-amber-300"
+              >
+                <span>查看全部</span>
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            {latestPodcasts.map((ep) => {
+              const isCurrent = mode === 'podcast' && currentPodcastEpisode?.id === ep.id
+              const isPlaying = isCurrent && playing
+              const dateText = formatEpisodeDate(ep.publishedAt)
+              return (
+                <div
+                  key={ep.id}
+                  className={`group flex flex-col justify-between gap-3 rounded-2xl border p-3 transition ${
+                    isCurrent
+                      ? 'border-amber-500/40 bg-amber-500/8'
+                      : 'border-white/8 bg-[#141923] hover:border-amber-500/40 hover:bg-[#19202d]'
+                  }`}
+                >
+                  <div className="flex items-start gap-3">
+                    <button
+                      type="button"
+                      onClick={() => onOpenPodcast?.(ep.podcastId)}
+                      className="shrink-0 cursor-pointer"
+                    >
+                      <PodcastCover
+                        podcastId={ep.podcastId}
+                        title={ep.podcastTitle || ep.title}
+                        coverArtId={ep.podcastCoverArtId}
+                        size={128}
+                        className="h-14 w-14 rounded-xl border border-white/10 object-cover"
+                      />
+                    </button>
+                    <div className="min-w-0 flex-1">
+                      <button
+                        type="button"
+                        onClick={() => onOpenPodcast?.(ep.podcastId)}
+                        className="block max-w-full cursor-pointer truncate text-left text-[11px] font-medium text-amber-300 hover:underline"
+                      >
+                        {ep.podcastTitle || '播客节目'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenPodcastEpisode?.(ep.id)}
+                        className="mt-0.5 line-clamp-2 cursor-pointer text-left text-xs font-semibold leading-snug text-white hover:text-amber-200"
+                      >
+                        {ep.title}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                      {dateText && <span>{dateText}</span>}
+                      {dateText && ep.duration > 0 && <span>·</span>}
+                      {ep.duration > 0 && <span>{formatDuration(ep.duration)}</span>}
+                      {ep.aiSummaryStatus === 'completed' ? (
+                        <span className="inline-flex items-center rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                          AI 摘要
+                        </span>
+                      ) : ep.aiTranscriptStatus === 'completed' ? (
+                        <span className="inline-flex items-center rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
+                          已转写
+                        </span>
+                      ) : null}
+                      {ep.downloadStatus === 'downloaded' && (
+                        <span
+                          title="NAS已归档"
+                          className="inline-flex items-center text-emerald-400"
+                        >
+                          <HardDrive className="h-3 w-3" />
+                        </span>
+                      )}
+                    </div>
+                    {renderPodcastPlayButton(ep, isPlaying, isCurrent)}
+                  </div>
                 </div>
               )
             })}

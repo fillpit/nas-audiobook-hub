@@ -8,6 +8,7 @@ import {
   Play,
   Sparkles,
   Trash2,
+  Volume2,
 } from 'lucide-react'
 import { api, formatDuration, formatTotalHours, type Book, type Bookmark, type Episode } from '../../api/client'
 import { BookCover } from '../../components/BookCover'
@@ -26,7 +27,10 @@ export function BookDetailPage({
 }) {
   const playBookEpisode = usePlayerStore((s) => s.playBookEpisode)
   const resumeBook = usePlayerStore((s) => s.resumeBook)
+  const playerMode = usePlayerStore((s) => s.mode)
+  const playerBook = usePlayerStore((s) => s.book)
   const currentEpisode = usePlayerStore((s) => s.currentEpisode)
+  const playing = usePlayerStore((s) => s.playing)
   const updateBookLocally = usePlayerStore((s) => s.updateBookLocally)
   const updateBookPrefsLocally = usePlayerStore((s) => s.updateBookPrefsLocally)
   const progressSyncVersion = usePlayerStore((s) => s.progressSyncVersion)
@@ -83,11 +87,11 @@ export function BookDetailPage({
       if (order === 'asc') {
         const start = i * CHUNK_SIZE + 1
         const end = Math.min(totalEpisodes, (i + 1) * CHUNK_SIZE)
-        return { idx: i, label: `${start}-${end}` }
+        return { idx: i, label: `${start}-${end}`, minIndex: start, maxIndex: end }
       }
       const start = Math.max(1, totalEpisodes - i * CHUNK_SIZE)
       const end = Math.max(1, totalEpisodes - (i + 1) * CHUNK_SIZE + 1)
-      return { idx: i, label: `${start}-${end}` }
+      return { idx: i, label: `${start}-${end}`, minIndex: end, maxIndex: start }
     })
   }, [totalEpisodes, order])
 
@@ -133,6 +137,54 @@ export function BookDetailPage({
   }
 
   const pct = book.progress ? Math.round((book.progress.progressRatio || 0) * 100) : 0
+
+  const isThisBookActive =
+    playerMode === 'book' && playerBook?.id === book.id && Boolean(currentEpisode)
+  const isBookFinished = Boolean(book.progress?.isFinished) && !(isThisBookActive && playing)
+
+  let activeIndexNum: number | null = null
+  if (!isBookFinished) {
+    if (isThisBookActive && currentEpisode) {
+      activeIndexNum = currentEpisode.indexNum
+    } else if (book.progress?.currentEpisodeIndex && book.progress.currentEpisodeIndex > 0) {
+      activeIndexNum = book.progress.currentEpisodeIndex
+    } else if (book.progress?.currentEpisodeId) {
+      const matched = episodes.find((e) => e.id === book.progress?.currentEpisodeId)
+      if (matched) activeIndexNum = matched.indexNum
+    }
+  }
+
+  const playedCount = isBookFinished
+    ? totalEpisodes
+    : activeIndexNum !== null
+      ? Math.max(0, Math.min(totalEpisodes, activeIndexNum - 1))
+      : 0
+
+  const getEpisodePlaybackState = (
+    ep: Episode,
+  ): 'current' | 'lastPlayed' | 'played' | 'unplayed' => {
+    if (isThisBookActive && currentEpisode?.id === ep.id) {
+      return isBookFinished ? 'played' : 'current'
+    }
+    if (isBookFinished) {
+      return 'played'
+    }
+    if (!isThisBookActive && book.progress?.currentEpisodeId === ep.id) {
+      return 'lastPlayed'
+    }
+    if (activeIndexNum !== null) {
+      return ep.indexNum < activeIndexNum ? 'played' : 'unplayed'
+    }
+    if (
+      book.progress &&
+      book.progress.totalPositionSec > 0 &&
+      ep.duration > 0 &&
+      ep.startOffset + ep.duration <= book.progress.totalPositionSec
+    ) {
+      return 'played'
+    }
+    return 'unplayed'
+  }
 
   return (
     <div className="space-y-6">
@@ -301,7 +353,15 @@ export function BookDetailPage({
       {/* Episode List with 50-episode Chunk Tabs */}
       <div className="rounded-2xl border border-white/8 bg-[#141923] p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="text-sm font-semibold text-white">章节选集（共 {totalEpisodes} 集）</div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="text-sm font-semibold text-white">章节选集（共 {totalEpisodes} 集）</div>
+            {playedCount > 0 && (
+              <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/12 px-2 py-0.5 text-xs tabular-nums text-emerald-300">
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                已播 {playedCount}/{totalEpisodes} 集
+              </span>
+            )}
+          </div>
           <button
             type="button"
             onClick={() => {
@@ -317,52 +377,109 @@ export function BookDetailPage({
 
         {chunkTabs.length > 1 && (
           <div className="mb-4 flex flex-wrap gap-1.5">
-            {chunkTabs.map((tab) => (
-              <button
-                key={tab.idx}
-                type="button"
-                onClick={() => setChunkIdx(tab.idx)}
-                className={`cursor-pointer rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                  chunkIdx === tab.idx
-                    ? 'bg-amber-500 text-slate-950'
+            {chunkTabs.map((tab) => {
+              const tabAllPlayed =
+                totalEpisodes > 0 &&
+                (isBookFinished || (activeIndexNum !== null && tab.maxIndex < activeIndexNum))
+              const tabHasActive =
+                !isBookFinished &&
+                activeIndexNum !== null &&
+                activeIndexNum >= tab.minIndex &&
+                activeIndexNum <= tab.maxIndex
+              const isSelected = chunkIdx === tab.idx
+              const tabColorClass = isSelected
+                ? 'bg-amber-500 text-slate-950'
+                : tabHasActive
+                  ? 'border border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20'
+                  : tabAllPlayed
+                    ? 'bg-emerald-500/10 text-emerald-300/85 hover:bg-emerald-500/15'
                     : 'bg-white/5 text-slate-300 hover:bg-white/10'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
+              return (
+                <button
+                  key={tab.idx}
+                  type="button"
+                  onClick={() => setChunkIdx(tab.idx)}
+                  className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${tabColorClass}`}
+                >
+                  {!isSelected && tabAllPlayed && <CheckCircle2 className="h-3 w-3" />}
+                  {!isSelected && tabHasActive && (
+                    <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                  )}
+                  <span>{tab.label}</span>
+                </button>
+              )
+            })}
           </div>
         )}
 
         <div className="divide-y divide-white/5">
           {episodes.map((ep) => {
-            const isCurrent = currentEpisode?.id === ep.id
-            const isLastPlayed = book.progress?.currentEpisodeId === ep.id
+            const state = getEpisodePlaybackState(ep)
+            const rowClass =
+              state === 'current'
+                ? 'bg-amber-500/15 text-amber-300'
+                : state === 'lastPlayed'
+                  ? 'bg-amber-500/8 text-amber-200 hover:bg-amber-500/15'
+                  : state === 'played'
+                    ? 'text-slate-400 hover:bg-white/5 hover:text-slate-200'
+                    : 'text-slate-200 hover:bg-white/5'
+            const indexClass =
+              state === 'current' || state === 'lastPlayed'
+                ? 'text-amber-400/80'
+                : state === 'played'
+                  ? 'text-slate-600'
+                  : 'text-slate-500'
             return (
               <button
                 key={ep.id}
                 type="button"
                 onClick={() => void playBookEpisode(book, ep)}
-                className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-left text-sm transition ${
-                  isCurrent
-                    ? 'bg-amber-500/15 text-amber-300'
-                    : 'text-slate-200 hover:bg-white/5'
-                }`}
+                className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-left text-sm transition ${rowClass}`}
               >
                 <div className="flex min-w-0 items-center gap-3">
-                  <span className="w-10 shrink-0 text-xs tabular-nums text-slate-500">
+                  <span className="flex w-4 shrink-0 items-center justify-center">
+                    {state === 'current' ? (
+                      playing ? (
+                        <Volume2 className="h-3.5 w-3.5 text-amber-400" />
+                      ) : (
+                        <Play className="h-3.5 w-3.5 fill-current text-amber-400" />
+                      )
+                    ) : state === 'lastPlayed' ? (
+                      <Play className="h-3.5 w-3.5 fill-current text-amber-400" />
+                    ) : state === 'played' ? (
+                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400/75" />
+                    ) : (
+                      <span className="h-1.5 w-1.5 rounded-full bg-white/15" />
+                    )}
+                  </span>
+                  <span className={`w-10 shrink-0 text-xs tabular-nums ${indexClass}`}>
                     #{ep.indexNum}
                   </span>
                   <span className="truncate font-medium">{ep.title}</span>
-                  {isLastPlayed && !isCurrent && (
+                  {state === 'current' && (
+                    <span className="shrink-0 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-200">
+                      {playing ? '正在播放' : '已暂停'}
+                    </span>
+                  )}
+                  {state === 'lastPlayed' && (
                     <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300">
                       上次听到
+                      {book.progress && book.progress.episodePositionSec > 0
+                        ? ` · ${formatDuration(book.progress.episodePositionSec)}`
+                        : ''}
                     </span>
                   )}
                 </div>
-                <span className="shrink-0 text-xs tabular-nums text-slate-500">
-                  {ep.duration > 0 ? formatDuration(ep.duration) : ep.suffix.toUpperCase()}
-                </span>
+                <div className="flex shrink-0 items-center gap-2">
+                  {state === 'played' && (
+                    <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-300/80">
+                      已播
+                    </span>
+                  )}
+                  <span className="text-xs tabular-nums text-slate-500">
+                    {ep.duration > 0 ? formatDuration(ep.duration) : ep.suffix.toUpperCase()}
+                  </span>
+                </div>
               </button>
             )
           })}

@@ -9,6 +9,7 @@ export interface PlaybackProgress {
   username: string
   bookId: string
   currentEpisodeId: string
+  currentEpisodeIndex?: number
   episodePositionSec: number
   totalPositionSec: number
   progressRatio: number

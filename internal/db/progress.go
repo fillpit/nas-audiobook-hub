@@ -79,16 +79,32 @@ func clampClientTimestampMs(clientMs *int64, nowMs int64) int64 {
 	return *clientMs
 }
 
+func resolveEpisodeIndex(episodes []Episode, episodeID string) int {
+	if episodeID == "" {
+		return 0
+	}
+	for _, ep := range episodes {
+		if ep.ID == episodeID {
+			return ep.IndexNum
+		}
+	}
+	return 0
+}
+
 func (s *Store) GetProgress(ctx context.Context, username, bookID string) (*PlaybackProgress, error) {
 	var p PlaybackProgress
 	var isFin int
 	err := s.DB.QueryRowContext(ctx, `
-		SELECT username, book_id, current_episode_id, episode_position_sec, total_position_sec,
-			progress_ratio, playback_speed, is_finished, last_played_at, updated_at,
-			updated_at_ms, client_updated_at_ms, device_id
-		FROM playback_progress WHERE username = ? AND book_id = ?`, username, bookID,
+		SELECT p.username, p.book_id, p.current_episode_id, COALESCE(e.index_num, 0),
+			p.episode_position_sec, p.total_position_sec,
+			p.progress_ratio, p.playback_speed, p.is_finished, p.last_played_at, p.updated_at,
+			p.updated_at_ms, p.client_updated_at_ms, p.device_id
+		FROM playback_progress p
+		LEFT JOIN episodes e ON e.id = p.current_episode_id
+		WHERE p.username = ? AND p.book_id = ?`, username, bookID,
 	).Scan(
-		&p.Username, &p.BookID, &p.CurrentEpisodeID, &p.EpisodePositionSec, &p.TotalPositionSec,
+		&p.Username, &p.BookID, &p.CurrentEpisodeID, &p.CurrentEpisodeIndex,
+		&p.EpisodePositionSec, &p.TotalPositionSec,
 		&p.ProgressRatio, &p.PlaybackSpeed, &isFin, &p.LastPlayedAt, &p.UpdatedAt,
 		&p.UpdatedAtMs, &p.ClientUpdatedAtMs, &p.DeviceID,
 	)
@@ -214,6 +230,8 @@ func (s *Store) UpsertProgressWithResult(ctx context.Context, in ProgressUpdateI
 		}
 	}
 
+	p.CurrentEpisodeIndex = resolveEpisodeIndex(eps, p.CurrentEpisodeID)
+
 	nowMs := time.Now().UnixMilli()
 	now := nowMs / 1000
 	p.LastPlayedAt = now
@@ -266,11 +284,13 @@ type BookProgressItem struct {
 func (s *Store) ListBookProgressByUser(ctx context.Context, username string) ([]BookProgressItem, error) {
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT p.book_id, b.total_duration,
-			p.username, p.current_episode_id, p.episode_position_sec, p.total_position_sec,
+			p.username, p.current_episode_id, COALESCE(e.index_num, 0),
+			p.episode_position_sec, p.total_position_sec,
 			p.progress_ratio, p.playback_speed, p.is_finished, p.last_played_at, p.updated_at,
 			p.updated_at_ms, p.client_updated_at_ms, p.device_id
 		FROM playback_progress p
 		INNER JOIN books b ON b.id = p.book_id
+		LEFT JOIN episodes e ON e.id = p.current_episode_id
 		WHERE p.username = ? AND b.status = 'active'
 		ORDER BY p.updated_at DESC`, username,
 	)
@@ -285,7 +305,8 @@ func (s *Store) ListBookProgressByUser(ctx context.Context, username string) ([]
 		var isFin int
 		if err := rows.Scan(
 			&item.BookID, &item.TotalDuration,
-			&item.Progress.Username, &item.Progress.CurrentEpisodeID, &item.Progress.EpisodePositionSec,
+			&item.Progress.Username, &item.Progress.CurrentEpisodeID, &item.Progress.CurrentEpisodeIndex,
+			&item.Progress.EpisodePositionSec,
 			&item.Progress.TotalPositionSec, &item.Progress.ProgressRatio, &item.Progress.PlaybackSpeed,
 			&isFin, &item.Progress.LastPlayedAt, &item.Progress.UpdatedAt,
 			&item.Progress.UpdatedAtMs, &item.Progress.ClientUpdatedAtMs, &item.Progress.DeviceID,

@@ -137,6 +137,9 @@ func TestStoreDefaultsAndBookProgress(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UpsertProgress by episode: %v", err)
 	}
+	if pr.CurrentEpisodeIndex != 2 {
+		t.Fatalf("expected CurrentEpisodeIndex 2, got %d", pr.CurrentEpisodeIndex)
+	}
 	if math.Abs(pr.TotalPositionSec-145.5) > 0.01 {
 		t.Fatalf("expected total 145.5, got %v", pr.TotalPositionSec)
 	}
@@ -151,8 +154,12 @@ func TestStoreDefaultsAndBookProgress(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UpsertProgress by total: %v", err)
 	}
-	if pr2.CurrentEpisodeID != "ep-3" || math.Abs(pr2.EpisodePositionSec-50.0) > 0.01 {
-		t.Fatalf("expected ep-3 @ 50s, got %s @ %v", pr2.CurrentEpisodeID, pr2.EpisodePositionSec)
+	if pr2.CurrentEpisodeID != "ep-3" || pr2.CurrentEpisodeIndex != 3 || math.Abs(pr2.EpisodePositionSec-50.0) > 0.01 {
+		t.Fatalf("expected ep-3 (index 3) @ 50s, got %s (index %d) @ %v", pr2.CurrentEpisodeID, pr2.CurrentEpisodeIndex, pr2.EpisodePositionSec)
+	}
+	gotPr, err := st.GetProgress(ctx, "admin", "book-santi")
+	if err != nil || gotPr == nil || gotPr.CurrentEpisodeIndex != 3 {
+		t.Fatalf("GetProgress expected CurrentEpisodeIndex 3, got %+v err=%v", gotPr, err)
 	}
 
 	// Bookmarks CRUD

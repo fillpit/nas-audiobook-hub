@@ -58,10 +58,11 @@ type Episode struct {
 }
 
 type PlaybackProgress struct {
-	Username           string  `json:"username"`
-	BookID             string  `json:"bookId"`
-	CurrentEpisodeID   string  `json:"currentEpisodeId"`
-	EpisodePositionSec float64 `json:"episodePositionSec"`
+	Username            string  `json:"username"`
+	BookID              string  `json:"bookId"`
+	CurrentEpisodeID    string  `json:"currentEpisodeId"`
+	CurrentEpisodeIndex int     `json:"currentEpisodeIndex,omitempty"`
+	EpisodePositionSec  float64 `json:"episodePositionSec"`
 	TotalPositionSec   float64 `json:"totalPositionSec"`
 	ProgressRatio      float64 `json:"progressRatio"`
 	PlaybackSpeed      float64 `json:"playbackSpeed"`
