@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ChevronRight, Clock, HardDrive, Headphones, Pause, Play, Radio, Rss, Sparkles } from 'lucide-react'
+import { CheckCircle2, ChevronRight, Clock, HardDrive, Headphones, Pause, Play, Radio, Rss, Sparkles } from 'lucide-react'
 import { api, formatDuration, type Book, type PodcastEpisode } from '../../api/client'
 import { BookCard } from '../../components/BookCard'
 import { PodcastCover } from '../../components/PodcastCover'
@@ -38,12 +38,14 @@ export function DiscoverPage({
   const playing = usePlayerStore((s) => s.playing)
   const playPodcastEpisode = usePlayerStore((s) => s.playPodcastEpisode)
   const togglePlay = usePlayerStore((s) => s.togglePlay)
+  const stop = usePlayerStore((s) => s.stop)
   const progressSyncVersion = usePlayerStore((s) => s.progressSyncVersion)
   const [inProgress, setInProgress] = useState<Book[]>([])
   const [inProgressPodcasts, setInProgressPodcasts] = useState<PodcastEpisode[]>([])
   const [latestPodcasts, setLatestPodcasts] = useState<PodcastEpisode[]>([])
   const [recent, setRecent] = useState<Book[]>([])
   const [loading, setLoading] = useState(true)
+  const [busyEpisodeId, setBusyEpisodeId] = useState<string | null>(null)
 
   const loadDiscover = (silent: boolean) => {
     if (!silent) setLoading(true)
@@ -77,6 +79,40 @@ export function DiscoverPage({
     if (progressSyncVersion === 0) return
     void loadDiscover(true)
   }, [progressSyncVersion])
+
+  const handleMarkPodcastFinished = async (ep: PodcastEpisode) => {
+    if (busyEpisodeId === ep.id) return
+    setBusyEpisodeId(ep.id)
+    try {
+      if (mode === 'podcast' && currentPodcastEpisode?.id === ep.id) {
+        stop()
+      }
+      await api.updatePodcastEpisodeProgress(ep.id, {
+        positionSec: ep.duration || ep.progress?.positionSec || 0,
+        durationSec: ep.duration || 0,
+        isFinished: true,
+        force: true,
+      })
+      setInProgressPodcasts((prev) => prev.filter((item) => item.id !== ep.id))
+      setLatestPodcasts((prev) => prev.filter((item) => item.id !== ep.id))
+      void loadDiscover(true)
+    } finally {
+      setBusyEpisodeId((cur) => (cur === ep.id ? null : cur))
+    }
+  }
+
+  const renderPodcastFinishButton = (ep: PodcastEpisode) => (
+    <button
+      type="button"
+      disabled={busyEpisodeId === ep.id}
+      onClick={() => void handleMarkPodcastFinished(ep)}
+      title="标记为已听完"
+      aria-label="标记为已听完"
+      className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-white/5 text-slate-400 transition hover:border-emerald-500/40 hover:bg-emerald-500/10 hover:text-emerald-300 disabled:opacity-50"
+    >
+      <CheckCircle2 className="h-4 w-4" />
+    </button>
+  )
 
   const renderPodcastPlayButton = (ep: PodcastEpisode, isPlaying: boolean, isCurrent: boolean) => (
     <button
@@ -189,7 +225,10 @@ export function DiscoverPage({
                       {pct > 0 && <span>· {pct}%</span>}
                     </div>
                   </div>
-                  {renderPodcastPlayButton(ep, isPlaying, isCurrent)}
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {renderPodcastFinishButton(ep)}
+                    {renderPodcastPlayButton(ep, isPlaying, isCurrent)}
+                  </div>
                 </div>
               )
             })}
@@ -284,7 +323,10 @@ export function DiscoverPage({
                         </span>
                       )}
                     </div>
-                    {renderPodcastPlayButton(ep, isPlaying, isCurrent)}
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {renderPodcastFinishButton(ep)}
+                      {renderPodcastPlayButton(ep, isPlaying, isCurrent)}
+                    </div>
                   </div>
                 </div>
               )

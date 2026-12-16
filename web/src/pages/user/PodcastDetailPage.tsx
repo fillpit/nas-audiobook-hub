@@ -79,6 +79,7 @@ export function PodcastDetailPage({
   const playing = usePlayerStore((s) => s.playing)
   const playPodcastEpisode = usePlayerStore((s) => s.playPodcastEpisode)
   const togglePlay = usePlayerStore((s) => s.togglePlay)
+  const stop = usePlayerStore((s) => s.stop)
   const updatePodcastPrefsLocally = usePlayerStore((s) => s.updatePodcastPrefsLocally)
   const progressSyncVersion = usePlayerStore((s) => s.progressSyncVersion)
 
@@ -206,10 +207,14 @@ export function PodcastDetailPage({
   const handleToggleFinished = async (ep: PodcastEpisode) => {
     const nextFin = !(ep.progress?.isFinished ?? false)
     try {
+      if (nextFin && mode === 'podcast' && currentPodcastEpisode?.id === ep.id) {
+        stop()
+      }
       await api.updatePodcastEpisodeProgress(ep.id, {
         positionSec: nextFin ? ep.duration || ep.progress?.positionSec || 0 : 0,
         durationSec: ep.duration || 0,
         isFinished: nextFin,
+        force: true,
       })
       await loadEpisodes(page)
     } catch (e) {
@@ -591,10 +596,11 @@ export function PodcastDetailPage({
                       className={`flex cursor-pointer items-center gap-1 rounded-xl border px-2.5 py-1.5 ${
                         ep.progress?.isFinished
                           ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                          : 'border-white/10 bg-white/5 text-slate-400 hover:text-slate-200'
+                          : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
                       }`}
                     >
                       <CheckCircle2 className="h-3.5 w-3.5" />
+                      <span>{ep.progress?.isFinished ? '标记为未听' : '标记为已听完'}</span>
                     </button>
 
                     <button

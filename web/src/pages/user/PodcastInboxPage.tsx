@@ -16,27 +16,35 @@ export function PodcastInboxPage({
   const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
+  const [busyId, setBusyId] = useState<string | null>(null)
 
   const mode = usePlayerStore((s) => s.mode)
   const currentPodcastEpisode = usePlayerStore((s) => s.currentPodcastEpisode)
   const playing = usePlayerStore((s) => s.playing)
   const playPodcastEpisode = usePlayerStore((s) => s.playPodcastEpisode)
   const togglePlay = usePlayerStore((s) => s.togglePlay)
+  const stop = usePlayerStore((s) => s.stop)
+  const progressSyncVersion = usePlayerStore((s) => s.progressSyncVersion)
 
-  const load = async (f = filter) => {
-    setLoading(true)
+  const load = async (f = filter, silent = false) => {
+    if (!silent) setLoading(true)
     try {
       const res = await api.latestPodcastEpisodes(f, 0, 60)
       setEpisodes(res.items || [])
       setTotal(res.total || 0)
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }
 
   useEffect(() => {
     void load(filter)
   }, [filter])
+
+  useEffect(() => {
+    if (progressSyncVersion === 0) return
+    void load(filter, true)
+  }, [progressSyncVersion])
 
   const handleRefreshAll = async () => {
     setRefreshing(true)
@@ -50,7 +58,27 @@ export function PodcastInboxPage({
 
   const handleDownload = async (epId: string) => {
     await api.downloadPodcastEpisode(epId)
-    await load(filter)
+    await load(filter, true)
+  }
+
+  const handleToggleFinished = async (ep: PodcastEpisode) => {
+    if (busyId === ep.id) return
+    const nextFin = !(ep.progress?.isFinished ?? false)
+    setBusyId(ep.id)
+    try {
+      if (nextFin && mode === 'podcast' && currentPodcastEpisode?.id === ep.id) {
+        stop()
+      }
+      await api.updatePodcastEpisodeProgress(ep.id, {
+        positionSec: nextFin ? ep.duration || ep.progress?.positionSec || 0 : 0,
+        durationSec: ep.duration || 0,
+        isFinished: nextFin,
+        force: true,
+      })
+      await load(filter, true)
+    } finally {
+      setBusyId((cur) => (cur === ep.id ? null : cur))
+    }
   }
 
   return (
@@ -191,7 +219,7 @@ export function PodcastInboxPage({
                   </div>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-2 text-xs">
+                <div className="flex shrink-0 flex-wrap items-center gap-2 text-xs">
                   <button
                     type="button"
                     onClick={() => {
@@ -209,6 +237,21 @@ export function PodcastInboxPage({
                       <Play className="h-3.5 w-3.5 fill-current" />
                     )}
                     <span>{isPlaying ? '暂停' : pct > 0 && !ep.progress?.isFinished ? '续播' : '播放'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={busyId === ep.id}
+                    onClick={() => void handleToggleFinished(ep)}
+                    title={ep.progress?.isFinished ? '标记为未听' : '标记为已听完'}
+                    className={`flex cursor-pointer items-center gap-1 rounded-xl border px-2.5 py-1.5 disabled:opacity-50 ${
+                      ep.progress?.isFinished
+                        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                        : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
+                    }`}
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    <span>{ep.progress?.isFinished ? '标记为未听' : '标记为已听完'}</span>
                   </button>
 
                   <button

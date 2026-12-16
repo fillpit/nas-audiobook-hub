@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   BookOpenText,
   Check,
+  CheckCircle2,
   Download,
   Edit3,
   FileText,
@@ -112,6 +113,7 @@ export function PodcastEpisodePage({
   const currentTime = usePlayerStore((s) => s.currentTime)
   const playPodcastEpisode = usePlayerStore((s) => s.playPodcastEpisode)
   const togglePlay = usePlayerStore((s) => s.togglePlay)
+  const stop = usePlayerStore((s) => s.stop)
   const seekTo = usePlayerStore((s) => s.seekTo)
   const progressSyncVersion = usePlayerStore((s) => s.progressSyncVersion)
 
@@ -260,6 +262,31 @@ export function PodcastEpisodePage({
       }
     } else {
       await playPodcastEpisode(null, episode, sec)
+    }
+  }
+
+  const handleToggleFinished = async () => {
+    if (!episode || busyAction !== '') return
+    const nextFin = !(episode.progress?.isFinished ?? false)
+    setBusyAction('finished')
+    setErr('')
+    setMsg('')
+    try {
+      if (nextFin && isCurrent) {
+        stop()
+      }
+      const res = await api.updatePodcastEpisodeProgress(episode.id, {
+        positionSec: nextFin ? episode.duration || episode.progress?.positionSec || 0 : 0,
+        durationSec: episode.duration || 0,
+        isFinished: nextFin,
+        force: true,
+      })
+      setEpisode((prev) => (prev ? { ...prev, progress: res.progress ?? prev.progress } : prev))
+      setMsg(nextFin ? '已标记为已听完' : '已标记为未听')
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '更新收听状态失败')
+    } finally {
+      setBusyAction('')
     }
   }
 
@@ -467,6 +494,12 @@ export function PodcastEpisodePage({
                   {ai.transcriptLanguage}
                 </span>
               )}
+              {episode.progress?.isFinished && (
+                <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+                  <CheckCircle2 className="h-3 w-3" />
+                  已听完
+                </span>
+              )}
             </div>
 
             <h1 className="text-lg font-bold text-white sm:text-xl">{episode.title}</h1>
@@ -496,6 +529,20 @@ export function PodcastEpisodePage({
             >
               {isPlaying ? <Pause className="h-3.5 w-3.5 fill-current" /> : <Play className="h-3.5 w-3.5 fill-current" />}
               <span>{isPlaying ? '暂停播放' : isCurrent ? '继续播放' : '播放单集'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={busyAction !== ''}
+              onClick={() => void handleToggleFinished()}
+              className={`flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-2 font-medium disabled:opacity-50 ${
+                episode.progress?.isFinished
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                  : 'border-white/10 bg-white/5 text-slate-200 hover:bg-white/10'
+              }`}
+            >
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              <span>{episode.progress?.isFinished ? '标记为未听' : '标记为已听完'}</span>
             </button>
 
             {caps?.enabled && caps.asrConfigured && !isJobRunning && (
