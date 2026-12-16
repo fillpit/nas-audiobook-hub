@@ -41,10 +41,12 @@ type SubscribeRequest struct {
 	FeedURL              string `json:"feedUrl"`
 	AutoDownload         *bool  `json:"autoDownload"`
 	InitialDownloadCount int    `json:"initialDownloadCount"` // -1=all, 0=none, >0=latest N
+	InitialUnplayedCount *int   `json:"initialUnplayedCount,omitempty"` // <0=keep all unplayed, 0=mark all finished, >0=keep latest N unplayed
 	AutoDownloadLimit    int    `json:"autoDownloadLimit"`
 	RetentionCount       int    `json:"retentionCount"`
 	SkipIntroSec         int    `json:"skipIntroSec"`
 	SkipOutroSec         int    `json:"skipOutroSec"`
+	Username             string `json:"-"`
 }
 
 type FeedPreview struct {
@@ -590,6 +592,9 @@ func (m *Manager) Subscribe(ctx context.Context, req SubscribeRequest) (*db.Podc
 	if _, err := m.Store.UpsertPodcastEpisodes(ctx, podID, dbEps); err != nil {
 		return nil, false, err
 	}
+	if req.Username != "" && req.InitialUnplayedCount != nil && *req.InitialUnplayedCount >= 0 {
+		_, _ = m.Store.MarkOlderPodcastEpisodesFinished(ctx, req.Username, podID, *req.InitialUnplayedCount)
+	}
 	_ = m.Store.RecalcPodcastStats(ctx, podID)
 	m.writePodcastMetaJSON(pod, podDir)
 
@@ -720,7 +725,7 @@ func (m *Manager) writePodcastMetaJSON(pod *db.Podcast, podDir string) {
 }
 
 // ImportOPML parses an OPML document and subscribes to each unique feed URL.
-func (m *Manager) ImportOPML(ctx context.Context, r io.Reader, autoDownload bool, initialDownloadCount int) (*OPMLImportResult, error) {
+func (m *Manager) ImportOPML(ctx context.Context, r io.Reader, autoDownload bool, initialDownloadCount int, username string, initialUnplayedCount *int) (*OPMLImportResult, error) {
 	outlines, err := ParseOPML(r)
 	if err != nil {
 		return nil, err
@@ -735,6 +740,8 @@ func (m *Manager) ImportOPML(ctx context.Context, r io.Reader, autoDownload bool
 			FeedURL:              item.FeedURL,
 			AutoDownload:         &auto,
 			InitialDownloadCount: initialDownloadCount,
+			InitialUnplayedCount: initialUnplayedCount,
+			Username:             username,
 		})
 		if subErr != nil {
 			res.Failed++

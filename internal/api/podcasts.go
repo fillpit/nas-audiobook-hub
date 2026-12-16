@@ -79,11 +79,21 @@ func (s *Server) handleListPodcasts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
+const defaultInitialUnplayedCount = 5
+
 func (s *Server) handleSubscribePodcast(w http.ResponseWriter, r *http.Request) {
+	u := auth.UserFromContext(r.Context())
 	var req podcast.SubscribeRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
 		return
+	}
+	if u != nil {
+		req.Username = u.Username
+	}
+	if req.InitialUnplayedCount == nil {
+		defaultKeep := defaultInitialUnplayedCount
+		req.InitialUnplayedCount = &defaultKeep
 	}
 	pod, already, err := s.podcastManager().Subscribe(r.Context(), req)
 	if err != nil {
@@ -423,9 +433,15 @@ func (s *Server) handlePodcastDownloadStatus(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) handleImportOPML(w http.ResponseWriter, r *http.Request) {
+	u := auth.UserFromContext(r.Context())
+	username := ""
+	if u != nil {
+		username = u.Username
+	}
 	var reader io.Reader
 	autoDownload := true
 	initialCount := 5
+	initialUnplayed := defaultInitialUnplayedCount
 
 	if st, err := s.DB.GetRuntimeSettings(r.Context()); err == nil {
 		autoDownload = st.PodcastAutoDownload
@@ -452,11 +468,17 @@ func (s *Server) handleImportOPML(w http.ResponseWriter, r *http.Request) {
 				initialCount = n
 			}
 		}
+		if v := r.FormValue("initialUnplayedCount"); v != "" {
+			if n, convErr := strconv.Atoi(v); convErr == nil {
+				initialUnplayed = n
+			}
+		}
 	} else {
 		var req struct {
 			OPML                 string `json:"opml"`
 			AutoDownload         *bool  `json:"autoDownload"`
 			InitialDownloadCount *int   `json:"initialDownloadCount"`
+			InitialUnplayedCount *int   `json:"initialUnplayedCount"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
@@ -473,9 +495,12 @@ func (s *Server) handleImportOPML(w http.ResponseWriter, r *http.Request) {
 		if req.InitialDownloadCount != nil {
 			initialCount = *req.InitialDownloadCount
 		}
+		if req.InitialUnplayedCount != nil {
+			initialUnplayed = *req.InitialUnplayedCount
+		}
 	}
 
-	res, err := s.podcastManager().ImportOPML(r.Context(), reader, autoDownload, initialCount)
+	res, err := s.podcastManager().ImportOPML(r.Context(), reader, autoDownload, initialCount, username, &initialUnplayed)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return

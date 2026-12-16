@@ -118,3 +118,33 @@ input[type="range"].sh-range::-webkit-slider-thumb {
     animation: none;
   }
 }
+
+.sh-queue-trigger {
+  anchor-name: --sh-queue-trigger;
+}
+
+.sh-queue-popover {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  overflow: visible;
+}
+
+@supports (position-area: block-start) {
+  .sh-queue-popover {
+    position-anchor: --sh-queue-trigger;
+    inset: auto;
+    margin: 0 0 12px 0;
+    position-area: block-start span-inline-start;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+}
+
+@supports not (position-area: block-start) {
+  .sh-queue-popover {
+    position: fixed;
+    inset: auto 16px 76px auto;
+    margin: 0;
+  }
+}

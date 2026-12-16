@@ -552,3 +552,123 @@ func TestFetchLargeRSSFeedOver16MiB(t *testing.T) {
 		t.Fatalf("expected %d episodes, got %d", totalItems, len(parsed.Episodes))
 	}
 }
+
+func TestSubscribeMarksOlderEpisodesFinished(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.Config{
+		Port:       "4534",
+		BookDir:    filepath.Join(tmp, "audiobooks"),
+		PodcastDir: filepath.Join(tmp, "podcasts"),
+		DataDir:    filepath.Join(tmp, "data"),
+		AdminUser:  "admin",
+		AdminPass:  "admin123",
+	}
+	if err := cfg.EnsureDirs(); err != nil {
+		t.Fatalf("EnsureDirs: %v", err)
+	}
+	key, err := crypto.LoadOrCreateKey(cfg.SecretKeyPath())
+	if err != nil {
+		t.Fatalf("LoadOrCreateKey: %v", err)
+	}
+	store, err := db.Open(cfg.DBPath(), key, cfg)
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	buildRSS := func(title string) string {
+		var b bytes.Buffer
+		fmt.Fprintf(&b, `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>%s</title>`, title)
+		pubDates := []string{
+			"Fri, 05 Dec 2025 10:00:00 +0800",
+			"Thu, 04 Dec 2025 10:00:00 +0800",
+			"Wed, 03 Dec 2025 10:00:00 +0800",
+			"Tue, 02 Dec 2025 10:00:00 +0800",
+			"Mon, 01 Dec 2025 10:00:00 +0800",
+		}
+		for i, pd := range pubDates {
+			num := 5 - i
+			fmt.Fprintf(&b, `<item><guid>ep-%d</guid><title>第%d期</title><pubDate>%s</pubDate><itunes:duration>05:00</itunes:duration><enclosure url="https://example.com/%s-%d.mp3" length="1024" type="audio/mpeg" /></item>`,
+				num, num, pd, title, num)
+		}
+		b.WriteString(`</channel></rss>`)
+		return b.String()
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/rss+xml")
+		switch r.URL.Path {
+		case "/feed1.xml":
+			_, _ = w.Write([]byte(buildRSS("测试播客1")))
+		case "/feed2.xml":
+			_, _ = w.Write([]byte(buildRSS("测试播客2")))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	bgCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mgr := NewManager(cfg, store, media.NewManager(cfg), bgCtx)
+
+	autoDl := false
+	keep2 := 2
+	pod1, already, err := mgr.Subscribe(bgCtx, SubscribeRequest{
+		FeedURL:              srv.URL + "/feed1.xml",
+		AutoDownload:         &autoDl,
+		InitialDownloadCount: 0,
+		InitialUnplayedCount: &keep2,
+		Username:             "admin",
+	})
+	if err != nil || already {
+		t.Fatalf("Subscribe feed1 failed: err=%v already=%v", err, already)
+	}
+
+	unplayed, unplayedTotal, err := store.ListLatestPodcastEpisodes(bgCtx, "admin", db.PodcastLatestFilter{
+		Filter: "unplayed",
+		Limit:  20,
+	})
+	if err != nil {
+		t.Fatalf("ListLatestPodcastEpisodes failed: %v", err)
+	}
+	if unplayedTotal != 2 || len(unplayed) != 2 {
+		t.Fatalf("expected 2 unplayed episodes, got total=%d len=%d", unplayedTotal, len(unplayed))
+	}
+	if unplayed[0].GUID != "ep-5" || unplayed[1].GUID != "ep-4" {
+		t.Fatalf("expected newest 2 episodes unplayed (ep-5, ep-4), got %s, %s", unplayed[0].GUID, unplayed[1].GUID)
+	}
+
+	finished, finishedTotal, err := store.ListPodcastEpisodes(bgCtx, pod1.ID, "admin", db.PodcastEpisodeQuery{
+		Status: "finished",
+		Limit:  20,
+	})
+	if err != nil {
+		t.Fatalf("ListPodcastEpisodes finished failed: %v", err)
+	}
+	if finishedTotal != 3 || len(finished) != 3 {
+		t.Fatalf("expected 3 finished episodes, got total=%d len=%d", finishedTotal, len(finished))
+	}
+
+	keepAll := -1
+	pod2, already2, err := mgr.Subscribe(bgCtx, SubscribeRequest{
+		FeedURL:              srv.URL + "/feed2.xml",
+		AutoDownload:         &autoDl,
+		InitialDownloadCount: 0,
+		InitialUnplayedCount: &keepAll,
+		Username:             "admin",
+	})
+	if err != nil || already2 {
+		t.Fatalf("Subscribe feed2 failed: err=%v already=%v", err, already2)
+	}
+	fin2, fin2Total, err := store.ListPodcastEpisodes(bgCtx, pod2.ID, "admin", db.PodcastEpisodeQuery{
+		Status: "finished",
+		Limit:  20,
+	})
+	if err != nil {
+		t.Fatalf("ListPodcastEpisodes feed2 finished failed: %v", err)
+	}
+	if fin2Total != 0 || len(fin2) != 0 {
+		t.Fatalf("expected 0 finished episodes when InitialUnplayedCount=-1, got total=%d", fin2Total)
+	}
+}

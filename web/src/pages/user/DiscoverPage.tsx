@@ -37,6 +37,7 @@ export function DiscoverPage({
   const currentPodcastEpisode = usePlayerStore((s) => s.currentPodcastEpisode)
   const playing = usePlayerStore((s) => s.playing)
   const playPodcastEpisode = usePlayerStore((s) => s.playPodcastEpisode)
+  const playPodcastEpisodeWithAllUnplayed = usePlayerStore((s) => s.playPodcastEpisodeWithAllUnplayed)
   const togglePlay = usePlayerStore((s) => s.togglePlay)
   const stop = usePlayerStore((s) => s.stop)
   const progressSyncVersion = usePlayerStore((s) => s.progressSyncVersion)
@@ -114,14 +115,18 @@ export function DiscoverPage({
     </button>
   )
 
-  const renderPodcastPlayButton = (ep: PodcastEpisode, isPlaying: boolean, isCurrent: boolean) => (
+  const renderPodcastPlayButton = (
+    isPlaying: boolean,
+    isCurrent: boolean,
+    onStartPlay: () => void,
+  ) => (
     <button
       type="button"
       onClick={() => {
         if (isCurrent) {
           void togglePlay()
         } else {
-          void playPodcastEpisode(null, ep)
+          onStartPlay()
         }
       }}
       title={isPlaying ? '暂停' : '播放'}
@@ -227,7 +232,9 @@ export function DiscoverPage({
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
                     {renderPodcastFinishButton(ep)}
-                    {renderPodcastPlayButton(ep, isPlaying, isCurrent)}
+                    {renderPodcastPlayButton(isPlaying, isCurrent, () =>
+                      void playPodcastEpisode(null, ep, undefined, inProgressPodcasts, '继续收听 · 播客'),
+                    )}
                   </div>
                 </div>
               )
@@ -325,7 +332,9 @@ export function DiscoverPage({
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
                       {renderPodcastFinishButton(ep)}
-                      {renderPodcastPlayButton(ep, isPlaying, isCurrent)}
+                      {renderPodcastPlayButton(isPlaying, isCurrent, () =>
+                        void playPodcastEpisodeWithAllUnplayed(ep, latestPodcasts, '最新未听单集'),
+                      )}
                     </div>
                   </div>
                 </div>

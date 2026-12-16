@@ -22,6 +22,7 @@ export function PodcastInboxPage({
   const currentPodcastEpisode = usePlayerStore((s) => s.currentPodcastEpisode)
   const playing = usePlayerStore((s) => s.playing)
   const playPodcastEpisode = usePlayerStore((s) => s.playPodcastEpisode)
+  const playPodcastEpisodeWithAllUnplayed = usePlayerStore((s) => s.playPodcastEpisodeWithAllUnplayed)
   const togglePlay = usePlayerStore((s) => s.togglePlay)
   const stop = usePlayerStore((s) => s.stop)
   const progressSyncVersion = usePlayerStore((s) => s.progressSyncVersion)
@@ -224,9 +225,12 @@ export function PodcastInboxPage({
                     type="button"
                     onClick={() => {
                       if (isCurrent) {
-                        togglePlay()
+                        void togglePlay()
+                      } else if (filter === 'unplayed') {
+                        void playPodcastEpisodeWithAllUnplayed(ep, episodes, '最新未听单集')
                       } else {
-                        void playPodcastEpisode(null, ep)
+                        const label = filter === 'downloaded' ? '最新已归档单集' : '全部最新单集'
+                        void playPodcastEpisode(null, ep, undefined, episodes, label)
                       }
                     }}
                     className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-amber-500 px-3 py-1.5 font-semibold text-slate-950 hover:bg-amber-400"

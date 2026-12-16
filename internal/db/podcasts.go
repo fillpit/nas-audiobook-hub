@@ -611,8 +611,8 @@ func (s *Store) ListLatestPodcastEpisodes(ctx context.Context, username string, 
 	if limit <= 0 {
 		limit = 50
 	}
-	if limit > 200 {
-		limit = 200
+	if limit > 500 {
+		limit = 500
 	}
 	offset := f.Offset
 	if offset < 0 {
@@ -1035,4 +1035,89 @@ func (s *Store) UpsertPodcastProgressWithResult(ctx context.Context, in PodcastP
 		return PodcastProgressWriteResult{}, err
 	}
 	return PodcastProgressWriteResult{Progress: &p, Applied: true, Stale: false}, nil
+}
+
+// MarkOlderPodcastEpisodesFinished marks episodes older than the newest keepLatest
+// episodes of a podcast as finished for the given user without overwriting existing progress rows.
+func (s *Store) MarkOlderPodcastEpisodesFinished(ctx context.Context, username, podcastID string, keepLatest int) (int64, error) {
+	username = strings.TrimSpace(username)
+	if username == "" || keepLatest < 0 {
+		return 0, nil
+	}
+
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT id, duration
+		FROM podcast_episodes
+		WHERE podcast_id = ?
+		ORDER BY published_at DESC, created_at DESC, id DESC
+		LIMIT -1 OFFSET ?`,
+		podcastID, keepLatest,
+	)
+	if err != nil {
+		return 0, err
+	}
+	type epItem struct {
+		id       string
+		duration int
+	}
+	var older []epItem
+	for rows.Next() {
+		var item epItem
+		if scanErr := rows.Scan(&item.id, &item.duration); scanErr != nil {
+			_ = rows.Close()
+			return 0, scanErr
+		}
+		older = append(older, item)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, err
+	}
+	_ = rows.Close()
+
+	if len(older) == 0 {
+		return 0, nil
+	}
+
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.PrepareContext(ctx, `
+		INSERT INTO podcast_progress (
+			username, podcast_id, episode_id, position_sec, duration_sec,
+			progress_ratio, playback_speed, is_finished, last_played_at, updated_at,
+			updated_at_ms, client_updated_at_ms, device_id
+		) VALUES (?, ?, ?, ?, ?, 1.0, 1.0, 1, 0, ?, ?, ?, 'server-subscribe')
+		ON CONFLICT(username, episode_id) DO NOTHING`,
+	)
+	if err != nil {
+		return 0, err
+	}
+	defer stmt.Close()
+
+	nowMs := time.Now().UnixMilli()
+	now := nowMs / 1000
+	var inserted int64
+	for _, ep := range older {
+		durSec := float64(ep.duration)
+		posSec := 0.0
+		if durSec > 0 {
+			posSec = durSec
+		}
+		res, execErr := stmt.ExecContext(ctx, username, podcastID, ep.id, posSec, durSec, now, nowMs, nowMs)
+		if execErr != nil {
+			return 0, execErr
+		}
+		if n, raErr := res.RowsAffected(); raErr == nil {
+			inserted += n
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return inserted, nil
 }

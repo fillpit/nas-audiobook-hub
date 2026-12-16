@@ -863,6 +863,7 @@ export const api = {
     feedUrl: string
     autoDownload?: boolean
     initialDownloadCount?: number
+    initialUnplayedCount?: number
     autoDownloadLimit?: number
     retentionCount?: number
   }) =>
@@ -986,11 +987,12 @@ export const api = {
     }).catch(() => {})
   },
   podcastDownloadStatus: () => request<PodcastDownloadStatus>('/podcasts/download-status'),
-  importOPML: (file: File, autoDownload = true, initialDownloadCount = 5) => {
+  importOPML: (file: File, autoDownload = true, initialDownloadCount = 5, initialUnplayedCount = 5) => {
     const fd = new FormData()
     fd.append('file', file)
     fd.append('autoDownload', String(autoDownload))
     fd.append('initialDownloadCount', String(initialDownloadCount))
+    fd.append('initialUnplayedCount', String(initialUnplayedCount))
     return request<OPMLImportResult>('/podcasts/import-opml', {
       method: 'POST',
       body: fd,

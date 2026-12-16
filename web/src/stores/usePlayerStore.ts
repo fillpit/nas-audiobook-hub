@@ -50,6 +50,8 @@ interface PlayerState {
   currentEpisode: Episode | null
   podcast: Podcast | null
   podcastEpisodes: PodcastEpisode[]
+  podcastQueueTitle: string
+  podcastQueueLoading: boolean
   currentPodcastEpisode: PodcastEpisode | null
   playing: boolean
   currentTime: number
@@ -74,7 +76,16 @@ interface PlayerState {
     episode: PodcastEpisode,
     startSec?: number,
     cachedEpisodes?: PodcastEpisode[],
+    queueTitle?: string,
   ) => Promise<void>
+  playPodcastEpisodeWithAllUnplayed: (
+    episode: PodcastEpisode,
+    initialQueue: PodcastEpisode[],
+    queueTitle?: string,
+  ) => Promise<void>
+  playFromPodcastQueue: (episodeId: string) => Promise<void>
+  removeFromPodcastQueue: (episodeId: string) => Promise<void>
+  clearPodcastQueue: () => void
   togglePlay: () => Promise<void>
   setPlaying: (playing: boolean) => void
   setCurrentTime: (sec: number) => void
@@ -97,6 +108,53 @@ interface PlayerState {
   updateBookPrefsLocally: (bookId: string, skipIntroSec: number, skipOutroSec: number) => void
   updatePodcastPrefsLocally: (podcastId: string, skipIntroSec: number, skipOutroSec: number) => void
   stop: () => void
+}
+
+const podcastCache = new Map<string, Podcast>()
+let podcastQueueReqSeq = 0
+
+function dedupePodcastEpisodes(items: PodcastEpisode[], ensureEpisode?: PodcastEpisode): PodcastEpisode[] {
+  const seen = new Set<string>()
+  const out: PodcastEpisode[] = []
+  for (const item of items) {
+    if (!item?.id || seen.has(item.id)) continue
+    seen.add(item.id)
+    out.push(item)
+  }
+  if (ensureEpisode?.id && !seen.has(ensureEpisode.id)) {
+    out.unshift(ensureEpisode)
+  }
+  return out
+}
+
+function buildFallbackPodcast(episode: PodcastEpisode): Podcast {
+  return {
+    id: episode.podcastId,
+    feedUrl: '',
+    title: episode.podcastTitle || '播客节目',
+    author: episode.podcastAuthor || '',
+    description: '',
+    link: '',
+    language: '',
+    category: '',
+    explicit: false,
+    imageUrl: episode.imageUrl || '',
+    coverArtId: episode.podcastCoverArtId || '',
+    relDir: '',
+    autoDownload: true,
+    autoDownloadLimit: 0,
+    retentionCount: 0,
+    skipIntroSec: 0,
+    skipOutroSec: 0,
+    lastFetchedAt: 0,
+    lastEpisodeAt: 0,
+    lastError: '',
+    episodeCount: 0,
+    downloadedCount: 0,
+    totalSize: 0,
+    createdAt: 0,
+    updatedAt: 0,
+  }
 }
 
 function normalizeSpeed(raw: number | undefined, fallback: PlaybackSpeed): PlaybackSpeed {
@@ -157,6 +215,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   currentEpisode: null,
   podcast: null,
   podcastEpisodes: [],
+  podcastQueueTitle: '',
+  podcastQueueLoading: false,
   currentPodcastEpisode: null,
   playing: false,
   currentTime: 0,
@@ -192,6 +252,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       currentEpisode: episode,
       podcast: null,
       podcastEpisodes: [],
+      podcastQueueTitle: '',
+      podcastQueueLoading: false,
       currentPodcastEpisode: null,
       playing: true,
       currentTime: initialPos,
@@ -239,50 +301,63 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     await get().playBookEpisode(bookWithLatest, targetEp, startPos, eps, true)
   },
 
-  playPodcastEpisode: async (podcastInput, episode, startSec, cachedEpisodes) => {
-    let pod: Podcast = podcastInput ?? {
-      id: episode.podcastId,
-      feedUrl: '',
-      title: episode.podcastTitle || '播客节目',
-      author: episode.podcastAuthor || '',
-      description: '',
-      link: '',
-      language: '',
-      category: '',
-      explicit: false,
-      imageUrl: episode.imageUrl || '',
-      coverArtId: episode.podcastCoverArtId || '',
-      relDir: '',
-      autoDownload: true,
-      autoDownloadLimit: 0,
-      retentionCount: 0,
-      skipIntroSec: 0,
-      skipOutroSec: 0,
-      lastFetchedAt: 0,
-      lastEpisodeAt: 0,
-      lastError: '',
-      episodeCount: 0,
-      downloadedCount: 0,
-      totalSize: 0,
-      createdAt: 0,
-      updatedAt: 0,
+  playPodcastEpisode: async (podcastInput, episode, startSec, cachedEpisodes, queueTitle) => {
+    const hasExplicitQueue = Boolean(cachedEpisodes && cachedEpisodes.length > 0)
+    if (hasExplicitQueue) {
+      podcastQueueReqSeq += 1
     }
 
-    let eps = cachedEpisodes && cachedEpisodes.length > 0 ? cachedEpisodes : get().podcastEpisodes
-    if (get().podcast?.id !== pod.id || eps.length === 0 || eps[0]?.podcastId !== pod.id) {
+    if (podcastInput && podcastInput.id === episode.podcastId) {
+      podcastCache.set(podcastInput.id, podcastInput)
+    }
+
+    const cachedPod =
+      podcastInput && podcastInput.id === episode.podcastId
+        ? podcastInput
+        : podcastCache.get(episode.podcastId)
+
+    const [fetchedPod, progRes] = await Promise.all([
+      cachedPod
+        ? Promise.resolve(cachedPod)
+        : api
+            .getPodcast(episode.podcastId)
+            .then((res) => {
+              podcastCache.set(res.podcast.id, res.podcast)
+              return res.podcast
+            })
+            .catch(() => null),
+      startSec === undefined
+        ? api.getPodcastEpisodeProgress(episode.id).catch(() => null)
+        : Promise.resolve(null),
+    ])
+
+    const pod = fetchedPod ?? buildFallbackPodcast(episode)
+
+    const prevState = get()
+    const isSwitchingInExistingQueue =
+      !hasExplicitQueue && prevState.podcastEpisodes.some((e) => e.id === episode.id)
+
+    let eps: PodcastEpisode[]
+    let nextQueueTitle: string
+    let nextQueueLoading: boolean
+    if (hasExplicitQueue) {
+      eps = dedupePodcastEpisodes(cachedEpisodes!, episode)
+      nextQueueTitle = queueTitle ?? (pod.title || '播客列表')
+      nextQueueLoading = false
+    } else if (isSwitchingInExistingQueue) {
+      eps = prevState.podcastEpisodes
+      nextQueueTitle = queueTitle ?? (prevState.podcastQueueTitle || pod.title)
+      nextQueueLoading = prevState.podcastQueueLoading
+    } else {
+      podcastQueueReqSeq += 1
       eps = [episode]
+      nextQueueTitle = queueTitle ?? pod.title
+      nextQueueLoading = false
     }
 
     let latestProg = episode.progress
-    if (startSec === undefined) {
-      try {
-        const res = await api.getPodcastEpisodeProgress(episode.id)
-        if (res.progress) {
-          latestProg = res.progress
-        }
-      } catch {
-        // fall back to cached progress
-      }
+    if (progRes?.progress) {
+      latestProg = progRes.progress
     }
 
     let initialPos = startSec ?? 0
@@ -295,6 +370,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     }
     const speed = normalizeSpeed(latestProg?.playbackSpeed, get().speed)
     const episodeWithLatest: PodcastEpisode = latestProg ? { ...episode, progress: latestProg } : episode
+    const syncedEps = eps.map((item) => (item.id === episodeWithLatest.id ? episodeWithLatest : item))
 
     set({
       mode: 'podcast',
@@ -302,7 +378,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       episodes: [],
       currentEpisode: null,
       podcast: pod,
-      podcastEpisodes: eps,
+      podcastEpisodes: syncedEps,
+      podcastQueueTitle: nextQueueTitle,
+      podcastQueueLoading: nextQueueLoading,
       currentPodcastEpisode: episodeWithLatest,
       playing: true,
       currentTime: initialPos,
@@ -312,17 +390,6 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       syncConflict: null,
       lastLocalActivityAt: Date.now(),
     })
-
-    if (!podcastInput) {
-      void api
-        .getPodcast(episode.podcastId)
-        .then((res) => {
-          if (get().mode === 'podcast' && get().currentPodcastEpisode?.id === episode.id) {
-            set({ podcast: res.podcast })
-          }
-        })
-        .catch(() => {})
-    }
 
     if (startSec !== undefined) {
       try {
@@ -336,6 +403,85 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         // ignore transient sync error
       }
     }
+  },
+
+  playPodcastEpisodeWithAllUnplayed: async (episode, initialQueue, queueTitle = '最新未听单集') => {
+    const reqId = ++podcastQueueReqSeq
+    const seedQueue = dedupePodcastEpisodes(initialQueue, episode)
+
+    await get().playPodcastEpisode(null, episode, undefined, seedQueue, queueTitle)
+    // playPodcastEpisode increments podcastQueueReqSeq when explicit queue is passed, so re-pin reqId after it.
+    if (get().mode !== 'podcast' || get().currentPodcastEpisode?.id !== episode.id) {
+      return
+    }
+    const activeReqId = ++podcastQueueReqSeq
+    void reqId // keep explicit reference clear
+    set({ podcastQueueTitle: queueTitle, podcastQueueLoading: true })
+
+    try {
+      const collected: PodcastEpisode[] = []
+      let offset = 0
+      const pageSize = 500
+      const maxTotal = 1000
+      while (collected.length < maxTotal) {
+        const res = await api.latestPodcastEpisodes('unplayed', offset, pageSize)
+        if (podcastQueueReqSeq !== activeReqId || get().mode !== 'podcast') return
+        const batch = res.items || []
+        collected.push(...batch)
+        offset += batch.length
+        if (batch.length === 0 || collected.length >= (res.total || 0) || batch.length < pageSize) {
+          break
+        }
+      }
+
+      if (podcastQueueReqSeq !== activeReqId || get().mode !== 'podcast') return
+      const curEp = get().currentPodcastEpisode
+      const merged = dedupePodcastEpisodes(collected.length > 0 ? collected : seedQueue, curEp ?? episode).map((item) =>
+        curEp && item.id === curEp.id ? curEp : item,
+      )
+      set({ podcastEpisodes: merged, podcastQueueLoading: false })
+    } catch {
+      if (podcastQueueReqSeq === activeReqId) {
+        set({ podcastQueueLoading: false })
+      }
+    }
+  },
+
+  playFromPodcastQueue: async (episodeId) => {
+    const st = get()
+    const target = st.podcastEpisodes.find((e) => e.id === episodeId)
+    if (!target) return
+    if (st.mode === 'podcast' && st.currentPodcastEpisode?.id === episodeId) {
+      await st.togglePlay()
+      return
+    }
+    const nextPod = st.podcast?.id === target.podcastId ? st.podcast : null
+    await st.playPodcastEpisode(nextPod, target, undefined, st.podcastEpisodes, st.podcastQueueTitle)
+  },
+
+  removeFromPodcastQueue: async (episodeId) => {
+    const st = get()
+    const idx = st.podcastEpisodes.findIndex((e) => e.id === episodeId)
+    if (idx < 0) return
+    const nextList = st.podcastEpisodes.filter((e) => e.id !== episodeId)
+    const isCurrent = st.mode === 'podcast' && st.currentPodcastEpisode?.id === episodeId
+    if (!isCurrent) {
+      set({ podcastEpisodes: nextList })
+      return
+    }
+    if (nextList.length === 0) {
+      st.stop()
+      return
+    }
+    const nextTarget = nextList[Math.min(idx, nextList.length - 1)]
+    set({ podcastEpisodes: nextList })
+    const nextPod = st.podcast?.id === nextTarget.podcastId ? st.podcast : null
+    await st.playPodcastEpisode(nextPod, nextTarget, undefined, nextList, st.podcastQueueTitle)
+  },
+
+  clearPodcastQueue: () => {
+    podcastQueueReqSeq += 1
+    get().stop()
   },
 
   togglePlay: async () => {
@@ -411,11 +557,12 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   nextEpisode: async () => {
     const st = get()
     if (st.mode === 'podcast') {
-      if (!st.podcast || !st.currentPodcastEpisode || st.podcastEpisodes.length === 0) return
+      if (!st.currentPodcastEpisode || st.podcastEpisodes.length === 0) return
       const idx = st.podcastEpisodes.findIndex((e) => e.id === st.currentPodcastEpisode?.id)
       if (idx >= 0 && idx + 1 < st.podcastEpisodes.length) {
         const nextEp = st.podcastEpisodes[idx + 1]
-        await st.playPodcastEpisode(st.podcast, nextEp, st.podcast.skipIntroSec || 0, st.podcastEpisodes)
+        const nextPod = st.podcast?.id === nextEp.podcastId ? st.podcast : null
+        await st.playPodcastEpisode(nextPod, nextEp, undefined, st.podcastEpisodes, st.podcastQueueTitle)
       }
       return
     }
@@ -433,11 +580,12 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   prevEpisode: async () => {
     const st = get()
     if (st.mode === 'podcast') {
-      if (!st.podcast || !st.currentPodcastEpisode || st.podcastEpisodes.length === 0) return
+      if (!st.currentPodcastEpisode || st.podcastEpisodes.length === 0) return
       const idx = st.podcastEpisodes.findIndex((e) => e.id === st.currentPodcastEpisode?.id)
       if (idx > 0) {
         const prevEp = st.podcastEpisodes[idx - 1]
-        await st.playPodcastEpisode(st.podcast, prevEp, st.podcast.skipIntroSec || 0, st.podcastEpisodes)
+        const prevPod = st.podcast?.id === prevEp.podcastId ? st.podcast : null
+        await st.playPodcastEpisode(prevPod, prevEp, undefined, st.podcastEpisodes, st.podcastQueueTitle)
       }
       return
     }
@@ -452,20 +600,62 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   onAudioEnded: async () => {
     const st = get()
     if (st.mode === 'podcast') {
-      if (st.currentPodcastEpisode) {
-        const dur = st.duration || st.currentPodcastEpisode.duration || st.currentTime
-        set({ playing: false })
-        try {
-          await api.updatePodcastEpisodeProgress(st.currentPodcastEpisode.id, {
-            positionSec: dur,
-            durationSec: dur,
-            playbackSpeed: st.speed,
-            isFinished: true,
-            force: true,
-          })
-        } catch {
-          // ignore
+      const finishedEp = st.currentPodcastEpisode
+      if (!finishedEp) return
+      const dur = st.duration || finishedEp.duration || st.currentTime
+      let updatedProg = finishedEp.progress
+      try {
+        const res = await api.updatePodcastEpisodeProgress(finishedEp.id, {
+          positionSec: dur,
+          durationSec: dur,
+          playbackSpeed: st.speed,
+          isFinished: true,
+          force: true,
+        })
+        if (res.progress) {
+          updatedProg = res.progress
         }
+      } catch {
+        // ignore
+      }
+
+      set((cur) => ({
+        progressSyncVersion: cur.progressSyncVersion + 1,
+        podcastEpisodes: cur.podcastEpisodes.map((ep) =>
+          ep.id === finishedEp.id
+            ? {
+                ...ep,
+                progress: updatedProg
+                  ? { ...updatedProg, isFinished: true }
+                  : {
+                      username: '',
+                      podcastId: ep.podcastId,
+                      episodeId: ep.id,
+                      positionSec: dur,
+                      durationSec: dur,
+                      progressRatio: 1,
+                      playbackSpeed: cur.speed,
+                      isFinished: true,
+                      lastPlayedAt: Math.floor(Date.now() / 1000),
+                      updatedAt: Math.floor(Date.now() / 1000),
+                      updatedAtMs: Date.now(),
+                    },
+              }
+            : ep,
+        ),
+      }))
+
+      const latest = get()
+      if (latest.mode !== 'podcast' || latest.currentPodcastEpisode?.id !== finishedEp.id) {
+        return
+      }
+      const idx = latest.podcastEpisodes.findIndex((e) => e.id === finishedEp.id)
+      if (idx >= 0 && idx + 1 < latest.podcastEpisodes.length) {
+        const nextEp = latest.podcastEpisodes[idx + 1]
+        const nextPod = latest.podcast?.id === nextEp.podcastId ? latest.podcast : null
+        await latest.playPodcastEpisode(nextPod, nextEp, undefined, latest.podcastEpisodes, latest.podcastQueueTitle)
+      } else {
+        set({ playing: false })
       }
       return
     }
@@ -748,15 +938,21 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       book: s.book && s.book.id === bookId ? { ...s.book, skipIntroSec, skipOutroSec } : s.book,
     })),
 
-  updatePodcastPrefsLocally: (podcastId, skipIntroSec, skipOutroSec) =>
+  updatePodcastPrefsLocally: (podcastId, skipIntroSec, skipOutroSec) => {
+    const cached = podcastCache.get(podcastId)
+    if (cached) {
+      podcastCache.set(podcastId, { ...cached, skipIntroSec, skipOutroSec })
+    }
     set((s) => ({
       podcast:
         s.podcast && s.podcast.id === podcastId
           ? { ...s.podcast, skipIntroSec, skipOutroSec }
           : s.podcast,
-    })),
+    }))
+  },
 
-  stop: () =>
+  stop: () => {
+    podcastQueueReqSeq += 1
     set({
       mode: 'book',
       book: null,
@@ -764,10 +960,13 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       currentEpisode: null,
       podcast: null,
       podcastEpisodes: [],
+      podcastQueueTitle: '',
+      podcastQueueLoading: false,
       currentPodcastEpisode: null,
       playing: false,
       currentTime: 0,
       duration: 0,
       syncConflict: null,
-    }),
+    })
+  },
 }))

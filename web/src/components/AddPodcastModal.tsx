@@ -67,6 +67,7 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
 
   // Shared archive strategy
   const [initialDownloadCount, setInitialDownloadCount] = useState<number>(5)
+  const [initialUnplayedCount, setInitialUnplayedCount] = useState<number>(5)
   const [autoDownload, setAutoDownload] = useState(true)
   const [submitting, setSubmitting] = useState(false)
   const [capabilities, setCapabilities] = useState<PodcastCapabilities | null>(null)
@@ -178,6 +179,7 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
         feedUrl: url,
         autoDownload,
         initialDownloadCount,
+        initialUnplayedCount,
       })
       setSubscribedUrls((prev) => {
         const next = { ...prev, [url]: true }
@@ -236,6 +238,7 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
         feedUrl: preview.feedUrl,
         autoDownload,
         initialDownloadCount,
+        initialUnplayedCount,
       })
       onSubscribed(res.podcast)
       onClose()
@@ -303,18 +306,34 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
 
         {/* Archive policy bar */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/8 bg-black/25 px-5 py-2.5 text-xs">
-          <div className="flex items-center gap-2">
-            <span className="text-slate-400">首次归档策略</span>
-            <select
-              value={initialDownloadCount}
-              onChange={(e) => setInitialDownloadCount(Number(e.target.value))}
-              className="rounded-lg border border-white/10 bg-[#0e1219] px-2.5 py-1 text-slate-200"
-            >
-              <option value={5}>下载最新 5 期</option>
-              <option value={20}>下载最新 20 期</option>
-              <option value={-1}>归档全部历史单集</option>
-              <option value={0}>仅订阅，暂不下载</option>
-            </select>
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2">
+              <span className="text-slate-400">首次归档策略</span>
+              <select
+                value={initialDownloadCount}
+                onChange={(e) => setInitialDownloadCount(Number(e.target.value))}
+                className="rounded-lg border border-white/10 bg-[#0e1219] px-2.5 py-1 text-slate-200"
+              >
+                <option value={5}>下载最新 5 期</option>
+                <option value={20}>下载最新 20 期</option>
+                <option value={-1}>归档全部历史单集</option>
+                <option value={0}>仅订阅，暂不下载</option>
+              </select>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-slate-400">初始未听</span>
+              <select
+                value={initialUnplayedCount}
+                onChange={(e) => setInitialUnplayedCount(Number(e.target.value))}
+                className="rounded-lg border border-white/10 bg-[#0e1219] px-2.5 py-1 text-slate-200"
+              >
+                <option value={3}>保留最新 3 期</option>
+                <option value={5}>保留最新 5 期</option>
+                <option value={10}>保留最新 10 期</option>
+                <option value={-1}>全部保留未听</option>
+                <option value={0}>全部标为已听</option>
+              </select>
+            </div>
           </div>
           <label className="flex cursor-pointer items-center gap-2 text-slate-300">
             <input
