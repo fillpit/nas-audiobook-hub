@@ -65,9 +65,10 @@ type PlaybackProgress struct {
 	EpisodePositionSec  float64 `json:"episodePositionSec"`
 	TotalPositionSec   float64 `json:"totalPositionSec"`
 	ProgressRatio      float64 `json:"progressRatio"`
-	PlaybackSpeed      float64 `json:"playbackSpeed"`
-	IsFinished         bool    `json:"isFinished"`
-	LastPlayedAt       int64   `json:"lastPlayedAt"`
+	PlaybackSpeed       float64 `json:"playbackSpeed"`
+	IsFinished          bool    `json:"isFinished"`
+	FinishCount         int     `json:"finishCount"`
+	LastPlayedAt        int64   `json:"lastPlayedAt"`
 	UpdatedAt          int64   `json:"updatedAt"`
 	UpdatedAtMs        int64   `json:"updatedAtMs"`
 	ClientUpdatedAtMs  int64   `json:"-"`

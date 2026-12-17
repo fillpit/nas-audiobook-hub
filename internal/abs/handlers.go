@@ -624,7 +624,7 @@ func (s *Server) handlePlayItem(w http.ResponseWriter, r *http.Request) {
 	eps, _, _ := s.DB.ListEpisodes(r.Context(), id, db.EpisodeQuery{Order: "asc"})
 	pr, _ := s.DB.GetProgress(r.Context(), u.Username, id)
 	currentTime := 0.0
-	if pr != nil {
+	if pr != nil && !pr.IsFinished {
 		currentTime = pr.TotalPositionSec
 	}
 
@@ -664,10 +664,11 @@ func (s *Server) handlePlayItem(w http.ResponseWriter, r *http.Request) {
 			},
 		})
 		chapters = append(chapters, map[string]any{
-			"id":    i,
-			"start": float64(ep.StartOffset),
-			"end":   float64(ep.StartOffset + ep.Duration),
-			"title": ep.Title,
+			"id":        i,
+			"episodeId": ep.ID,
+			"start":     float64(ep.StartOffset),
+			"end":       float64(ep.StartOffset + ep.Duration),
+			"title":     ep.Title,
 		})
 	}
 
@@ -821,6 +822,7 @@ func (s *Server) handlePatchProgress(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		CurrentTime       *float64 `json:"currentTime"`
 		IsFinished        *bool    `json:"isFinished"`
+		UndoFinish        bool     `json:"undoFinish"`
 		ClientUpdatedAtMs *int64   `json:"clientUpdatedAtMs"`
 		UpdatedAt         *int64   `json:"updatedAt"`
 		DeviceID          string   `json:"deviceId"`
@@ -839,6 +841,7 @@ func (s *Server) handlePatchProgress(w http.ResponseWriter, r *http.Request) {
 		BookID:            id,
 		TotalPositionSec:  req.CurrentTime,
 		IsFinished:        req.IsFinished,
+		UndoFinish:        req.UndoFinish,
 		ClientUpdatedAtMs: clientMs,
 		DeviceID:          strings.TrimSpace(req.DeviceID),
 		Force:             req.Force,
@@ -984,10 +987,11 @@ func (s *Server) buildABSLibraryItem(b db.Book, eps []db.Episode, expanded bool)
 				"mimeType":    ep.ContentType,
 			})
 			chapters = append(chapters, map[string]any{
-				"id":    i,
-				"start": float64(ep.StartOffset),
-				"end":   float64(ep.StartOffset + ep.Duration),
-				"title": ep.Title,
+				"id":        i,
+				"episodeId": ep.ID,
+				"start":     float64(ep.StartOffset),
+				"end":       float64(ep.StartOffset + ep.Duration),
+				"title":     ep.Title,
 			})
 		}
 		mediaObj["audioFiles"] = audioFiles
@@ -1031,6 +1035,7 @@ func buildABSProgress(b db.Book, p db.PlaybackProgress) map[string]any {
 		"progress":                  p.ProgressRatio,
 		"currentTime":               p.TotalPositionSec,
 		"isFinished":                p.IsFinished,
+		"finishCount":               p.FinishCount,
 		"hideFromContinueListening": false,
 		"lastUpdate":                lastUpdateMs,
 		"startedAt":                 p.LastPlayedAt * 1000,

@@ -468,3 +468,142 @@ func TestProgressStaleOverwriteProtection(t *testing.T) {
 		t.Fatalf("ensureProgressSyncColumns idempotency failed: %v", err)
 	}
 }
+
+func TestBookRelistenAndPlayedEpisodes(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	book := Book{
+		ID:     "book-relisten",
+		Title:  "二刷测试书",
+		Author: "测试作者",
+		RelDir: "test/book-relisten",
+	}
+	eps := []Episode{
+		{ID: "ep-r1", Title: "第1集", FileName: "01.mp3", RelPath: "test/book-relisten/01.mp3", Duration: 100, Size: 1000, Suffix: "mp3", ContentType: "audio/mpeg"},
+		{ID: "ep-r2", Title: "第2集", FileName: "02.mp3", RelPath: "test/book-relisten/02.mp3", Duration: 100, Size: 1000, Suffix: "mp3", ContentType: "audio/mpeg"},
+		{ID: "ep-r3", Title: "第3集", FileName: "03.mp3", RelPath: "test/book-relisten/03.mp3", Duration: 100, Size: 1000, Suffix: "mp3", ContentType: "audio/mpeg"},
+		{ID: "ep-r4", Title: "第4集", FileName: "04.mp3", RelPath: "test/book-relisten/04.mp3", Duration: 100, Size: 1000, Suffix: "mp3", ContentType: "audio/mpeg"},
+	}
+	if err := st.UpsertBookWithEpisodes(ctx, book, eps); err != nil {
+		t.Fatalf("UpsertBookWithEpisodes: %v", err)
+	}
+
+	// 1. Finishing book increments finishCount (0 -> 1), repeated finish does not double-increment.
+	tTrue := true
+	tFalse := false
+	p1, err := st.UpsertProgress(ctx, ProgressUpdateInput{
+		Username:   "admin",
+		BookID:     book.ID,
+		IsFinished: &tTrue,
+		Force:      true,
+	})
+	if err != nil {
+		t.Fatalf("finish 1: %v", err)
+	}
+	if !p1.IsFinished || p1.FinishCount != 1 {
+		t.Fatalf("expected finished with finishCount=1, got %+v", p1)
+	}
+
+	p1Repeat, err := st.UpsertProgress(ctx, ProgressUpdateInput{
+		Username:   "admin",
+		BookID:     book.ID,
+		IsFinished: &tTrue,
+		Force:      true,
+	})
+	if err != nil {
+		t.Fatalf("repeat finish: %v", err)
+	}
+	if p1Repeat.FinishCount != 1 {
+		t.Fatalf("expected repeated finish to stay at finishCount=1, got %d", p1Repeat.FinishCount)
+	}
+
+	// 2. Played episodes tracking: jumping directly to ep-3 must NOT auto-mark ep-1/ep-2.
+	ep3Pos := 25.0
+	pJump, err := st.UpsertProgress(ctx, ProgressUpdateInput{
+		Username:           "admin",
+		BookID:             book.ID,
+		EpisodeID:          "ep-r3",
+		EpisodePositionSec: &ep3Pos,
+		Force:              true,
+	})
+	if err != nil {
+		t.Fatalf("jump to ep-3: %v", err)
+	}
+	if pJump.IsFinished || pJump.FinishCount != 1 {
+		t.Fatalf("expected playing non-end position to auto-clear isFinished while preserving finishCount=1, got %+v", pJump)
+	}
+
+	playedAfterJump, err := st.ListPlayedEpisodeIDs(ctx, "admin", book.ID)
+	if err != nil {
+		t.Fatalf("ListPlayedEpisodeIDs after jump: %v", err)
+	}
+	if len(playedAfterJump) != 0 {
+		t.Fatalf("expected no auto-marked episodes on jump, got %v", playedAfterJump)
+	}
+
+	// Book should re-appear in ListInProgressBooks during relisten.
+	inProg, err := st.ListInProgressBooks(ctx, "admin", 10)
+	if err != nil || len(inProg) != 1 || inProg[0].ID != book.ID || inProg[0].Progress == nil || inProg[0].Progress.FinishCount != 1 {
+		t.Fatalf("expected book back in in-progress with finishCount=1, got %+v err=%v", inProg, err)
+	}
+
+	// 3. Mark ep-1 and ep-3 played manually, then test MarkEpisodesPlayedUpTo.
+	ids, err := st.SetEpisodesPlayed(ctx, "admin", book.ID, []string{"ep-r3", "ep-r1", "non-existent"}, true)
+	if err != nil {
+		t.Fatalf("SetEpisodesPlayed mark: %v", err)
+	}
+	if len(ids) != 2 || ids[0] != "ep-r1" || ids[1] != "ep-r3" {
+		t.Fatalf("expected [ep-r1 ep-r3], got %v", ids)
+	}
+
+	idsUpTo, err := st.MarkEpisodesPlayedUpTo(ctx, "admin", book.ID, "ep-r4", false)
+	if err != nil {
+		t.Fatalf("MarkEpisodesPlayedUpTo: %v", err)
+	}
+	if len(idsUpTo) != 3 || idsUpTo[0] != "ep-r1" || idsUpTo[1] != "ep-r2" || idsUpTo[2] != "ep-r3" {
+		t.Fatalf("expected [ep-r1 ep-r2 ep-r3], got %v", idsUpTo)
+	}
+
+	// Completing second listen increments finishCount -> 2.
+	p2, err := st.UpsertProgress(ctx, ProgressUpdateInput{
+		Username:   "admin",
+		BookID:     book.ID,
+		IsFinished: &tTrue,
+		Force:      true,
+	})
+	if err != nil || !p2.IsFinished || p2.FinishCount != 2 {
+		t.Fatalf("expected finishCount=2, got %+v err=%v", p2, err)
+	}
+
+	// UndoFinish decrements finishCount (2 -> 1 -> 0).
+	pUndo, err := st.UpsertProgress(ctx, ProgressUpdateInput{
+		Username:   "admin",
+		BookID:     book.ID,
+		IsFinished: &tFalse,
+		UndoFinish: true,
+		Force:      true,
+	})
+	if err != nil || pUndo.IsFinished || pUndo.FinishCount != 1 {
+		t.Fatalf("expected UndoFinish to yield finishCount=1, isFinished=false, got %+v err=%v", pUndo, err)
+	}
+
+	// Formal StartBookRelisten resets position to ep-r1 @ 0s, clears episode_played, preserves finishCount=1.
+	relistenPr, err := st.StartBookRelisten(ctx, "admin", book.ID, "web-1", nil)
+	if err != nil {
+		t.Fatalf("StartBookRelisten: %v", err)
+	}
+	if relistenPr.CurrentEpisodeID != "ep-r1" || relistenPr.TotalPositionSec != 0 || relistenPr.IsFinished || relistenPr.FinishCount != 1 {
+		t.Fatalf("unexpected relisten progress: %+v", relistenPr)
+	}
+	playedAfterRelisten, err := st.ListPlayedEpisodeIDs(ctx, "admin", book.ID)
+	if err != nil || len(playedAfterRelisten) != 0 {
+		t.Fatalf("expected episode_played cleared on relisten, got %v err=%v", playedAfterRelisten, err)
+	}
+
+	// Even at 0s, formal relisten with finishCount > 0 appears in ListInProgressBooks.
+	inProgRelisten, err := st.ListInProgressBooks(ctx, "admin", 10)
+	if err != nil || len(inProgRelisten) != 1 || inProgRelisten[0].ID != book.ID {
+		t.Fatalf("expected relistening book at 0s in ListInProgressBooks, got %+v err=%v", inProgRelisten, err)
+	}
+}

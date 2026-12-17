@@ -2,26 +2,30 @@ package syncbus
 
 import (
 	"sync"
+	"time"
 
 	"nas-audiobook-hub/internal/db"
 )
 
 // ProgressEvent represents a real-time playback progress update pushed to connected clients.
 type ProgressEvent struct {
-	MediaType          string  `json:"mediaType"`
-	BookID             string  `json:"bookId,omitempty"`
-	PodcastID          string  `json:"podcastId,omitempty"`
-	EpisodeID          string  `json:"episodeId,omitempty"`
-	EpisodePositionSec float64 `json:"episodePositionSec,omitempty"`
-	TotalPositionSec   float64 `json:"totalPositionSec,omitempty"`
-	PositionSec        float64 `json:"positionSec,omitempty"`
-	DurationSec        float64 `json:"durationSec,omitempty"`
-	ProgressRatio      float64 `json:"progressRatio"`
-	IsFinished         bool    `json:"isFinished"`
-	LastPlayedAt       int64   `json:"lastPlayedAt"`
-	UpdatedAt          int64   `json:"updatedAt"`
-	UpdatedAtMs        int64   `json:"updatedAtMs"`
-	DeviceID           string  `json:"deviceId,omitempty"`
+	MediaType             string   `json:"mediaType"`
+	BookID                string   `json:"bookId,omitempty"`
+	PodcastID             string   `json:"podcastId,omitempty"`
+	EpisodeID             string   `json:"episodeId,omitempty"`
+	EpisodePositionSec    float64  `json:"episodePositionSec,omitempty"`
+	TotalPositionSec      float64  `json:"totalPositionSec,omitempty"`
+	PositionSec           float64  `json:"positionSec,omitempty"`
+	DurationSec           float64  `json:"durationSec,omitempty"`
+	ProgressRatio         float64  `json:"progressRatio"`
+	IsFinished            bool     `json:"isFinished"`
+	FinishCount           int      `json:"finishCount,omitempty"`
+	PlayedEpisodesChanged bool     `json:"playedEpisodesChanged,omitempty"`
+	PlayedEpisodeIDs      []string `json:"playedEpisodeIds,omitempty"`
+	LastPlayedAt          int64    `json:"lastPlayedAt"`
+	UpdatedAt             int64    `json:"updatedAt"`
+	UpdatedAtMs           int64    `json:"updatedAtMs"`
+	DeviceID              string   `json:"deviceId,omitempty"`
 }
 
 func BookEvent(p db.PlaybackProgress) ProgressEvent {
@@ -33,10 +37,27 @@ func BookEvent(p db.PlaybackProgress) ProgressEvent {
 		TotalPositionSec:   p.TotalPositionSec,
 		ProgressRatio:      p.ProgressRatio,
 		IsFinished:         p.IsFinished,
+		FinishCount:        p.FinishCount,
 		LastPlayedAt:       p.LastPlayedAt,
 		UpdatedAt:          p.UpdatedAt,
 		UpdatedAtMs:        p.UpdatedAtMs,
 		DeviceID:           p.DeviceID,
+	}
+}
+
+func BookPlayedEpisodesEvent(bookID string, playedIDs []string, deviceID string) ProgressEvent {
+	nowMs := time.Now().UnixMilli()
+	if playedIDs == nil {
+		playedIDs = []string{}
+	}
+	return ProgressEvent{
+		MediaType:             "book_chapters",
+		BookID:                bookID,
+		PlayedEpisodesChanged: true,
+		PlayedEpisodeIDs:      playedIDs,
+		UpdatedAt:             nowMs / 1000,
+		UpdatedAtMs:           nowMs,
+		DeviceID:              deviceID,
 	}
 }
 

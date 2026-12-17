@@ -82,6 +82,9 @@ func (s *Server) Routes() http.Handler {
 		pr.Get("/books/{id}/episodes", s.handleListEpisodes)
 		pr.Get("/books/{id}/progress", s.handleGetProgress)
 		pr.Put("/books/{id}/progress", s.handleUpsertProgress)
+		pr.Post("/books/{id}/relisten", s.handleRelistenBook)
+		pr.Get("/books/{id}/played-episodes", s.handleGetPlayedEpisodes)
+		pr.Put("/books/{id}/played-episodes", s.handleUpdatePlayedEpisodes)
 		pr.Put("/books/{id}/playback-prefs", s.handleUpdatePlaybackPrefs)
 		pr.Get("/books/{id}/bookmarks", s.handleListBookmarks)
 		pr.Post("/books/{id}/bookmarks", s.handleCreateBookmark)
@@ -313,9 +316,14 @@ func (s *Server) handleGetBook(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		bms = []db.Bookmark{}
 	}
+	playedIDs, err := s.DB.ListPlayedEpisodeIDs(r.Context(), u.Username, id)
+	if err != nil {
+		playedIDs = []string{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"book":      book,
-		"bookmarks": bms,
+		"book":             book,
+		"bookmarks":        bms,
+		"playedEpisodeIds": playedIDs,
 	})
 }
 
@@ -394,7 +402,14 @@ func (s *Server) handleGetProgress(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"progress": pr})
+	playedIDs, err := s.DB.ListPlayedEpisodeIDs(r.Context(), u.Username, id)
+	if err != nil {
+		playedIDs = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"progress":         pr,
+		"playedEpisodeIds": playedIDs,
+	})
 }
 
 func (s *Server) handleUpsertProgress(w http.ResponseWriter, r *http.Request) {
@@ -406,6 +421,7 @@ func (s *Server) handleUpsertProgress(w http.ResponseWriter, r *http.Request) {
 		TotalPositionSec   *float64 `json:"totalPositionSec"`
 		PlaybackSpeed      *float64 `json:"playbackSpeed"`
 		IsFinished         *bool    `json:"isFinished"`
+		UndoFinish         bool     `json:"undoFinish"`
 		ClientUpdatedAtMs  *int64   `json:"clientUpdatedAtMs"`
 		DeviceID           string   `json:"deviceId"`
 		Force              bool     `json:"force"`
@@ -422,6 +438,7 @@ func (s *Server) handleUpsertProgress(w http.ResponseWriter, r *http.Request) {
 		TotalPositionSec:   req.TotalPositionSec,
 		PlaybackSpeed:      req.PlaybackSpeed,
 		IsFinished:         req.IsFinished,
+		UndoFinish:         req.UndoFinish,
 		ClientUpdatedAtMs:  req.ClientUpdatedAtMs,
 		DeviceID:           strings.TrimSpace(req.DeviceID),
 		Force:              req.Force,
@@ -438,6 +455,94 @@ func (s *Server) handleUpsertProgress(w http.ResponseWriter, r *http.Request) {
 		"applied":  res.Applied,
 		"stale":    res.Stale,
 	})
+}
+
+func (s *Server) handleRelistenBook(w http.ResponseWriter, r *http.Request) {
+	u := auth.UserFromContext(r.Context())
+	id := chi.URLParam(r, "id")
+	var req struct {
+		ClientUpdatedAtMs *int64 `json:"clientUpdatedAtMs"`
+		DeviceID          string `json:"deviceId"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
+	deviceID := strings.TrimSpace(req.DeviceID)
+	pr, err := s.DB.StartBookRelisten(r.Context(), u.Username, id, deviceID, req.ClientUpdatedAtMs)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if s.SyncHub != nil {
+		evt := syncbus.BookEvent(pr)
+		evt.PlayedEpisodesChanged = true
+		evt.PlayedEpisodeIDs = []string{}
+		s.SyncHub.Publish(u.Username, evt)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"progress":         pr,
+		"playedEpisodeIds": []string{},
+	})
+}
+
+func (s *Server) handleGetPlayedEpisodes(w http.ResponseWriter, r *http.Request) {
+	u := auth.UserFromContext(r.Context())
+	id := chi.URLParam(r, "id")
+	ids, err := s.DB.ListPlayedEpisodeIDs(r.Context(), u.Username, id)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"playedEpisodeIds": ids})
+}
+
+func (s *Server) handleUpdatePlayedEpisodes(w http.ResponseWriter, r *http.Request) {
+	u := auth.UserFromContext(r.Context())
+	id := chi.URLParam(r, "id")
+	var req struct {
+		Action        string   `json:"action"`
+		EpisodeID     string   `json:"episodeId"`
+		EpisodeIDs    []string `json:"episodeIds"`
+		IncludeTarget bool     `json:"includeTarget"`
+		DeviceID      string   `json:"deviceId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
+		return
+	}
+	var (
+		ids []string
+		err error
+	)
+	switch strings.TrimSpace(req.Action) {
+	case "mark", "unmark":
+		targets := make([]string, 0, len(req.EpisodeIDs)+1)
+		targets = append(targets, req.EpisodeIDs...)
+		if strings.TrimSpace(req.EpisodeID) != "" {
+			targets = append(targets, req.EpisodeID)
+		}
+		ids, err = s.DB.SetEpisodesPlayed(r.Context(), u.Username, id, targets, req.Action == "mark")
+	case "mark_up_to":
+		if strings.TrimSpace(req.EpisodeID) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "缺少目标章节 episodeId"})
+			return
+		}
+		ids, err = s.DB.MarkEpisodesPlayedUpTo(r.Context(), u.Username, id, strings.TrimSpace(req.EpisodeID), req.IncludeTarget)
+	case "reset":
+		err = s.DB.ResetPlayedEpisodes(r.Context(), u.Username, id)
+		ids = []string{}
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "不支持的操作类型"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if s.SyncHub != nil {
+		s.SyncHub.Publish(u.Username, syncbus.BookPlayedEpisodesEvent(id, ids, strings.TrimSpace(req.DeviceID)))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"playedEpisodeIds": ids})
 }
 
 func (s *Server) handleProgressEvents(w http.ResponseWriter, r *http.Request) {

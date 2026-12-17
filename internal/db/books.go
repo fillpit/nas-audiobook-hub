@@ -218,13 +218,13 @@ func (s *Store) ListBooks(ctx context.Context, f BookFilter) ([]Book, int, error
 	switch f.ProgressFilter {
 	case "in_progress":
 		joinProgress = true
-		where = append(where, `p.book_id IS NOT NULL AND p.is_finished = 0 AND p.total_position_sec > 0`)
+		where = append(where, `p.book_id IS NOT NULL AND p.is_finished = 0 AND (p.total_position_sec > 0 OR p.finish_count > 0)`)
 	case "finished":
 		joinProgress = true
 		where = append(where, `p.book_id IS NOT NULL AND p.is_finished = 1`)
 	case "unstarted":
 		joinProgress = true
-		where = append(where, `(p.book_id IS NULL OR (p.is_finished = 0 AND p.total_position_sec <= 0))`)
+		where = append(where, `(p.book_id IS NULL OR (p.is_finished = 0 AND p.total_position_sec <= 0 AND p.finish_count = 0))`)
 	}
 
 	fromClause := `FROM books b`
@@ -262,7 +262,7 @@ func (s *Store) ListBooks(ctx context.Context, f BookFilter) ([]Book, int, error
 		querySQL = fmt.Sprintf(`SELECT %s,
 			COALESCE(p.current_episode_id, ''), COALESCE(p.episode_position_sec, 0),
 			COALESCE(p.total_position_sec, 0), COALESCE(p.progress_ratio, 0),
-			COALESCE(p.playback_speed, 1.0), COALESCE(p.is_finished, 0),
+			COALESCE(p.playback_speed, 1.0), COALESCE(p.is_finished, 0), COALESCE(p.finish_count, 0),
 			COALESCE(p.last_played_at, 0), COALESCE(p.updated_at, 0),
 			COALESCE(p.updated_at_ms, 0), COALESCE(p.device_id, '')
 			%s %s ORDER BY %s LIMIT ? OFFSET ?`,
@@ -292,13 +292,13 @@ func (s *Store) ListBooks(ctx context.Context, f BookFilter) ([]Book, int, error
 				&b.ScrapeStatus, &b.ScrapeSource, &b.ScrapeConfidence,
 				&b.SkipIntroSec, &b.SkipOutroSec, &b.Status, &b.TrashedAt, &b.CreatedAt, &b.UpdatedAt,
 				&pr.CurrentEpisodeID, &pr.EpisodePositionSec, &pr.TotalPositionSec, &pr.ProgressRatio,
-				&pr.PlaybackSpeed, &isFin, &pr.LastPlayedAt, &pr.UpdatedAt,
+				&pr.PlaybackSpeed, &isFin, &pr.FinishCount, &pr.LastPlayedAt, &pr.UpdatedAt,
 				&pr.UpdatedAtMs, &pr.DeviceID,
 			)
 			if err != nil {
 				return nil, 0, err
 			}
-			if pr.LastPlayedAt > 0 || pr.TotalPositionSec > 0 || isFin == 1 {
+			if pr.LastPlayedAt > 0 || pr.TotalPositionSec > 0 || isFin == 1 || pr.FinishCount > 0 {
 				pr.Username = f.Username
 				pr.BookID = b.ID
 				pr.IsFinished = isFin == 1
@@ -326,11 +326,11 @@ func (s *Store) ListInProgressBooks(ctx context.Context, username string, limit 
 	rows, err := s.DB.QueryContext(ctx, fmt.Sprintf(`
 		SELECT %s,
 			p.current_episode_id, p.episode_position_sec, p.total_position_sec,
-			p.progress_ratio, p.playback_speed, p.is_finished, p.last_played_at, p.updated_at,
+			p.progress_ratio, p.playback_speed, p.is_finished, p.finish_count, p.last_played_at, p.updated_at,
 			p.updated_at_ms, p.device_id
 		FROM books b
 		INNER JOIN playback_progress p ON p.book_id = b.id AND p.username = ?
-		WHERE b.status = 'active' AND p.is_finished = 0 AND p.total_position_sec > 0
+		WHERE b.status = 'active' AND p.is_finished = 0 AND (p.total_position_sec > 0 OR p.finish_count > 0)
 		ORDER BY p.last_played_at DESC
 		LIMIT ?`, bookColumns), username, limit)
 	if err != nil {
@@ -350,7 +350,7 @@ func (s *Store) ListInProgressBooks(ctx context.Context, username string, limit 
 			&b.ScrapeStatus, &b.ScrapeSource, &b.ScrapeConfidence,
 			&b.SkipIntroSec, &b.SkipOutroSec, &b.Status, &b.TrashedAt, &b.CreatedAt, &b.UpdatedAt,
 			&pr.CurrentEpisodeID, &pr.EpisodePositionSec, &pr.TotalPositionSec, &pr.ProgressRatio,
-			&pr.PlaybackSpeed, &isFin, &pr.LastPlayedAt, &pr.UpdatedAt,
+			&pr.PlaybackSpeed, &isFin, &pr.FinishCount, &pr.LastPlayedAt, &pr.UpdatedAt,
 			&pr.UpdatedAtMs, &pr.DeviceID,
 		)
 		if err != nil {

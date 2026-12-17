@@ -14,7 +14,7 @@ export type PlaybackSpeed = 0.75 | 1 | 1.25 | 1.5 | 1.75 | 2 | 2.5
 export type PlayerMode = 'book' | 'podcast'
 
 export interface ProgressSyncEvent {
-  mediaType: 'book' | 'podcast'
+  mediaType: 'book' | 'podcast' | 'book_chapters'
   bookId?: string
   podcastId?: string
   episodeId?: string
@@ -24,6 +24,9 @@ export interface ProgressSyncEvent {
   durationSec?: number
   progressRatio: number
   isFinished: boolean
+  finishCount?: number
+  playedEpisodesChanged?: boolean
+  playedEpisodeIds?: string[]
   lastPlayedAt: number
   updatedAt: number
   updatedAtMs: number
@@ -71,6 +74,8 @@ interface PlayerState {
     skipRemoteWrite?: boolean,
   ) => Promise<void>
   resumeBook: (book: Book) => Promise<void>
+  relistenBook: (book: Book) => Promise<void>
+  markCurrentBookEpisodePlayed: () => Promise<void>
   playPodcastEpisode: (
     podcast: Podcast | null,
     episode: PodcastEpisode,
@@ -185,6 +190,7 @@ function bookProgressToEvent(p: PlaybackProgress): ProgressSyncEvent {
     totalPositionSec: p.totalPositionSec,
     progressRatio: p.progressRatio,
     isFinished: p.isFinished,
+    finishCount: p.finishCount,
     lastPlayedAt: p.lastPlayedAt,
     updatedAt: p.updatedAt,
     updatedAtMs: p.updatedAtMs || p.updatedAt * 1000,
@@ -201,6 +207,7 @@ function podcastProgressToEvent(p: PodcastProgress): ProgressSyncEvent {
     durationSec: p.durationSec,
     progressRatio: p.progressRatio,
     isFinished: p.isFinished,
+    finishCount: p.finishCount,
     lastPlayedAt: p.lastPlayedAt,
     updatedAt: p.updatedAt,
     updatedAtMs: p.updatedAtMs || p.updatedAt * 1000,
@@ -244,10 +251,30 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       initialPos = book.skipIntroSec
     }
     const speed = normalizeSpeed(book.progress?.playbackSpeed, get().speed)
+    const preservedFinishCount =
+      book.progress?.finishCount ?? (book.progress?.isFinished ? 1 : 0)
+    const optimisticProgress: PlaybackProgress = {
+      username: book.progress?.username || '',
+      bookId: book.id,
+      currentEpisodeId: episode.id,
+      currentEpisodeIndex: episode.indexNum,
+      episodePositionSec: initialPos,
+      totalPositionSec: Math.max(0, (episode.startOffset || 0) + initialPos),
+      progressRatio:
+        book.totalDuration > 0
+          ? Math.min(1, Math.max(0, ((episode.startOffset || 0) + initialPos) / book.totalDuration))
+          : 0,
+      playbackSpeed: speed,
+      isFinished: false,
+      finishCount: preservedFinishCount,
+      lastPlayedAt: Math.floor(Date.now() / 1000),
+      updatedAt: Math.floor(Date.now() / 1000),
+      updatedAtMs: Date.now(),
+    }
 
     set({
       mode: 'book',
-      book,
+      book: { ...book, progress: optimisticProgress },
       episodes: eps,
       currentEpisode: episode,
       podcast: null,
@@ -264,18 +291,54 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       lastLocalActivityAt: Date.now(),
     })
 
-    if (startSec !== undefined && !skipRemoteWrite) {
+    if (!skipRemoteWrite) {
       try {
-        await api.updateProgress(book.id, {
+        const res = await api.updateProgress(book.id, {
           episodeId: episode.id,
           episodePositionSec: initialPos,
           playbackSpeed: speed,
+          isFinished: false,
           force: true,
         })
+        if (res.progress) {
+          set((cur) => ({
+            book: cur.book && cur.book.id === book.id ? { ...cur.book, progress: res.progress } : cur.book,
+            progressSyncVersion: cur.progressSyncVersion + 1,
+          }))
+        }
       } catch {
         // ignore transient sync error
       }
     }
+  },
+
+  relistenBook: async (book) => {
+    const [epRes, relistenRes] = await Promise.all([
+      api.listEpisodes(book.id, 0, 5000, 'asc'),
+      api.relistenBook(book.id).catch(() => null),
+    ])
+    const eps = epRes.items
+    if (eps.length === 0) return
+
+    const relistenProg: PlaybackProgress = relistenRes?.progress ?? {
+      username: book.progress?.username || '',
+      bookId: book.id,
+      currentEpisodeId: eps[0].id,
+      currentEpisodeIndex: eps[0].indexNum,
+      episodePositionSec: 0,
+      totalPositionSec: 0,
+      progressRatio: 0,
+      playbackSpeed: book.progress?.playbackSpeed ?? get().speed,
+      isFinished: false,
+      finishCount: Math.max(1, book.progress?.finishCount ?? (book.progress?.isFinished ? 1 : 0)),
+      lastPlayedAt: Math.floor(Date.now() / 1000),
+      updatedAt: Math.floor(Date.now() / 1000),
+      updatedAtMs: Date.now(),
+    }
+    const bookWithRelisten: Book = { ...book, progress: relistenProg }
+    const startPos = book.skipIntroSec || 0
+    await get().playBookEpisode(bookWithRelisten, eps[0], startPos, eps, startPos <= 0)
+    get().bumpProgressSyncVersion()
   },
 
   resumeBook: async (book) => {
@@ -289,16 +352,35 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     const latestProgress = progRes.progress ?? book.progress
     const bookWithLatest: Book = latestProgress ? { ...book, progress: latestProgress } : book
 
+    if (latestProgress?.isFinished) {
+      await get().relistenBook(bookWithLatest)
+      return
+    }
+
     let targetEp = eps[0]
     let startPos = book.skipIntroSec || 0
     if (latestProgress?.currentEpisodeId) {
       const found = eps.find((e) => e.id === latestProgress.currentEpisodeId)
       if (found) {
         targetEp = found
-        startPos = latestProgress.isFinished ? book.skipIntroSec || 0 : latestProgress.episodePositionSec || 0
+        startPos = latestProgress.episodePositionSec || 0
       }
     }
     await get().playBookEpisode(bookWithLatest, targetEp, startPos, eps, true)
+  },
+
+  markCurrentBookEpisodePlayed: async () => {
+    const st = get()
+    if (st.mode !== 'book' || !st.book || !st.currentEpisode) return
+    try {
+      await api.updatePlayedEpisodes(st.book.id, {
+        action: 'mark',
+        episodeId: st.currentEpisode.id,
+      })
+      get().bumpProgressSyncVersion()
+    } catch {
+      // ignore transient error
+    }
   },
 
   playPodcastEpisode: async (podcastInput, episode, startSec, cachedEpisodes, queueTitle) => {
@@ -573,7 +655,22 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       await st.playBookEpisode(st.book, nextEp, st.book.skipIntroSec || 0, st.episodes)
     } else {
       set({ playing: false })
-      await api.updateProgress(st.book.id, { isFinished: true, force: true })
+      try {
+        const res = await api.updateProgress(st.book.id, {
+          episodeId: st.currentEpisode.id,
+          episodePositionSec: st.currentEpisode.duration || st.duration || st.currentTime,
+          isFinished: true,
+          force: true,
+        })
+        if (res.progress) {
+          set((cur) => ({
+            book: cur.book && cur.book.id === st.book?.id ? { ...cur.book, progress: res.progress } : cur.book,
+            progressSyncVersion: cur.progressSyncVersion + 1,
+          }))
+        }
+      } catch {
+        // ignore
+      }
     }
   },
 
@@ -659,7 +756,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       }
       return
     }
-    await st.nextEpisode()
+    await st.markCurrentBookEpisodePlayed()
+    await get().nextEpisode()
   },
 
   syncProgressNow: async (opts) => {
@@ -695,6 +793,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       episodeId: st.currentEpisode.id,
       episodePositionSec: st.currentTime,
       playbackSpeed: st.speed,
+      isFinished: false,
       force,
     }
     if (keepalive) {
@@ -705,6 +804,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       const res = await api.updateProgress(st.book.id, payload)
       if (res.stale && res.progress) {
         get().applyRemoteProgressEvent(bookProgressToEvent(res.progress))
+      } else if (res.progress) {
+        set((cur) => ({
+          book: cur.book && cur.book.id === st.book?.id ? { ...cur.book, progress: res.progress } : cur.book,
+        }))
       }
     } catch {
       // ignore
@@ -721,6 +824,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
     const st = get()
     set({ progressSyncVersion: st.progressSyncVersion + 1 })
+
+    if (evt.mediaType === 'book_chapters') {
+      return
+    }
 
     if (evt.mediaType === 'podcast') {
       if (st.mode !== 'podcast' || !st.currentPodcastEpisode || st.currentPodcastEpisode.id !== evt.episodeId) {
@@ -789,6 +896,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       progressRatio: evt.progressRatio,
       playbackSpeed: st.book.progress?.playbackSpeed ?? st.speed,
       isFinished: evt.isFinished,
+      finishCount: evt.finishCount ?? st.book.progress?.finishCount,
       lastPlayedAt: evt.lastPlayedAt,
       updatedAt: evt.updatedAt,
       updatedAtMs: evt.updatedAtMs,

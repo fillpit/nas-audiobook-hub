@@ -1,5 +1,5 @@
 import { BookOpen, Play } from 'lucide-react'
-import { coverUrl, type Book } from '../api/client'
+import { coverUrl, formatBookListenBadge, type Book } from '../api/client'
 import { formatTotalHours } from '../utils/format'
 
 export function BookCard({
@@ -12,6 +12,7 @@ export function BookCard({
   onResume?: (book: Book) => void
 }) {
   const pct = book.progress ? Math.round((book.progress.progressRatio || 0) * 100) : 0
+  const listenBadge = formatBookListenBadge(book.progress)
 
   return (
     <div className="group flex flex-col overflow-hidden rounded-2xl border border-white/8 bg-[#141923] transition hover:border-amber-500/40 hover:bg-[#19202d]">
@@ -36,6 +37,18 @@ export function BookCard({
           )}
         </button>
 
+        {listenBadge && (
+          <span
+            className={`pointer-events-none absolute top-2 right-2 rounded-full px-2 py-0.5 text-[10px] font-medium backdrop-blur-md ${
+              listenBadge.variant === 'finished'
+                ? 'bg-emerald-500/85 text-slate-950'
+                : 'bg-amber-500/90 text-slate-950'
+            }`}
+          >
+            {listenBadge.text}
+          </span>
+        )}
+
         {onResume && (
           <button
             type="button"
@@ -53,7 +66,7 @@ export function BookCard({
         {book.progress && (
           <div className="absolute inset-x-0 bottom-0 h-1 bg-black/50">
             <div
-              className="h-full bg-amber-500"
+              className={`h-full ${book.progress.isFinished ? 'bg-emerald-500' : 'bg-amber-500'}`}
               style={{ width: `${Math.min(100, Math.max(3, pct))}%` }}
             />
           </div>
@@ -75,10 +88,12 @@ export function BookCard({
           <span>{book.episodeCount} 集</span>
           <span>
             {book.progress?.isFinished
-              ? '已听完'
-              : pct > 0
-                ? `已听 ${pct}%`
-                : formatTotalHours(book.totalDuration)}
+              ? listenBadge?.text || '已听完'
+              : listenBadge?.variant === 'relistening'
+                ? `${listenBadge.text} · ${pct}%`
+                : pct > 0
+                  ? `已听 ${pct}%`
+                  : formatTotalHours(book.totalDuration)}
           </span>
         </div>
       </button>

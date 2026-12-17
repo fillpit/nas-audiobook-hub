@@ -139,6 +139,16 @@ func (s *Store) migrate(ctx context.Context) error {
 			FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_progress_user_played ON playback_progress(username, last_played_at DESC);`,
+		`CREATE TABLE IF NOT EXISTS episode_played (
+			username TEXT NOT NULL,
+			book_id TEXT NOT NULL,
+			episode_id TEXT NOT NULL,
+			played_at INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY(username, book_id, episode_id),
+			FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE,
+			FOREIGN KEY(episode_id) REFERENCES episodes(id) ON DELETE CASCADE
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_episode_played_user_book ON episode_played(username, book_id);`,
 		`CREATE TABLE IF NOT EXISTS bookmarks (
 			id TEXT PRIMARY KEY,
 			username TEXT NOT NULL,
@@ -380,6 +390,18 @@ func (s *Store) ensureProgressSyncColumns(ctx context.Context) error {
 		if err := s.ensureTableColumns(ctx, table, cols); err != nil {
 			return err
 		}
+	}
+	bookProgressCols := []struct {
+		name string
+		ddl  string
+	}{
+		{"finish_count", `ALTER TABLE playback_progress ADD COLUMN finish_count INTEGER NOT NULL DEFAULT 0`},
+	}
+	if err := s.ensureTableColumns(ctx, "playback_progress", bookProgressCols); err != nil {
+		return err
+	}
+	if _, err := s.DB.ExecContext(ctx, `UPDATE playback_progress SET finish_count = 1 WHERE is_finished = 1 AND finish_count = 0`); err != nil {
+		return fmt.Errorf("backfill playback_progress finish_count: %w", err)
 	}
 	return nil
 }

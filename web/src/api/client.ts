@@ -15,6 +15,7 @@ export interface PlaybackProgress {
   progressRatio: number
   playbackSpeed: number
   isFinished: boolean
+  finishCount?: number
   lastPlayedAt: number
   updatedAt: number
   updatedAtMs?: number
@@ -242,6 +243,7 @@ export interface PodcastProgress {
   progressRatio: number
   playbackSpeed: number
   isFinished: boolean
+  finishCount?: number
   lastPlayedAt: number
   updatedAt: number
   updatedAtMs?: number
@@ -607,6 +609,23 @@ export function podcastExportOpmlUrl(): string {
   return `/api/v1/podcasts/export-opml?token=${tok}`
 }
 
+export function formatBookListenBadge(
+  progress?: PlaybackProgress | null,
+): { text: string; variant: 'finished' | 'relistening' } | null {
+  if (!progress) return null
+  if (progress.isFinished) {
+    const count = Math.max(1, progress.finishCount || 1)
+    return { text: `已听完 ${count} 遍`, variant: 'finished' }
+  }
+  const count = progress.finishCount || 0
+  if (count >= 1) {
+    const round = count + 1
+    const label = round === 2 ? '二刷中' : round === 3 ? '三刷中' : `第 ${round} 刷中`
+    return { text: label, variant: 'relistening' }
+  }
+  return null
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers || {})
   const tok = getToken()
@@ -655,14 +674,18 @@ export const api = {
   listFacets: (field: 'author' | 'narrator' | 'series') =>
     request<{ items: FacetItem[] }>(`/books/facets?field=${field}`),
   getBook: (id: string) =>
-    request<{ book: Book; bookmarks: Bookmark[] }>(`/books/${encodeURIComponent(id)}`),
+    request<{ book: Book; bookmarks: Bookmark[]; playedEpisodeIds?: string[] }>(
+      `/books/${encodeURIComponent(id)}`,
+    ),
   listEpisodes: (bookId: string, offset = 0, limit = 50, order: 'asc' | 'desc' = 'asc') =>
     request<{ items: Episode[]; total: number }>(
       `/books/${encodeURIComponent(bookId)}/episodes?offset=${offset}&limit=${limit}&order=${order}`,
     ),
 
   getBookProgress: (bookId: string) =>
-    request<{ progress: PlaybackProgress | null }>(`/books/${encodeURIComponent(bookId)}/progress`),
+    request<{ progress: PlaybackProgress | null; playedEpisodeIds?: string[] }>(
+      `/books/${encodeURIComponent(bookId)}/progress`,
+    ),
 
   updateProgress: (
     bookId: string,
@@ -672,6 +695,7 @@ export const api = {
       totalPositionSec?: number
       playbackSpeed?: number
       isFinished?: boolean
+      undoFinish?: boolean
       clientUpdatedAtMs?: number
       deviceId?: string
       force?: boolean
@@ -686,6 +710,38 @@ export const api = {
       }),
     }),
 
+  relistenBook: (bookId: string) =>
+    request<{ progress: PlaybackProgress; playedEpisodeIds: string[] }>(
+      `/books/${encodeURIComponent(bookId)}/relisten`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          clientUpdatedAtMs: Date.now(),
+          deviceId: getWebDeviceId(),
+        }),
+      },
+    ),
+
+  getPlayedEpisodes: (bookId: string) =>
+    request<{ playedEpisodeIds: string[] }>(`/books/${encodeURIComponent(bookId)}/played-episodes`),
+
+  updatePlayedEpisodes: (
+    bookId: string,
+    payload: {
+      action: 'mark' | 'unmark' | 'mark_up_to' | 'reset'
+      episodeId?: string
+      episodeIds?: string[]
+      includeTarget?: boolean
+    },
+  ) =>
+    request<{ playedEpisodeIds: string[] }>(`/books/${encodeURIComponent(bookId)}/played-episodes`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        deviceId: getWebDeviceId(),
+        ...payload,
+      }),
+    }),
+
   syncBookProgressKeepalive: (
     bookId: string,
     payload: {
@@ -694,6 +750,7 @@ export const api = {
       totalPositionSec?: number
       playbackSpeed?: number
       isFinished?: boolean
+      undoFinish?: boolean
       clientUpdatedAtMs?: number
       deviceId?: string
       force?: boolean

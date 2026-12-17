@@ -6,11 +6,20 @@ import {
   CheckCircle2,
   Edit3,
   Play,
+  RotateCcw,
   Sparkles,
   Trash2,
   Volume2,
 } from 'lucide-react'
-import { api, formatDuration, formatTotalHours, type Book, type Bookmark, type Episode } from '../../api/client'
+import {
+  api,
+  formatBookListenBadge,
+  formatDuration,
+  formatTotalHours,
+  type Book,
+  type Bookmark,
+  type Episode,
+} from '../../api/client'
 import { BookCover } from '../../components/BookCover'
 import { BookEditModal } from '../../components/BookEditModal'
 import { BookScrapeModal } from '../../components/BookScrapeModal'
@@ -27,6 +36,8 @@ export function BookDetailPage({
 }) {
   const playBookEpisode = usePlayerStore((s) => s.playBookEpisode)
   const resumeBook = usePlayerStore((s) => s.resumeBook)
+  const relistenBook = usePlayerStore((s) => s.relistenBook)
+  const bumpProgressSyncVersion = usePlayerStore((s) => s.bumpProgressSyncVersion)
   const playerMode = usePlayerStore((s) => s.mode)
   const playerBook = usePlayerStore((s) => s.book)
   const currentEpisode = usePlayerStore((s) => s.currentEpisode)
@@ -37,6 +48,7 @@ export function BookDetailPage({
 
   const [book, setBook] = useState<Book | null>(null)
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([])
+  const [playedEpisodeIds, setPlayedEpisodeIds] = useState<string[]>([])
   const [episodes, setEpisodes] = useState<Episode[]>([])
   const [totalEpisodes, setTotalEpisodes] = useState(0)
   const [chunkIdx, setChunkIdx] = useState(0)
@@ -54,6 +66,7 @@ export function BookDetailPage({
       const res = await api.getBook(bookId)
       setBook(res.book)
       setBookmarks(res.bookmarks || [])
+      setPlayedEpisodeIds(res.playedEpisodeIds || [])
       setSkipIntro(res.book.skipIntroSec || 0)
       setSkipOutro(res.book.skipOutroSec || 0)
     } finally {
@@ -106,9 +119,44 @@ export function BookDetailPage({
 
   const toggleFinished = async () => {
     if (!book) return
-    const next = !book.progress?.isFinished
-    const res = await api.updateProgress(book.id, { isFinished: next })
+    const wasFinished = Boolean(book.progress?.isFinished)
+    const next = !wasFinished
+    const res = await api.updateProgress(book.id, {
+      isFinished: next,
+      undoFinish: wasFinished && !next,
+      force: true,
+    })
     setBook({ ...book, progress: res.progress })
+    bumpProgressSyncVersion()
+  }
+
+  const toggleEpisodePlayed = async (ep: Episode) => {
+    if (!book) return
+    const isPlayed = playedSet.has(ep.id)
+    const res = await api.updatePlayedEpisodes(book.id, {
+      action: isPlayed ? 'unmark' : 'mark',
+      episodeId: ep.id,
+    })
+    setPlayedEpisodeIds(res.playedEpisodeIds || [])
+    bumpProgressSyncVersion()
+  }
+
+  const markUpToEpisodePlayed = async (ep: Episode) => {
+    if (!book) return
+    const res = await api.updatePlayedEpisodes(book.id, {
+      action: 'mark_up_to',
+      episodeId: ep.id,
+      includeTarget: false,
+    })
+    setPlayedEpisodeIds(res.playedEpisodeIds || [])
+    bumpProgressSyncVersion()
+  }
+
+  const resetPlayedEpisodes = async () => {
+    if (!book) return
+    const res = await api.updatePlayedEpisodes(book.id, { action: 'reset' })
+    setPlayedEpisodeIds(res.playedEpisodeIds || [])
+    bumpProgressSyncVersion()
   }
 
   const removeBookmark = async (bmId: string) => {
@@ -132,11 +180,14 @@ export function BookDetailPage({
     updateBookLocally(updated)
   }
 
+  const playedSet = useMemo(() => new Set(playedEpisodeIds), [playedEpisodeIds])
+
   if (loading || !book) {
     return <div className="py-16 text-center text-sm text-slate-400">正在加载书籍详情...</div>
   }
 
   const pct = book.progress ? Math.round((book.progress.progressRatio || 0) * 100) : 0
+  const listenBadge = formatBookListenBadge(book.progress)
 
   const isThisBookActive =
     playerMode === 'book' && playerBook?.id === book.id && Boolean(currentEpisode)
@@ -154,33 +205,18 @@ export function BookDetailPage({
     }
   }
 
-  const playedCount = isBookFinished
-    ? totalEpisodes
-    : activeIndexNum !== null
-      ? Math.max(0, Math.min(totalEpisodes, activeIndexNum - 1))
-      : 0
+  const playedCount = Math.min(totalEpisodes, playedSet.size)
 
   const getEpisodePlaybackState = (
     ep: Episode,
   ): 'current' | 'lastPlayed' | 'played' | 'unplayed' => {
     if (isThisBookActive && currentEpisode?.id === ep.id) {
-      return isBookFinished ? 'played' : 'current'
+      return 'current'
     }
-    if (isBookFinished) {
-      return 'played'
-    }
-    if (!isThisBookActive && book.progress?.currentEpisodeId === ep.id) {
+    if (!isThisBookActive && !book.progress?.isFinished && book.progress?.currentEpisodeId === ep.id) {
       return 'lastPlayed'
     }
-    if (activeIndexNum !== null) {
-      return ep.indexNum < activeIndexNum ? 'played' : 'unplayed'
-    }
-    if (
-      book.progress &&
-      book.progress.totalPositionSec > 0 &&
-      ep.duration > 0 &&
-      ep.startOffset + ep.duration <= book.progress.totalPositionSec
-    ) {
+    if (playedSet.has(ep.id)) {
       return 'played'
     }
     return 'unplayed'
@@ -216,9 +252,20 @@ export function BookDetailPage({
                   {book.genre}
                 </span>
               )}
-              {book.progress?.isFinished && (
-                <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-xs text-emerald-300">
-                  已听完
+              {listenBadge && (
+                <span
+                  className={`rounded-md px-2 py-0.5 text-xs ${
+                    listenBadge.variant === 'finished'
+                      ? 'bg-emerald-500/15 text-emerald-300'
+                      : 'bg-amber-500/15 text-amber-300'
+                  }`}
+                >
+                  {listenBadge.text}
+                </span>
+              )}
+              {listenBadge?.variant === 'relistening' && (book.progress?.finishCount || 0) > 0 && (
+                <span className="rounded-md bg-emerald-500/12 px-2 py-0.5 text-xs text-emerald-300/90">
+                  已听完 {book.progress?.finishCount} 遍
                 </span>
               )}
             </div>
@@ -240,14 +287,25 @@ export function BookDetailPage({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => void resumeBook(book)}
-              className="flex cursor-pointer items-center gap-2 rounded-xl bg-amber-500 px-5 py-2.5 text-sm font-semibold text-slate-950 hover:bg-amber-400"
-            >
-              <Play className="h-4 w-4 fill-current" />
-              <span>{pct > 0 ? '继续收听' : '从第 1 集播放'}</span>
-            </button>
+            {book.progress?.isFinished ? (
+              <button
+                type="button"
+                onClick={() => void relistenBook(book)}
+                className="flex cursor-pointer items-center gap-2 rounded-xl bg-amber-500 px-5 py-2.5 text-sm font-semibold text-slate-950 hover:bg-amber-400"
+              >
+                <RotateCcw className="h-4 w-4" />
+                <span>再听一遍（第 {(book.progress.finishCount || 1) + 1} 遍）</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void resumeBook(book)}
+                className="flex cursor-pointer items-center gap-2 rounded-xl bg-amber-500 px-5 py-2.5 text-sm font-semibold text-slate-950 hover:bg-amber-400"
+              >
+                <Play className="h-4 w-4 fill-current" />
+                <span>{pct > 0 ? '继续收听' : '从第 1 集播放'}</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -257,6 +315,17 @@ export function BookDetailPage({
               <CheckCircle2 className="h-4 w-4 text-emerald-400" />
               <span>{book.progress?.isFinished ? '取消已听完' : '标记已听完'}</span>
             </button>
+
+            {playedCount > 0 && (
+              <button
+                type="button"
+                onClick={() => void resetPlayedEpisodes()}
+                className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2 text-xs text-slate-200 hover:bg-white/10"
+              >
+                <RotateCcw className="h-3.5 w-3.5 text-slate-400" />
+                <span>重置已播</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -378,9 +447,6 @@ export function BookDetailPage({
         {chunkTabs.length > 1 && (
           <div className="mb-4 flex flex-wrap gap-1.5">
             {chunkTabs.map((tab) => {
-              const tabAllPlayed =
-                totalEpisodes > 0 &&
-                (isBookFinished || (activeIndexNum !== null && tab.maxIndex < activeIndexNum))
               const tabHasActive =
                 !isBookFinished &&
                 activeIndexNum !== null &&
@@ -391,9 +457,7 @@ export function BookDetailPage({
                 ? 'bg-amber-500 text-slate-950'
                 : tabHasActive
                   ? 'border border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20'
-                  : tabAllPlayed
-                    ? 'bg-emerald-500/10 text-emerald-300/85 hover:bg-emerald-500/15'
-                    : 'bg-white/5 text-slate-300 hover:bg-white/10'
+                  : 'bg-white/5 text-slate-300 hover:bg-white/10'
               return (
                 <button
                   key={tab.idx}
@@ -401,7 +465,6 @@ export function BookDetailPage({
                   onClick={() => setChunkIdx(tab.idx)}
                   className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${tabColorClass}`}
                 >
-                  {!isSelected && tabAllPlayed && <CheckCircle2 className="h-3 w-3" />}
                   {!isSelected && tabHasActive && (
                     <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
                   )}
@@ -429,14 +492,17 @@ export function BookDetailPage({
                 : state === 'played'
                   ? 'text-slate-600'
                   : 'text-slate-500'
+            const isManualPlayed = playedSet.has(ep.id)
             return (
-              <button
+              <div
                 key={ep.id}
-                type="button"
-                onClick={() => void playBookEpisode(book, ep)}
-                className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-left text-sm transition ${rowClass}`}
+                className={`group flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-left text-sm transition ${rowClass}`}
               >
-                <div className="flex min-w-0 items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => void playBookEpisode(book, ep)}
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left"
+                >
                   <span className="flex w-4 shrink-0 items-center justify-center">
                     {state === 'current' ? (
                       playing ? (
@@ -469,18 +535,41 @@ export function BookDetailPage({
                         : ''}
                     </span>
                   )}
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  {state === 'played' && (
-                    <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-300/80">
-                      已播
-                    </span>
+                </button>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {ep.indexNum > 1 && (
+                    <button
+                      type="button"
+                      title="将此集之前全部标为已播"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        void markUpToEpisodePlayed(ep)
+                      }}
+                      className="cursor-pointer rounded bg-white/5 px-1.5 py-0.5 text-[10px] text-slate-400 opacity-0 transition hover:bg-white/12 hover:text-slate-200 group-hover:opacity-100 focus:opacity-100"
+                    >
+                      此前已播
+                    </button>
                   )}
-                  <span className="text-xs tabular-nums text-slate-500">
+                  <button
+                    type="button"
+                    title={isManualPlayed ? '取消已播标记' : '标记此集已播'}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      void toggleEpisodePlayed(ep)
+                    }}
+                    className={`cursor-pointer rounded px-1.5 py-0.5 text-[10px] transition ${
+                      isManualPlayed
+                        ? 'bg-emerald-500/12 text-emerald-300/90 hover:bg-emerald-500/20'
+                        : 'bg-white/5 text-slate-400 opacity-0 hover:bg-white/12 hover:text-slate-200 group-hover:opacity-100 focus:opacity-100'
+                    }`}
+                  >
+                    {isManualPlayed ? '已播' : '标已播'}
+                  </button>
+                  <span className="ml-1 text-xs tabular-nums text-slate-500">
                     {ep.duration > 0 ? formatDuration(ep.duration) : ep.suffix.toUpperCase()}
                   </span>
                 </div>
-              </button>
+              </div>
             )
           })}
         </div>

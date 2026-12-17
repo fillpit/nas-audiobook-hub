@@ -6,6 +6,7 @@ export function AudioController() {
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const lastSyncRef = useRef(0)
   const outroTriggeredRef = useRef<string>('')
+  const markedPlayedRef = useRef<string>('')
 
   const mode = usePlayerStore((s) => s.mode)
   const book = usePlayerStore((s) => s.book)
@@ -36,6 +37,7 @@ export function AudioController() {
       return
     }
     outroTriggeredRef.current = ''
+    markedPlayedRef.current = ''
     audio.src = mode === 'podcast' ? podcastEpisodeStreamUrl(activeId) : streamUrl(activeId)
     audio.playbackRate = speed
     if (playing) {
@@ -133,6 +135,15 @@ export function AudioController() {
           mode === 'podcast' ? currentPodcastEpisode?.duration || 0 : currentEpisode?.duration || 0
         const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : fallbackDur
         setCurrentTime(cur)
+
+        // Mark book episode played naturally when nearing the end
+        if (mode === 'book' && playing && dur > 0 && markedPlayedRef.current !== activeKey) {
+          const nearEndThreshold = dur >= 30 ? Math.min(10, dur * 0.05) : Math.min(3, dur * 0.1)
+          if (cur >= dur - nearEndThreshold) {
+            markedPlayedRef.current = activeKey
+            void usePlayerStore.getState().markCurrentBookEpisodePlayed()
+          }
+        }
 
         // Auto skip outro when configured
         const outro = mode === 'podcast' ? podcast?.skipOutroSec || 0 : book?.skipOutroSec || 0
