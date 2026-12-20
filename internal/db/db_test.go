@@ -2,9 +2,13 @@ package db
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"nas-audiobook-hub/internal/config"
 	"nas-audiobook-hub/internal/crypto"
@@ -605,5 +609,438 @@ func TestBookRelistenAndPlayedEpisodes(t *testing.T) {
 	inProgRelisten, err := st.ListInProgressBooks(ctx, "admin", 10)
 	if err != nil || len(inProgRelisten) != 1 || inProgRelisten[0].ID != book.ID {
 		t.Fatalf("expected relistening book at 0s in ListInProgressBooks, got %+v err=%v", inProgRelisten, err)
+	}
+}
+
+func TestConnectionPoolsPragmasAndReadOnly(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	if st.readDB == nil || st.readDB == st.DB {
+		t.Fatalf("expected separate readDB pool for file-backed SQLite")
+	}
+
+	var journalMode string
+	if err := st.DB.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&journalMode); err != nil {
+		t.Fatalf("query journal_mode: %v", err)
+	}
+	if !strings.EqualFold(journalMode, "wal") {
+		t.Fatalf("expected journal_mode=wal, got %q", journalMode)
+	}
+
+	var syncMode int
+	if err := st.DB.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&syncMode); err != nil {
+		t.Fatalf("query synchronous: %v", err)
+	}
+	if syncMode != 1 {
+		t.Fatalf("expected synchronous=1 (NORMAL), got %d", syncMode)
+	}
+
+	var fk int
+	if err := st.DB.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&fk); err != nil {
+		t.Fatalf("query foreign_keys: %v", err)
+	}
+	if fk != 1 {
+		t.Fatalf("expected foreign_keys=1, got %d", fk)
+	}
+
+	var queryOnly int
+	if err := st.readDB.QueryRowContext(ctx, `PRAGMA query_only`).Scan(&queryOnly); err != nil {
+		t.Fatalf("query query_only on readDB: %v", err)
+	}
+	if queryOnly != 1 {
+		t.Fatalf("expected readDB query_only=1, got %d", queryOnly)
+	}
+
+	if _, err := st.readDB.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES ('ro_test', '1')`); err == nil {
+		t.Fatalf("expected write on readDB to fail with query_only=1")
+	}
+}
+
+func TestCacheConsistencyAndSliceIsolation(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	rt1, err := st.GetRuntimeSettings(ctx)
+	if err != nil {
+		t.Fatalf("GetRuntimeSettings 1: %v", err)
+	}
+	origDir := ""
+	if len(rt1.DownloadDirs) > 0 {
+		origDir = rt1.DownloadDirs[0]
+		rt1.DownloadDirs[0] = "/mutated/dir"
+	}
+	origSrc := ""
+	if len(rt1.ScraperSources) > 0 {
+		origSrc = rt1.ScraperSources[0]
+		rt1.ScraperSources[0] = "mutated"
+	}
+
+	rt2, err := st.GetRuntimeSettings(ctx)
+	if err != nil {
+		t.Fatalf("GetRuntimeSettings 2: %v", err)
+	}
+	if origDir != "" && rt2.DownloadDirs[0] != origDir {
+		t.Fatalf("slice mutation leaked into runtime settings cache: got %q want %q", rt2.DownloadDirs[0], origDir)
+	}
+	if origSrc != "" && rt2.ScraperSources[0] != origSrc {
+		t.Fatalf("slice mutation leaked into scraper sources cache: got %q want %q", rt2.ScraperSources[0], origSrc)
+	}
+
+	rt2.DirSettleSec = 42
+	if err := st.SaveRuntimeSettings(ctx, rt2); err != nil {
+		t.Fatalf("SaveRuntimeSettings: %v", err)
+	}
+	rt3, err := st.GetRuntimeSettings(ctx)
+	if err != nil || rt3.DirSettleSec != 42 {
+		t.Fatalf("expected updated DirSettleSec=42 after save, got %+v err=%v", rt3, err)
+	}
+
+	aiCfg, err := st.GetAISettings(ctx)
+	if err != nil {
+		t.Fatalf("GetAISettings: %v", err)
+	}
+	aiCfg.Enabled = true
+	aiCfg.LLMModel = "test-model-v2"
+	if err := st.SaveAISettings(ctx, aiCfg); err != nil {
+		t.Fatalf("SaveAISettings: %v", err)
+	}
+	aiCfg2, err := st.GetAISettings(ctx)
+	if err != nil || !aiCfg2.Enabled || aiCfg2.LLMModel != "test-model-v2" {
+		t.Fatalf("expected updated AI settings after save, got %+v err=%v", aiCfg2, err)
+	}
+
+	u1, err := st.GetUserByUsername(ctx, "admin")
+	if err != nil || u1 == nil {
+		t.Fatalf("GetUserByUsername: %v %v", u1, err)
+	}
+	u1.Username = "mutated"
+	u2, err := st.GetUserByUsername(ctx, "admin")
+	if err != nil || u2 == nil || u2.Username != "admin" {
+		t.Fatalf("user cache mutation leaked: %+v err=%v", u2, err)
+	}
+	if err := st.UpdateUserPassword(ctx, "admin", "new-secret-456"); err != nil {
+		t.Fatalf("UpdateUserPassword: %v", err)
+	}
+	u3, err := st.GetUserByUsername(ctx, "admin")
+	if err != nil || u3 == nil {
+		t.Fatalf("GetUserByUsername after password change: %v %v", u3, err)
+	}
+	pass, err := st.DecryptUserPassword(u3)
+	if err != nil || pass != "new-secret-456" {
+		t.Fatalf("expected new password after cache invalidation, got %q err=%v", pass, err)
+	}
+}
+
+func TestPodcastBatchAndChangeDetectionAndFilters(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	// Two podcasts with active download states.
+	for _, p := range []*Podcast{
+		{ID: "pod-b1", FeedURL: "https://example.com/b1.xml", Title: "Pod B1"},
+		{ID: "pod-b2", FeedURL: "https://example.com/b2.xml", Title: "Pod B2"},
+	} {
+		if err := st.UpsertPodcast(ctx, p); err != nil {
+			t.Fatalf("UpsertPodcast %s: %v", p.ID, err)
+		}
+	}
+
+	eps1 := []PodcastEpisode{
+		{ID: "b1-e1", GUID: "g1", Title: "Ep 1", AudioURL: "https://example.com/1.mp3", PublishedAt: 1700000100, Duration: 600, DownloadStatus: "queued"},
+		{ID: "b1-e2", GUID: "g2", Title: "Ep 2", AudioURL: "https://example.com/2.mp3", PublishedAt: 1700000200, Duration: 600, DownloadStatus: "downloading"},
+		{ID: "b1-e3", GUID: "g3", Title: "Ep 3", AudioURL: "https://example.com/3.mp3", PublishedAt: 1700000300, Duration: 600, DownloadStatus: "failed"},
+	}
+	if _, err := st.UpsertPodcastEpisodes(ctx, "pod-b1", eps1); err != nil {
+		t.Fatalf("UpsertPodcastEpisodes b1: %v", err)
+	}
+	eps2 := []PodcastEpisode{
+		{ID: "b2-e1", GUID: "g1", Title: "Ep 1", AudioURL: "https://example.com/b2-1.mp3", PublishedAt: 1700000400, Duration: 600, DownloadStatus: "downloaded"},
+	}
+	if _, err := st.UpsertPodcastEpisodes(ctx, "pod-b2", eps2); err != nil {
+		t.Fatalf("UpsertPodcastEpisodes b2: %v", err)
+	}
+
+	// Single-query GetPodcastByID counts.
+	got1, err := st.GetPodcastByID(ctx, "pod-b1")
+	if err != nil || got1 == nil || got1.QueuedCount != 1 || got1.DownloadingCount != 1 || got1.FailedCount != 1 {
+		t.Fatalf("unexpected GetPodcastByID counts: %+v err=%v", got1, err)
+	}
+
+	// Batch GetPodcastsByIDs with duplicate & missing IDs.
+	batch, err := st.GetPodcastsByIDs(ctx, []string{"pod-b1", "pod-b1", "pod-b2", "missing"})
+	if err != nil || len(batch) != 2 {
+		t.Fatalf("expected 2 podcasts from GetPodcastsByIDs, got %d err=%v", len(batch), err)
+	}
+	if batch["pod-b1"].QueuedCount != 1 || batch["pod-b1"].DownloadingCount != 1 || batch["pod-b1"].FailedCount != 1 {
+		t.Fatalf("unexpected batch counts for pod-b1: %+v", batch["pod-b1"])
+	}
+	if batch["pod-b2"].QueuedCount != 0 || batch["pod-b2"].DownloadingCount != 0 || batch["pod-b2"].FailedCount != 0 {
+		t.Fatalf("unexpected batch counts for pod-b2: %+v", batch["pod-b2"])
+	}
+
+	// RecalcPodcastStats atomic UPDATE.
+	if err := st.RecalcPodcastStats(ctx, "pod-b1"); err != nil {
+		t.Fatalf("RecalcPodcastStats: %v", err)
+	}
+	got1After, _ := st.GetPodcastByID(ctx, "pod-b1")
+	if got1After.EpisodeCount != 3 || got1After.LastEpisodeAt != 1700000300 {
+		t.Fatalf("unexpected RecalcPodcastStats result: %+v", got1After)
+	}
+
+	// Change detection: force an old updated_at, re-upsert identical episode -> updated_at unchanged; modify title -> updated_at changes.
+	const oldTS int64 = 1600000000
+	if _, err := st.DB.ExecContext(ctx, `UPDATE podcast_episodes SET updated_at = ? WHERE id = 'b1-e1'`, oldTS); err != nil {
+		t.Fatalf("set old updated_at: %v", err)
+	}
+	if _, err := st.UpsertPodcastEpisodes(ctx, "pod-b1", eps1[:1]); err != nil {
+		t.Fatalf("re-upsert identical ep: %v", err)
+	}
+	var tsUnchanged int64
+	if err := st.DB.QueryRowContext(ctx, `SELECT updated_at FROM podcast_episodes WHERE id = 'b1-e1'`).Scan(&tsUnchanged); err != nil {
+		t.Fatalf("query updated_at unchanged: %v", err)
+	}
+	if tsUnchanged != oldTS {
+		t.Fatalf("expected unchanged episode updated_at to remain %d, got %d", oldTS, tsUnchanged)
+	}
+
+	modified := eps1[0]
+	modified.Title = "Ep 1 Updated"
+	if _, err := st.UpsertPodcastEpisodes(ctx, "pod-b1", []PodcastEpisode{modified}); err != nil {
+		t.Fatalf("re-upsert modified ep: %v", err)
+	}
+	var tsChanged int64
+	if err := st.DB.QueryRowContext(ctx, `SELECT updated_at FROM podcast_episodes WHERE id = 'b1-e1'`).Scan(&tsChanged); err != nil {
+		t.Fatalf("query updated_at changed: %v", err)
+	}
+	if tsChanged <= oldTS {
+		t.Fatalf("expected modified episode updated_at > %d, got %d", oldTS, tsChanged)
+	}
+
+	// Progress filters & SkipCount on ListPodcastEpisodes and ListLatestPodcastEpisodes.
+	tTrue := true
+	if _, err := st.UpsertPodcastProgress(ctx, "admin", "b1-e1", 120, 600, 1.0, nil); err != nil {
+		t.Fatalf("UpsertPodcastProgress in_progress: %v", err)
+	}
+	if _, err := st.UpsertPodcastProgress(ctx, "admin", "b1-e2", 600, 600, 1.0, &tTrue); err != nil {
+		t.Fatalf("UpsertPodcastProgress finished: %v", err)
+	}
+
+	inProg, total, err := st.ListPodcastEpisodes(ctx, "pod-b1", "admin", PodcastEpisodeQuery{Status: "in_progress"})
+	if err != nil || total != 1 || len(inProg) != 1 || inProg[0].ID != "b1-e1" {
+		t.Fatalf("in_progress filter mismatch: total=%d len=%d err=%v", total, len(inProg), err)
+	}
+	fin, total, err := st.ListPodcastEpisodes(ctx, "pod-b1", "admin", PodcastEpisodeQuery{Status: "finished"})
+	if err != nil || total != 1 || len(fin) != 1 || fin[0].ID != "b1-e2" {
+		t.Fatalf("finished filter mismatch: total=%d len=%d err=%v", total, len(fin), err)
+	}
+	unp, total, err := st.ListPodcastEpisodes(ctx, "pod-b1", "admin", PodcastEpisodeQuery{Status: "unplayed"})
+	if err != nil || total != 1 || len(unp) != 1 || unp[0].ID != "b1-e3" {
+		t.Fatalf("unplayed filter mismatch: total=%d len=%d err=%v", total, len(unp), err)
+	}
+	skipped, total, err := st.ListPodcastEpisodes(ctx, "pod-b1", "admin", PodcastEpisodeQuery{Status: "all", SkipCount: true})
+	if err != nil || total != 0 || len(skipped) != 3 {
+		t.Fatalf("SkipCount mismatch: total=%d len=%d err=%v", total, len(skipped), err)
+	}
+
+	latest, total, err := st.ListLatestPodcastEpisodes(ctx, "admin", PodcastLatestFilter{Filter: "unplayed", Limit: 10})
+	if err != nil || total != 3 || len(latest) != 3 {
+		t.Fatalf("latest unplayed mismatch: total=%d len=%d err=%v", total, len(latest), err)
+	}
+	latestSkip, total, err := st.ListLatestPodcastEpisodes(ctx, "admin", PodcastLatestFilter{Filter: "all", Limit: 10, SkipCount: true})
+	if err != nil || total != 0 || len(latestSkip) != 4 {
+		t.Fatalf("latest SkipCount mismatch: total=%d len=%d err=%v", total, len(latestSkip), err)
+	}
+
+	// Book SkipCount & progress filters.
+	for i := 1; i <= 3; i++ {
+		b := Book{ID: fmt.Sprintf("bk-%d", i), Title: fmt.Sprintf("Book %d", i), RelDir: fmt.Sprintf("bk-%d", i)}
+		e := []Episode{{ID: fmt.Sprintf("bk-%d-e1", i), Title: "Ep1", FileName: "1.mp3", RelPath: fmt.Sprintf("bk-%d/1.mp3", i), Duration: 500, Suffix: "mp3", ContentType: "audio/mpeg"}}
+		if err := st.UpsertBookWithEpisodes(ctx, b, e); err != nil {
+			t.Fatalf("UpsertBookWithEpisodes %d: %v", i, err)
+		}
+	}
+	pos := 100.0
+	res, err := st.UpsertProgressWithResult(ctx, ProgressUpdateInput{Username: "admin", BookID: "bk-1", EpisodeID: "bk-1-e1", EpisodePositionSec: &pos})
+	if err != nil || res.BookTotalDuration != 500 {
+		t.Fatalf("expected BookTotalDuration=500, got %+v err=%v", res, err)
+	}
+	if _, err := st.UpsertProgressWithResult(ctx, ProgressUpdateInput{Username: "admin", BookID: "bk-2", IsFinished: &tTrue}); err != nil {
+		t.Fatalf("mark bk-2 finished: %v", err)
+	}
+	bInProg, bTotal, err := st.ListBooks(ctx, BookFilter{Username: "admin", ProgressFilter: "in_progress"})
+	if err != nil || bTotal != 1 || len(bInProg) != 1 || bInProg[0].ID != "bk-1" {
+		t.Fatalf("book in_progress filter mismatch: total=%d len=%d err=%v", bTotal, len(bInProg), err)
+	}
+	bFin, bTotal, err := st.ListBooks(ctx, BookFilter{Username: "admin", ProgressFilter: "finished"})
+	if err != nil || bTotal != 1 || len(bFin) != 1 || bFin[0].ID != "bk-2" {
+		t.Fatalf("book finished filter mismatch: total=%d len=%d err=%v", bTotal, len(bFin), err)
+	}
+	bUnst, bTotal, err := st.ListBooks(ctx, BookFilter{Username: "admin", ProgressFilter: "unstarted"})
+	if err != nil || bTotal != 1 || len(bUnst) != 1 || bUnst[0].ID != "bk-3" {
+		t.Fatalf("book unstarted filter mismatch: total=%d len=%d err=%v", bTotal, len(bUnst), err)
+	}
+	bSkip, bTotal, err := st.ListBooks(ctx, BookFilter{Username: "admin", SkipCount: true})
+	if err != nil || bTotal != 0 || len(bSkip) != 3 {
+		t.Fatalf("book SkipCount mismatch: total=%d len=%d err=%v", bTotal, len(bSkip), err)
+	}
+}
+
+func TestExplainQueryPlansUseIndexes(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	explain := func(query string, args ...any) string {
+		rows, err := st.reader().QueryContext(ctx, "EXPLAIN QUERY PLAN "+query, args...)
+		if err != nil {
+			t.Fatalf("EXPLAIN QUERY PLAN failed for %q: %v", query, err)
+		}
+		defer rows.Close()
+		var details []string
+		for rows.Next() {
+			var id, parent, notUsed int
+			var detail string
+			if err := rows.Scan(&id, &parent, &notUsed, &detail); err != nil {
+				t.Fatalf("scan explain: %v", err)
+			}
+			details = append(details, detail)
+		}
+		return strings.Join(details, " | ")
+	}
+
+	checks := []struct {
+		name      string
+		query     string
+		args      []any
+		wantIndex string
+	}{
+		{
+			name:      "active podcast downloads",
+			query:     `SELECT podcast_id, COUNT(*) FROM podcast_episodes WHERE podcast_id = ? AND download_status IN ('downloading', 'queued', 'failed') GROUP BY podcast_id`,
+			args:      []any{"pod-1"},
+			wantIndex: "idx_podcast_episodes_active_dl",
+		},
+		{
+			name:      "in-progress books",
+			query:     `SELECT * FROM playback_progress WHERE username = ? AND is_finished = 0 AND (total_position_sec > 0 OR finish_count > 0) ORDER BY last_played_at DESC LIMIT 20`,
+			args:      []any{"admin"},
+			wantIndex: "idx_progress_user_inprog",
+		},
+		{
+			name:      "active books by created_at",
+			query:     `SELECT id, title FROM books WHERE status = 'active' ORDER BY created_at DESC, title ASC LIMIT 50 OFFSET 0`,
+			args:      nil,
+			wantIndex: "idx_books_status_created",
+		},
+	}
+	for _, tc := range checks {
+		plan := explain(tc.query, tc.args...)
+		if !strings.Contains(plan, tc.wantIndex) {
+			t.Errorf("%s: expected plan to use %s, got: %s", tc.name, tc.wantIndex, plan)
+		}
+	}
+}
+
+func TestConcurrentReadWriteStress(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	book := Book{ID: "bk-stress", Title: "并发测试", RelDir: "bk-stress"}
+	eps := make([]Episode, 0, 10)
+	for i := 1; i <= 10; i++ {
+		eps = append(eps, Episode{
+			ID:          fmt.Sprintf("ep-s-%d", i),
+			Title:       fmt.Sprintf("Ep %d", i),
+			FileName:    fmt.Sprintf("%02d.mp3", i),
+			RelPath:     fmt.Sprintf("bk-stress/%02d.mp3", i),
+			Duration:    300,
+			Suffix:      "mp3",
+			ContentType: "audio/mpeg",
+		})
+	}
+	if err := st.UpsertBookWithEpisodes(ctx, book, eps); err != nil {
+		t.Fatalf("UpsertBookWithEpisodes: %v", err)
+	}
+	pod := &Podcast{ID: "pod-stress", FeedURL: "https://example.com/stress.xml", Title: "Stress Pod"}
+	if err := st.UpsertPodcast(ctx, pod); err != nil {
+		t.Fatalf("UpsertPodcast: %v", err)
+	}
+	podEps := []PodcastEpisode{
+		{ID: "pep-s-1", GUID: "sg-1", Title: "S1", AudioURL: "https://example.com/s1.mp3", PublishedAt: time.Now().Unix(), Duration: 600},
+	}
+	if _, err := st.UpsertPodcastEpisodes(ctx, pod.ID, podEps); err != nil {
+		t.Fatalf("UpsertPodcastEpisodes: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, 64)
+
+	for g := 0; g < 6; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 40; i++ {
+				if _, _, err := st.ListBooks(ctx, BookFilter{Username: "admin", Limit: 20}); err != nil {
+					errCh <- err
+					return
+				}
+				if _, err := st.GetRuntimeSettings(ctx); err != nil {
+					errCh <- err
+					return
+				}
+				if _, err := st.GetUserByUsername(ctx, "admin"); err != nil {
+					errCh <- err
+					return
+				}
+				if _, _, err := st.ListPodcastEpisodes(ctx, pod.ID, "admin", PodcastEpisodeQuery{Limit: 20}); err != nil {
+					errCh <- err
+					return
+				}
+				if _, err := st.GetStats(ctx, "admin"); err != nil {
+					errCh <- err
+					return
+				}
+			}
+		}()
+	}
+
+	for g := 0; g < 3; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 25; i++ {
+				pos := float64((i%200)+id)
+				if _, err := st.UpsertProgressWithResult(ctx, ProgressUpdateInput{
+					Username:           "admin",
+					BookID:             book.ID,
+					EpisodeID:          "ep-s-1",
+					EpisodePositionSec: &pos,
+					DeviceID:           fmt.Sprintf("dev-%d", id),
+				}); err != nil {
+					errCh <- err
+					return
+				}
+				if _, err := st.UpsertPodcastProgressWithResult(ctx, PodcastProgressUpdateInput{
+					Username:    "admin",
+					EpisodeID:   "pep-s-1",
+					PositionSec: pos,
+					DurationSec: 600,
+					DeviceID:    fmt.Sprintf("dev-%d", id),
+				}); err != nil {
+					errCh <- err
+					return
+				}
+				if _, err := st.UpsertPodcastEpisodes(ctx, pod.ID, podEps); err != nil {
+					errCh <- err
+					return
+				}
+			}
+		}(g)
+	}
+
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent read/write error: %v", err)
 	}
 }

@@ -105,15 +105,20 @@ func (s *Server) handlePodcastLibraryPersonalized(w http.ResponseWriter, r *http
 
 	inProgEps, _ := s.DB.ListInProgressPodcastEpisodes(r.Context(), u.Username, 12)
 	latestEps, _, _ := s.DB.ListLatestPodcastEpisodes(r.Context(), u.Username, db.PodcastLatestFilter{
-		Filter: "unplayed",
-		Limit:  12,
+		Filter:    "unplayed",
+		Limit:     12,
+		SkipCount: true,
 	})
 	recentPods, _ := s.DB.ListPodcasts(r.Context(), db.PodcastFilter{Sort: "added"})
+	podCache := make(map[string]*db.Podcast, len(recentPods))
+	for i := range recentPods {
+		pCopy := recentPods[i]
+		podCache[pCopy.ID] = &pCopy
+	}
 	if len(recentPods) > 12 {
 		recentPods = recentPods[:12]
 	}
 
-	podCache := make(map[string]*db.Podcast)
 	getPodcast := func(podcastID string) *db.Podcast {
 		if p, ok := podCache[podcastID]; ok {
 			return p
@@ -202,9 +207,10 @@ func (s *Server) handleLibraryRecentEpisodes(w http.ResponseWriter, r *http.Requ
 
 	u := auth.UserFromContext(r.Context())
 	eps, _, err := s.DB.ListLatestPodcastEpisodes(r.Context(), u.Username, db.PodcastLatestFilter{
-		Filter: "all",
-		Offset: page * limit,
-		Limit:  limit,
+		Filter:    "all",
+		Offset:    page * limit,
+		Limit:     limit,
+		SkipCount: true,
 	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -263,7 +269,7 @@ func (s *Server) handlePlayPodcastEpisode(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	pr, _ := s.DB.GetPodcastProgress(r.Context(), u.Username, epID)
+	pr := ep.Progress
 	currentTime := 0.0
 	if pr != nil {
 		currentTime = pr.PositionSec
@@ -328,12 +334,11 @@ func (s *Server) handleGetPodcastProgress(w http.ResponseWriter, r *http.Request
 		http.NotFound(w, r)
 		return
 	}
-	pr, err := s.DB.GetPodcastProgress(r.Context(), u.Username, epID)
-	if err != nil || pr == nil {
+	if ep.Progress == nil {
 		http.NotFound(w, r)
 		return
 	}
-	writeJSON(w, http.StatusOK, buildABSPodcastProgress(*pr))
+	writeJSON(w, http.StatusOK, buildABSPodcastProgress(*ep.Progress))
 }
 
 func (s *Server) handlePatchPodcastProgress(w http.ResponseWriter, r *http.Request) {

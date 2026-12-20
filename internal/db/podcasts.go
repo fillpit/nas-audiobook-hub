@@ -15,6 +15,11 @@ const podcastColumns = `id, feed_url, title, author, description, link, language
 	skip_intro_sec, skip_outro_sec, etag, last_modified, last_fetched_at, last_episode_at,
 	last_error, episode_count, downloaded_count, total_size, created_at, updated_at`
 
+const podcastColumnsAliased = `p.id, p.feed_url, p.title, p.author, p.description, p.link, p.language, p.category, p.explicit,
+	p.image_url, p.cover_art_id, p.rel_dir, p.auto_download, p.auto_download_limit, p.retention_count,
+	p.skip_intro_sec, p.skip_outro_sec, p.etag, p.last_modified, p.last_fetched_at, p.last_episode_at,
+	p.last_error, p.episode_count, p.downloaded_count, p.total_size, p.created_at, p.updated_at`
+
 func scanPodcast(scanner interface{ Scan(dest ...any) error }) (Podcast, error) {
 	var p Podcast
 	var explicitInt, autoDlInt int
@@ -168,30 +173,138 @@ func (s *Store) UpsertPodcast(ctx context.Context, p *Podcast) error {
 }
 
 func (s *Store) GetPodcastByID(ctx context.Context, id string) (*Podcast, error) {
-	row := s.DB.QueryRowContext(ctx, `SELECT `+podcastColumns+` FROM podcasts WHERE id = ?`, id)
-	p, err := scanPodcast(row)
+	var p Podcast
+	var explicitInt, autoDlInt int
+	err := s.reader().QueryRowContext(ctx, `
+		SELECT `+podcastColumnsAliased+`,
+			COALESCE(dc.downloading_cnt, 0),
+			COALESCE(dc.queued_cnt, 0),
+			COALESCE(dc.failed_cnt, 0)
+		FROM podcasts p
+		LEFT JOIN (
+			SELECT podcast_id,
+				SUM(CASE WHEN download_status = 'downloading' THEN 1 ELSE 0 END) AS downloading_cnt,
+				SUM(CASE WHEN download_status = 'queued' THEN 1 ELSE 0 END) AS queued_cnt,
+				SUM(CASE WHEN download_status = 'failed' THEN 1 ELSE 0 END) AS failed_cnt
+			FROM podcast_episodes
+			WHERE podcast_id = ? AND download_status IN ('downloading', 'queued', 'failed')
+			GROUP BY podcast_id
+		) dc ON dc.podcast_id = p.id
+		WHERE p.id = ?`, id, id,
+	).Scan(
+		&p.ID, &p.FeedURL, &p.Title, &p.Author, &p.Description, &p.Link, &p.Language, &p.Category, &explicitInt,
+		&p.ImageURL, &p.CoverArtID, &p.RelDir, &autoDlInt, &p.AutoDownloadLimit, &p.RetentionCount,
+		&p.SkipIntroSec, &p.SkipOutroSec, &p.ETag, &p.LastModified, &p.LastFetchedAt, &p.LastEpisodeAt,
+		&p.LastError, &p.EpisodeCount, &p.DownloadedCount, &p.TotalSize, &p.CreatedAt, &p.UpdatedAt,
+		&p.DownloadingCount, &p.QueuedCount, &p.FailedCount,
+	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	err = s.DB.QueryRowContext(ctx, `
-		SELECT
+	p.Explicit = explicitInt == 1
+	p.AutoDownload = autoDlInt == 1
+	return &p, nil
+}
+
+// GetPodcastsByIDs fetches multiple podcasts and their active download counts in bulk.
+func (s *Store) GetPodcastsByIDs(ctx context.Context, ids []string) (map[string]Podcast, error) {
+	result := make(map[string]Podcast)
+	seen := make(map[string]struct{}, len(ids))
+	unique := make([]string, 0, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return result, nil
+	}
+
+	placeholders := make([]string, len(unique))
+	args := make([]any, len(unique))
+	for i, id := range unique {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+	inClause := strings.Join(placeholders, ",")
+
+	rows, err := s.reader().QueryContext(ctx,
+		`SELECT `+podcastColumns+` FROM podcasts WHERE id IN (`+inClause+`)`,
+		args...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	matchedIDs := make([]string, 0, len(unique))
+	for rows.Next() {
+		p, scanErr := scanPodcast(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		result[p.ID] = p
+		matchedIDs = append(matchedIDs, p.ID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(matchedIDs) == 0 {
+		return result, nil
+	}
+
+	cPlaceholders := make([]string, len(matchedIDs))
+	cArgs := make([]any, len(matchedIDs))
+	for i, id := range matchedIDs {
+		cPlaceholders[i] = "?"
+		cArgs[i] = id
+	}
+	cRows, err := s.reader().QueryContext(ctx, `
+		SELECT podcast_id,
 			COALESCE(SUM(CASE WHEN download_status = 'downloading' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN download_status = 'queued' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN download_status = 'failed' THEN 1 ELSE 0 END), 0)
 		FROM podcast_episodes
-		WHERE podcast_id = ? AND download_status IN ('downloading', 'queued', 'failed')`, id,
-	).Scan(&p.DownloadingCount, &p.QueuedCount, &p.FailedCount)
+		WHERE podcast_id IN (`+strings.Join(cPlaceholders, ",")+`)
+			AND download_status IN ('downloading', 'queued', 'failed')
+		GROUP BY podcast_id`,
+		cArgs...,
+	)
 	if err != nil {
 		return nil, err
 	}
-	return &p, nil
+	defer cRows.Close()
+
+	for cRows.Next() {
+		var podID string
+		var dl, q, fl int
+		if err := cRows.Scan(&podID, &dl, &q, &fl); err != nil {
+			return nil, err
+		}
+		if p, ok := result[podID]; ok {
+			p.DownloadingCount = dl
+			p.QueuedCount = q
+			p.FailedCount = fl
+			result[podID] = p
+		}
+	}
+	if err := cRows.Err(); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 func (s *Store) GetPodcastByFeedURL(ctx context.Context, feedURL string) (*Podcast, error) {
-	row := s.DB.QueryRowContext(ctx, `SELECT `+podcastColumns+` FROM podcasts WHERE feed_url = ?`, strings.TrimSpace(feedURL))
+	row := s.reader().QueryRowContext(ctx, `SELECT `+podcastColumns+` FROM podcasts WHERE feed_url = ?`, strings.TrimSpace(feedURL))
 	p, err := scanPodcast(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -225,7 +338,7 @@ func (s *Store) ListPodcasts(ctx context.Context, f PodcastFilter) ([]Podcast, e
 		orderBy = "created_at DESC"
 	}
 
-	rows, err := s.DB.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT `+podcastColumns+` FROM podcasts`+whereSQL+` ORDER BY `+orderBy,
 		args...,
 	)
@@ -255,7 +368,7 @@ func (s *Store) populatePodcastDownloadCounts(ctx context.Context, pods []Podcas
 	if len(pods) == 0 {
 		return nil
 	}
-	rows, err := s.DB.QueryContext(ctx, `
+	rows, err := s.reader().QueryContext(ctx, `
 		SELECT podcast_id,
 			COALESCE(SUM(CASE WHEN download_status = 'downloading' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN download_status = 'queued' THEN 1 ELSE 0 END), 0),
@@ -339,29 +452,19 @@ func (s *Store) UpdatePodcastFetchState(ctx context.Context, id, etag, lastModif
 }
 
 func (s *Store) RecalcPodcastStats(ctx context.Context, podcastID string) error {
-	var (
-		epCount   int
-		dlCount   int
-		totalSize int64
-		lastEpAt  int64
-	)
-	err := s.DB.QueryRowContext(ctx, `
-		SELECT
-			COUNT(*),
-			COALESCE(SUM(CASE WHEN download_status = 'downloaded' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN download_status = 'downloaded' THEN size ELSE 0 END), 0),
-			COALESCE(MAX(published_at), 0)
-		FROM podcast_episodes
-		WHERE podcast_id = ?`, podcastID,
-	).Scan(&epCount, &dlCount, &totalSize, &lastEpAt)
-	if err != nil {
-		return err
-	}
-	_, err = s.DB.ExecContext(ctx, `
+	_, err := s.DB.ExecContext(ctx, `
 		UPDATE podcasts
-		SET episode_count = ?, downloaded_count = ?, total_size = ?, last_episode_at = ?, updated_at = ?
+		SET (episode_count, downloaded_count, total_size, last_episode_at) = (
+			SELECT
+				COUNT(*),
+				COALESCE(SUM(CASE WHEN download_status = 'downloaded' THEN 1 ELSE 0 END), 0),
+				COALESCE(SUM(CASE WHEN download_status = 'downloaded' THEN size ELSE 0 END), 0),
+				COALESCE(MAX(published_at), 0)
+			FROM podcast_episodes
+			WHERE podcast_id = ?
+		), updated_at = ?
 		WHERE id = ?`,
-		epCount, dlCount, totalSize, lastEpAt, time.Now().Unix(), podcastID,
+		podcastID, time.Now().Unix(), podcastID,
 	)
 	return err
 }
@@ -372,12 +475,18 @@ func (s *Store) DeletePodcast(ctx context.Context, id string) error {
 }
 
 // UpsertPodcastEpisodes inserts new episodes and updates metadata of existing episodes
-// WITHOUT overwriting local file fields or deleting historical episodes missing from the feed.
+// WITHOUT overwriting local file fields, deleting historical episodes, or rewriting unchanged rows.
 func (s *Store) UpsertPodcastEpisodes(ctx context.Context, podcastID string, eps []PodcastEpisode) ([]string, error) {
 	now := time.Now().Unix()
 
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	existingMap := make(map[string]string)
-	rows, err := s.DB.QueryContext(ctx, `SELECT guid, id FROM podcast_episodes WHERE podcast_id = ?`, podcastID)
+	rows, err := tx.QueryContext(ctx, `SELECT guid, id FROM podcast_episodes WHERE podcast_id = ?`, podcastID)
 	if err != nil {
 		return nil, err
 	}
@@ -395,11 +504,15 @@ func (s *Store) UpsertPodcastEpisodes(ctx context.Context, podcastID string, eps
 	}
 	_ = rows.Close()
 
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
+	var insertStmt, updateStmt *sql.Stmt
+	defer func() {
+		if insertStmt != nil {
+			_ = insertStmt.Close()
+		}
+		if updateStmt != nil {
+			_ = updateStmt.Close()
+		}
+	}()
 
 	var newIDs []string
 	seenGUID := make(map[string]bool, len(eps))
@@ -413,6 +526,19 @@ func (s *Store) UpsertPodcastEpisodes(ctx context.Context, podcastID string, eps
 		epID := existingMap[guid]
 		isNew := epID == ""
 		if isNew {
+			if insertStmt == nil {
+				insertStmt, err = tx.PrepareContext(ctx, `
+					INSERT INTO podcast_episodes (
+						id, podcast_id, guid, title, subtitle, summary, description_html, link,
+						audio_url, image_url, published_at, duration, season, episode_num, episode_type,
+						explicit, enclosure_type, enclosure_length, download_status, download_error, downloaded_at,
+						file_name, rel_path, size, bit_rate, sample_rate, channels, suffix, content_type,
+						created_at, updated_at
+					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+				if err != nil {
+					return nil, err
+				}
+			}
 			epID = ep.ID
 			if epID == "" {
 				epID = StableID("pep", podcastID+"|"+guid)
@@ -425,14 +551,7 @@ func (s *Store) UpsertPodcastEpisodes(ctx context.Context, podcastID string, eps
 			if createdAt == 0 {
 				createdAt = now
 			}
-			_, err = tx.ExecContext(ctx, `
-				INSERT INTO podcast_episodes (
-					id, podcast_id, guid, title, subtitle, summary, description_html, link,
-					audio_url, image_url, published_at, duration, season, episode_num, episode_type,
-					explicit, enclosure_type, enclosure_length, download_status, download_error, downloaded_at,
-					file_name, rel_path, size, bit_rate, sample_rate, channels, suffix, content_type,
-					created_at, updated_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			_, err = insertStmt.ExecContext(ctx,
 				epID, podcastID, guid, ep.Title, ep.Subtitle, ep.Summary, ep.DescriptionHTML, ep.Link,
 				ep.AudioURL, ep.ImageURL, ep.PublishedAt, ep.Duration, ep.Season, ep.EpisodeNum, ep.EpisodeType,
 				boolToInt(ep.Explicit), ep.EnclosureType, ep.EnclosureLength, dlStatus, ep.DownloadError, ep.DownloadedAt,
@@ -444,35 +563,67 @@ func (s *Store) UpsertPodcastEpisodes(ctx context.Context, podcastID string, eps
 			}
 			newIDs = append(newIDs, epID)
 		} else {
-			_, err = tx.ExecContext(ctx, `
-				UPDATE podcast_episodes
-				SET title = ?,
-					subtitle = ?,
-					summary = ?,
-					description_html = ?,
-					link = ?,
-					audio_url = CASE WHEN ? != '' THEN ? ELSE audio_url END,
-					image_url = CASE WHEN ? != '' THEN ? ELSE image_url END,
-					published_at = CASE WHEN ? > 0 THEN ? ELSE published_at END,
-					duration = CASE WHEN download_status != 'downloaded' AND duration = 0 AND ? > 0 THEN ? ELSE duration END,
-					season = ?,
-					episode_num = ?,
-					episode_type = ?,
-					explicit = ?,
-					enclosure_type = CASE WHEN ? != '' THEN ? ELSE enclosure_type END,
-					enclosure_length = CASE WHEN ? > 0 THEN ? ELSE enclosure_length END,
-					updated_at = ?
-				WHERE id = ?`,
+			if updateStmt == nil {
+				updateStmt, err = tx.PrepareContext(ctx, `
+					UPDATE podcast_episodes
+					SET title = ?,
+						subtitle = ?,
+						summary = ?,
+						description_html = ?,
+						link = ?,
+						audio_url = CASE WHEN ? != '' THEN ? ELSE audio_url END,
+						image_url = CASE WHEN ? != '' THEN ? ELSE image_url END,
+						published_at = CASE WHEN ? > 0 THEN ? ELSE published_at END,
+						duration = CASE WHEN download_status != 'downloaded' AND duration = 0 AND ? > 0 THEN ? ELSE duration END,
+						season = ?,
+						episode_num = ?,
+						episode_type = ?,
+						explicit = ?,
+						enclosure_type = CASE WHEN ? != '' THEN ? ELSE enclosure_type END,
+						enclosure_length = CASE WHEN ? > 0 THEN ? ELSE enclosure_length END,
+						updated_at = ?
+					WHERE id = ? AND (
+						title != ? OR
+						subtitle != ? OR
+						summary != ? OR
+						description_html != ? OR
+						link != ? OR
+						(? != '' AND audio_url != ?) OR
+						(? != '' AND image_url != ?) OR
+						(? > 0 AND published_at != ?) OR
+						(download_status != 'downloaded' AND duration = 0 AND ? > 0) OR
+						season != ? OR
+						episode_num != ? OR
+						episode_type != ? OR
+						explicit != ? OR
+						(? != '' AND enclosure_type != ?) OR
+						(? > 0 AND enclosure_length != ?)
+					)`)
+				if err != nil {
+					return nil, err
+				}
+			}
+			explicitInt := boolToInt(ep.Explicit)
+			_, err = updateStmt.ExecContext(ctx,
 				ep.Title, ep.Subtitle, ep.Summary, ep.DescriptionHTML, ep.Link,
 				ep.AudioURL, ep.AudioURL,
 				ep.ImageURL, ep.ImageURL,
 				ep.PublishedAt, ep.PublishedAt,
 				ep.Duration, ep.Duration,
 				ep.Season, ep.EpisodeNum, ep.EpisodeType,
-				boolToInt(ep.Explicit),
+				explicitInt,
 				ep.EnclosureType, ep.EnclosureType,
 				ep.EnclosureLength, ep.EnclosureLength,
 				now, epID,
+				ep.Title, ep.Subtitle, ep.Summary, ep.DescriptionHTML, ep.Link,
+				ep.AudioURL, ep.AudioURL,
+				ep.ImageURL, ep.ImageURL,
+				ep.PublishedAt, ep.PublishedAt,
+				ep.Duration,
+				ep.Season, ep.EpisodeNum, ep.EpisodeType,
+				explicitInt,
+				ep.EnclosureType, ep.EnclosureType,
+				ep.EnclosureLength, ep.EnclosureLength,
 			)
 			if err != nil {
 				return nil, err
@@ -498,7 +649,7 @@ func (s *Store) GetPodcastEpisodeByID(ctx context.Context, id, username string) 
 		LEFT JOIN podcast_progress pp ON pp.episode_id = pe.id AND pp.username = ?
 		LEFT JOIN podcast_episode_ai ai ON ai.episode_id = pe.id
 		WHERE pe.id = ?`
-	row := s.DB.QueryRowContext(ctx, query, username, id)
+	row := s.reader().QueryRowContext(ctx, query, username, id)
 	ep, err := scanPodcastEpisodeWithMeta(row, true)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -511,34 +662,55 @@ func (s *Store) GetPodcastEpisodeByID(ctx context.Context, id, username string) 
 
 func (s *Store) ListPodcastEpisodes(ctx context.Context, podcastID, username string, q PodcastEpisodeQuery) ([]PodcastEpisode, int, error) {
 	where := []string{"pe.podcast_id = ?"}
-	args := []any{username, podcastID}
+	filterArgs := []any{podcastID}
 
 	if kw := strings.TrimSpace(q.Query); kw != "" {
 		like := "%" + kw + "%"
 		where = append(where, `(pe.title LIKE ? OR pe.summary LIKE ?)`)
-		args = append(args, like, like)
+		filterArgs = append(filterArgs, like, like)
 	}
 
+	joinProgressForCount := false
+	innerJoinProgress := false
 	switch q.Status {
 	case "downloaded":
 		where = append(where, `pe.download_status = 'downloaded'`)
 	case "failed":
 		where = append(where, `pe.download_status = 'failed'`)
 	case "unplayed":
+		joinProgressForCount = true
 		where = append(where, `(pp.episode_id IS NULL OR (pp.is_finished = 0 AND pp.position_sec <= 0))`)
 	case "in_progress":
+		joinProgressForCount = true
+		innerJoinProgress = true
 		where = append(where, `(pp.is_finished = 0 AND pp.position_sec > 0)`)
 	case "finished":
+		joinProgressForCount = true
+		innerJoinProgress = true
 		where = append(where, `pp.is_finished = 1`)
 	}
 
 	whereSQL := " WHERE " + strings.Join(where, " AND ")
 
 	var total int
-	countSQL := `SELECT COUNT(*) FROM podcast_episodes pe
-		LEFT JOIN podcast_progress pp ON pp.episode_id = pe.id AND pp.username = ?` + whereSQL
-	if err := s.DB.QueryRowContext(ctx, countSQL, args...).Scan(&total); err != nil {
-		return nil, 0, err
+	if !q.SkipCount {
+		var countSQL string
+		var countArgs []any
+		if joinProgressForCount {
+			joinKw := "LEFT JOIN"
+			if innerJoinProgress {
+				joinKw = "INNER JOIN"
+			}
+			countSQL = `SELECT COUNT(*) FROM podcast_episodes pe
+				` + joinKw + ` podcast_progress pp ON pp.episode_id = pe.id AND pp.username = ?` + whereSQL
+			countArgs = append([]any{username}, filterArgs...)
+		} else {
+			countSQL = `SELECT COUNT(*) FROM podcast_episodes pe` + whereSQL
+			countArgs = filterArgs
+		}
+		if err := s.reader().QueryRowContext(ctx, countSQL, countArgs...).Scan(&total); err != nil {
+			return nil, 0, err
+		}
 	}
 
 	orderDir := "DESC"
@@ -557,6 +729,10 @@ func (s *Store) ListPodcastEpisodes(ctx context.Context, podcastID, username str
 		offset = 0
 	}
 
+	listJoinKw := "LEFT JOIN"
+	if innerJoinProgress {
+		listJoinKw = "INNER JOIN"
+	}
 	listSQL := `SELECT ` + podcastEpisodeSelectCols + `,
 		p.title, p.author, p.cover_art_id,
 		pp.username, pp.podcast_id, pp.episode_id, pp.position_sec, pp.duration_sec,
@@ -565,13 +741,16 @@ func (s *Store) ListPodcastEpisodes(ctx context.Context, podcastID, username str
 		ai.transcript_status, ai.summary_status, ai.translation_status
 		FROM podcast_episodes pe
 		JOIN podcasts p ON p.id = pe.podcast_id
-		LEFT JOIN podcast_progress pp ON pp.episode_id = pe.id AND pp.username = ?
+		` + listJoinKw + ` podcast_progress pp ON pp.episode_id = pe.id AND pp.username = ?
 		LEFT JOIN podcast_episode_ai ai ON ai.episode_id = pe.id` +
 		whereSQL +
 		fmt.Sprintf(` ORDER BY pe.published_at %s, pe.created_at %s LIMIT ? OFFSET ?`, orderDir, orderDir)
 
-	listArgs := append(append([]any{}, args...), limit, offset)
-	rows, err := s.DB.QueryContext(ctx, listSQL, listArgs...)
+	listArgs := make([]any, 0, len(filterArgs)+3)
+	listArgs = append(listArgs, username)
+	listArgs = append(listArgs, filterArgs...)
+	listArgs = append(listArgs, limit, offset)
+	rows, err := s.reader().QueryContext(ctx, listSQL, listArgs...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -590,21 +769,31 @@ func (s *Store) ListPodcastEpisodes(ctx context.Context, podcastID, username str
 
 func (s *Store) ListLatestPodcastEpisodes(ctx context.Context, username string, f PodcastLatestFilter) ([]PodcastEpisode, int, error) {
 	where := []string{"1=1"}
-	args := []any{username}
+	joinProgressForCount := false
 
 	switch f.Filter {
 	case "downloaded":
 		where = append(where, `pe.download_status = 'downloaded'`)
 	case "unplayed":
+		joinProgressForCount = true
 		where = append(where, `(pp.episode_id IS NULL OR pp.is_finished = 0)`)
 	}
 
 	whereSQL := " WHERE " + strings.Join(where, " AND ")
 	var total int
-	countSQL := `SELECT COUNT(*) FROM podcast_episodes pe
-		LEFT JOIN podcast_progress pp ON pp.episode_id = pe.id AND pp.username = ?` + whereSQL
-	if err := s.DB.QueryRowContext(ctx, countSQL, args...).Scan(&total); err != nil {
-		return nil, 0, err
+	if !f.SkipCount {
+		var countSQL string
+		var countArgs []any
+		if joinProgressForCount {
+			countSQL = `SELECT COUNT(*) FROM podcast_episodes pe
+				LEFT JOIN podcast_progress pp ON pp.episode_id = pe.id AND pp.username = ?` + whereSQL
+			countArgs = []any{username}
+		} else {
+			countSQL = `SELECT COUNT(*) FROM podcast_episodes pe` + whereSQL
+		}
+		if err := s.reader().QueryRowContext(ctx, countSQL, countArgs...).Scan(&total); err != nil {
+			return nil, 0, err
+		}
 	}
 
 	limit := f.Limit
@@ -632,7 +821,7 @@ func (s *Store) ListLatestPodcastEpisodes(ctx context.Context, username string, 
 		whereSQL +
 		` ORDER BY pe.published_at DESC, pe.created_at DESC LIMIT ? OFFSET ?`
 
-	rows, err := s.DB.QueryContext(ctx, listSQL, append(args, limit, offset)...)
+	rows, err := s.reader().QueryContext(ctx, listSQL, username, limit, offset)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -666,7 +855,7 @@ func (s *Store) ListInProgressPodcastEpisodes(ctx context.Context, username stri
 		WHERE pp.username = ? AND pp.is_finished = 0 AND pp.position_sec > 0
 		ORDER BY pp.last_played_at DESC
 		LIMIT ?`
-	rows, err := s.DB.QueryContext(ctx, query, username, limit)
+	rows, err := s.reader().QueryContext(ctx, query, username, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -751,7 +940,7 @@ func (s *Store) ListPodcastEpisodesByStatus(ctx context.Context, statuses ...str
 		placeholders[i] = "?"
 		args[i] = st
 	}
-	rows, err := s.DB.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT `+strings.ReplaceAll(podcastEpisodeSelectCols, "pe.", "")+`
 		FROM podcast_episodes WHERE download_status IN (`+strings.Join(placeholders, ",")+`)
 		ORDER BY published_at DESC`,
@@ -783,7 +972,7 @@ func (s *Store) ListUndownloadedEpisodeIDs(ctx context.Context, podcastID string
 		query += ` LIMIT ?`
 		args = append(args, limit)
 	}
-	rows, err := s.DB.QueryContext(ctx, query, args...)
+	rows, err := s.reader().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -812,7 +1001,7 @@ func (s *Store) ResetStaleDownloadingEpisodes(ctx context.Context) (int64, error
 }
 
 func (s *Store) ListDownloadedEpisodesForRetention(ctx context.Context, podcastID string) ([]PodcastEpisode, error) {
-	rows, err := s.DB.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT `+strings.ReplaceAll(podcastEpisodeSelectCols, "pe.", "")+`
 		FROM podcast_episodes
 		WHERE podcast_id = ? AND download_status = 'downloaded'
@@ -835,10 +1024,10 @@ func (s *Store) ListDownloadedEpisodesForRetention(ctx context.Context, podcastI
 	return res, rows.Err()
 }
 
-func (s *Store) GetPodcastProgress(ctx context.Context, username, episodeID string) (*PodcastProgress, error) {
+func getPodcastProgressWithQueryer(ctx context.Context, q queryer, username, episodeID string) (*PodcastProgress, error) {
 	var p PodcastProgress
 	var isFin int
-	err := s.DB.QueryRowContext(ctx, `
+	err := q.QueryRowContext(ctx, `
 		SELECT username, podcast_id, episode_id, position_sec, duration_sec,
 			progress_ratio, playback_speed, is_finished, last_played_at, updated_at,
 			updated_at_ms, client_updated_at_ms, device_id
@@ -861,8 +1050,12 @@ func (s *Store) GetPodcastProgress(ctx context.Context, username, episodeID stri
 	return &p, nil
 }
 
+func (s *Store) GetPodcastProgress(ctx context.Context, username, episodeID string) (*PodcastProgress, error) {
+	return getPodcastProgressWithQueryer(ctx, s.reader(), username, episodeID)
+}
+
 func (s *Store) ListPodcastProgressByUser(ctx context.Context, username string) ([]PodcastProgress, error) {
-	rows, err := s.DB.QueryContext(ctx, `
+	rows, err := s.reader().QueryContext(ctx, `
 		SELECT username, podcast_id, episode_id, position_sec, duration_sec,
 			progress_ratio, playback_speed, is_finished, last_played_at, updated_at,
 			updated_at_ms, client_updated_at_ms, device_id
@@ -926,9 +1119,15 @@ func (s *Store) UpsertPodcastProgress(ctx context.Context, username, episodeID s
 }
 
 func (s *Store) UpsertPodcastProgressWithResult(ctx context.Context, in PodcastProgressUpdateInput) (PodcastProgressWriteResult, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return PodcastProgressWriteResult{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	var podcastID string
 	var epDur int
-	err := s.DB.QueryRowContext(ctx, `SELECT podcast_id, duration FROM podcast_episodes WHERE id = ?`, in.EpisodeID).Scan(&podcastID, &epDur)
+	err = tx.QueryRowContext(ctx, `SELECT podcast_id, duration FROM podcast_episodes WHERE id = ?`, in.EpisodeID).Scan(&podcastID, &epDur)
 	if errors.Is(err, sql.ErrNoRows) {
 		return PodcastProgressWriteResult{}, sql.ErrNoRows
 	}
@@ -936,7 +1135,7 @@ func (s *Store) UpsertPodcastProgressWithResult(ctx context.Context, in PodcastP
 		return PodcastProgressWriteResult{}, err
 	}
 
-	existing, err := s.GetPodcastProgress(ctx, in.Username, in.EpisodeID)
+	existing, err := getPodcastProgressWithQueryer(ctx, tx, in.Username, in.EpisodeID)
 	if err != nil {
 		return PodcastProgressWriteResult{}, err
 	}
@@ -1010,7 +1209,7 @@ func (s *Store) UpsertPodcastProgressWithResult(ctx context.Context, in PodcastP
 		p.DeviceID = in.DeviceID
 	}
 
-	_, err = s.DB.ExecContext(ctx, `
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO podcast_progress (
 			username, podcast_id, episode_id, position_sec, duration_sec,
 			progress_ratio, playback_speed, is_finished, last_played_at, updated_at,
@@ -1034,6 +1233,9 @@ func (s *Store) UpsertPodcastProgressWithResult(ctx context.Context, in PodcastP
 	if err != nil {
 		return PodcastProgressWriteResult{}, err
 	}
+	if err := tx.Commit(); err != nil {
+		return PodcastProgressWriteResult{}, err
+	}
 	return PodcastProgressWriteResult{Progress: &p, Applied: true, Stale: false}, nil
 }
 
@@ -1045,7 +1247,7 @@ func (s *Store) MarkOlderPodcastEpisodesFinished(ctx context.Context, username, 
 		return 0, nil
 	}
 
-	rows, err := s.DB.QueryContext(ctx, `
+	rows, err := s.reader().QueryContext(ctx, `
 		SELECT id, duration
 		FROM podcast_episodes
 		WHERE podcast_id = ?

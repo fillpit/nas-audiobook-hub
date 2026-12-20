@@ -93,10 +93,36 @@ func resolveEpisodeIndex(episodes []Episode, episodeID string) int {
 	return 0
 }
 
-func (s *Store) GetProgress(ctx context.Context, username, bookID string) (*PlaybackProgress, error) {
+type queryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func queryEpisodeSpans(ctx context.Context, q queryer, bookID string) ([]Episode, error) {
+	rows, err := q.QueryContext(ctx,
+		`SELECT id, index_num, duration, start_offset FROM episodes WHERE book_id = ? ORDER BY index_num ASC`,
+		bookID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	eps := make([]Episode, 0)
+	for rows.Next() {
+		var ep Episode
+		if err := rows.Scan(&ep.ID, &ep.IndexNum, &ep.Duration, &ep.StartOffset); err != nil {
+			return nil, err
+		}
+		eps = append(eps, ep)
+	}
+	return eps, rows.Err()
+}
+
+func getProgressWithQueryer(ctx context.Context, q queryer, username, bookID string) (*PlaybackProgress, error) {
 	var p PlaybackProgress
 	var isFin int
-	err := s.DB.QueryRowContext(ctx, `
+	err := q.QueryRowContext(ctx, `
 		SELECT p.username, p.book_id, p.current_episode_id, COALESCE(e.index_num, 0),
 			p.episode_position_sec, p.total_position_sec,
 			p.progress_ratio, p.playback_speed, p.is_finished, p.finish_count, p.last_played_at, p.updated_at,
@@ -123,6 +149,10 @@ func (s *Store) GetProgress(ctx context.Context, username, bookID string) (*Play
 	return &p, nil
 }
 
+func (s *Store) GetProgress(ctx context.Context, username, bookID string) (*PlaybackProgress, error) {
+	return getProgressWithQueryer(ctx, s.reader(), username, bookID)
+}
+
 type ProgressUpdateInput struct {
 	Username           string
 	BookID             string
@@ -138,9 +168,10 @@ type ProgressUpdateInput struct {
 }
 
 type ProgressWriteResult struct {
-	Progress PlaybackProgress
-	Applied  bool
-	Stale    bool
+	Progress          PlaybackProgress
+	BookTotalDuration int
+	Applied           bool
+	Stale             bool
 }
 
 // UpsertProgress normalizes episode/book positions and persists playback progress.
@@ -149,20 +180,20 @@ func (s *Store) UpsertProgress(ctx context.Context, in ProgressUpdateInput) (Pla
 	return res.Progress, err
 }
 
-// UpsertProgressWithResult normalizes episode/book positions, guards against stale overwrites, and persists progress.
+// UpsertProgressWithResult normalizes episode/book positions, guards against stale overwrites, and persists progress atomically.
 func (s *Store) UpsertProgressWithResult(ctx context.Context, in ProgressUpdateInput) (ProgressWriteResult, error) {
-	book, err := s.GetBookByID(ctx, in.BookID)
+	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return ProgressWriteResult{}, err
 	}
-	if book == nil {
-		return ProgressWriteResult{}, sql.ErrNoRows
-	}
-	eps, _, err := s.ListEpisodes(ctx, in.BookID, EpisodeQuery{Order: "asc"})
-	if err != nil {
+	defer func() { _ = tx.Rollback() }()
+
+	var bookTotalDuration int
+	if err := tx.QueryRowContext(ctx, `SELECT total_duration FROM books WHERE id = ?`, in.BookID).Scan(&bookTotalDuration); err != nil {
 		return ProgressWriteResult{}, err
 	}
-	existing, err := s.GetProgress(ctx, in.Username, in.BookID)
+
+	existing, err := getProgressWithQueryer(ctx, tx, in.Username, in.BookID)
 	if err != nil {
 		return ProgressWriteResult{}, err
 	}
@@ -171,9 +202,10 @@ func (s *Store) UpsertProgressWithResult(ctx context.Context, in ProgressUpdateI
 		existingMs := effectiveProgressTimestampMs(existing.ClientUpdatedAtMs, existing.UpdatedAtMs, existing.UpdatedAt)
 		if existingMs > 0 && *in.ClientUpdatedAtMs+staleToleranceMs < existingMs {
 			return ProgressWriteResult{
-				Progress: *existing,
-				Applied:  false,
-				Stale:    true,
+				Progress:          *existing,
+				BookTotalDuration: bookTotalDuration,
+				Applied:           false,
+				Stale:             true,
 			}, nil
 		}
 	}
@@ -197,26 +229,75 @@ func (s *Store) UpsertProgressWithResult(ctx context.Context, in ProgressUpdateI
 	}
 
 	hasPos := (in.EpisodeID != "" && in.EpisodePositionSec != nil) || in.TotalPositionSec != nil || in.EpisodeID != ""
+	var epSpans []Episode
+	spansLoaded := false
+	loadSpans := func() ([]Episode, error) {
+		if !spansLoaded {
+			var spanErr error
+			epSpans, spanErr = queryEpisodeSpans(ctx, tx, in.BookID)
+			if spanErr != nil {
+				return nil, spanErr
+			}
+			spansLoaded = true
+		}
+		return epSpans, nil
+	}
+
 	if in.EpisodeID != "" && in.EpisodePositionSec != nil {
 		p.CurrentEpisodeID = in.EpisodeID
 		p.EpisodePositionSec = math.Max(0, *in.EpisodePositionSec)
-		p.TotalPositionSec = ComputeTotalSec(eps, in.EpisodeID, p.EpisodePositionSec)
+		var idx, dur, startOffset int
+		qErr := tx.QueryRowContext(ctx,
+			`SELECT index_num, duration, start_offset FROM episodes WHERE id = ? AND book_id = ?`,
+			in.EpisodeID, in.BookID,
+		).Scan(&idx, &dur, &startOffset)
+		if errors.Is(qErr, sql.ErrNoRows) {
+			p.TotalPositionSec = p.EpisodePositionSec
+			p.CurrentEpisodeIndex = 0
+		} else if qErr != nil {
+			return ProgressWriteResult{}, qErr
+		} else {
+			posForTotal := p.EpisodePositionSec
+			if dur > 0 && posForTotal > float64(dur) {
+				posForTotal = float64(dur)
+			}
+			p.TotalPositionSec = float64(startOffset) + posForTotal
+			p.CurrentEpisodeIndex = idx
+		}
 	} else if in.TotalPositionSec != nil {
+		eps, spanErr := loadSpans()
+		if spanErr != nil {
+			return ProgressWriteResult{}, spanErr
+		}
 		p.TotalPositionSec = math.Max(0, *in.TotalPositionSec)
 		epID, epPos := ResolvePositionFromTotalSec(eps, p.TotalPositionSec)
 		p.CurrentEpisodeID = epID
 		p.EpisodePositionSec = epPos
+		p.CurrentEpisodeIndex = resolveEpisodeIndex(eps, p.CurrentEpisodeID)
 	} else if in.EpisodeID != "" {
 		p.CurrentEpisodeID = in.EpisodeID
 		p.EpisodePositionSec = 0
-		p.TotalPositionSec = ComputeTotalSec(eps, in.EpisodeID, 0)
+		var idx, startOffset int
+		qErr := tx.QueryRowContext(ctx,
+			`SELECT index_num, start_offset FROM episodes WHERE id = ? AND book_id = ?`,
+			in.EpisodeID, in.BookID,
+		).Scan(&idx, &startOffset)
+		if errors.Is(qErr, sql.ErrNoRows) {
+			p.TotalPositionSec = 0
+			p.CurrentEpisodeIndex = 0
+		} else if qErr != nil {
+			return ProgressWriteResult{}, qErr
+		} else {
+			p.TotalPositionSec = float64(startOffset)
+			p.CurrentEpisodeIndex = idx
+		}
 	}
 
-	if book.TotalDuration > 0 {
-		if p.TotalPositionSec > float64(book.TotalDuration) {
-			p.TotalPositionSec = float64(book.TotalDuration)
+	if bookTotalDuration > 0 {
+		if p.TotalPositionSec > float64(bookTotalDuration) {
+			p.TotalPositionSec = float64(bookTotalDuration)
 		}
-		p.ProgressRatio = math.Min(1.0, math.Max(0.0, p.TotalPositionSec/float64(book.TotalDuration)))
+		p.ProgressRatio = math.Min(1.0, math.Max(0.0, p.TotalPositionSec/float64(bookTotalDuration)))
 	}
 
 	if in.IsFinished != nil {
@@ -228,12 +309,28 @@ func (s *Store) UpsertProgressWithResult(ctx context.Context, in ProgressUpdateI
 				p.FinishCount = 1
 			}
 			p.ProgressRatio = 1.0
-			if book.TotalDuration > 0 && p.TotalPositionSec == 0 {
-				p.TotalPositionSec = float64(book.TotalDuration)
-				if len(eps) > 0 && p.CurrentEpisodeID == "" {
-					lastEp := eps[len(eps)-1]
-					p.CurrentEpisodeID = lastEp.ID
-					p.EpisodePositionSec = float64(lastEp.Duration)
+			if bookTotalDuration > 0 && p.TotalPositionSec == 0 {
+				p.TotalPositionSec = float64(bookTotalDuration)
+				if p.CurrentEpisodeID == "" {
+					if spansLoaded {
+						if len(epSpans) > 0 {
+							lastEp := epSpans[len(epSpans)-1]
+							p.CurrentEpisodeID = lastEp.ID
+							p.EpisodePositionSec = float64(lastEp.Duration)
+							p.CurrentEpisodeIndex = lastEp.IndexNum
+						}
+					} else {
+						var lastID string
+						var lastIdx, lastDur int
+						if lErr := tx.QueryRowContext(ctx,
+							`SELECT id, index_num, duration FROM episodes WHERE book_id = ? ORDER BY index_num DESC LIMIT 1`,
+							in.BookID,
+						).Scan(&lastID, &lastIdx, &lastDur); lErr == nil {
+							p.CurrentEpisodeID = lastID
+							p.EpisodePositionSec = float64(lastDur)
+							p.CurrentEpisodeIndex = lastIdx
+						}
+					}
 				}
 			}
 		} else {
@@ -244,22 +341,33 @@ func (s *Store) UpsertProgressWithResult(ctx context.Context, in ProgressUpdateI
 				p.ProgressRatio = 0
 				p.TotalPositionSec = 0
 				p.EpisodePositionSec = 0
-				if len(eps) > 0 {
-					p.CurrentEpisodeID = eps[0].ID
+				if spansLoaded {
+					if len(epSpans) > 0 {
+						p.CurrentEpisodeID = epSpans[0].ID
+						p.CurrentEpisodeIndex = epSpans[0].IndexNum
+					}
+				} else {
+					var firstID string
+					var firstIdx int
+					if fErr := tx.QueryRowContext(ctx,
+						`SELECT id, index_num FROM episodes WHERE book_id = ? ORDER BY index_num ASC LIMIT 1`,
+						in.BookID,
+					).Scan(&firstID, &firstIdx); fErr == nil {
+						p.CurrentEpisodeID = firstID
+						p.CurrentEpisodeIndex = firstIdx
+					}
 				}
 			}
 		}
 	} else if wasFinished && hasPos {
 		// Auto-clear sticky is_finished when re-listening at a non-end position.
-		if book.TotalDuration <= 0 || p.TotalPositionSec < math.Max(0, float64(book.TotalDuration)-15) {
+		if bookTotalDuration <= 0 || p.TotalPositionSec < math.Max(0, float64(bookTotalDuration)-15) {
 			p.IsFinished = false
 			if p.FinishCount < 1 {
 				p.FinishCount = 1
 			}
 		}
 	}
-
-	p.CurrentEpisodeIndex = resolveEpisodeIndex(eps, p.CurrentEpisodeID)
 
 	nowMs := time.Now().UnixMilli()
 	now := nowMs / 1000
@@ -276,7 +384,7 @@ func (s *Store) UpsertProgressWithResult(ctx context.Context, in ProgressUpdateI
 		isFin = 1
 	}
 
-	_, err = s.DB.ExecContext(ctx, `
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO playback_progress (
 			username, book_id, current_episode_id, episode_position_sec, total_position_sec,
 			progress_ratio, playback_speed, is_finished, finish_count, last_played_at, updated_at,
@@ -302,12 +410,15 @@ func (s *Store) UpsertProgressWithResult(ctx context.Context, in ProgressUpdateI
 	if err != nil {
 		return ProgressWriteResult{}, err
 	}
-	return ProgressWriteResult{Progress: p, Applied: true, Stale: false}, nil
+	if err := tx.Commit(); err != nil {
+		return ProgressWriteResult{}, err
+	}
+	return ProgressWriteResult{Progress: p, BookTotalDuration: bookTotalDuration, Applied: true, Stale: false}, nil
 }
 
 // ListPlayedEpisodeIDs returns played episode IDs for a user and book ordered by episode index.
 func (s *Store) ListPlayedEpisodeIDs(ctx context.Context, username, bookID string) ([]string, error) {
-	rows, err := s.DB.QueryContext(ctx, `
+	rows, err := s.reader().QueryContext(ctx, `
 		SELECT ep.episode_id
 		FROM episode_played ep
 		INNER JOIN episodes e ON e.id = ep.episode_id
@@ -356,7 +467,7 @@ func (s *Store) SetEpisodesPlayed(ctx context.Context, username, bookID string, 
 		placeholders[i] = "?"
 		args = append(args, id)
 	}
-	validRows, err := s.DB.QueryContext(ctx,
+	validRows, err := s.reader().QueryContext(ctx,
 		fmt.Sprintf(`SELECT id FROM episodes WHERE book_id = ? AND id IN (%s)`, strings.Join(placeholders, ",")),
 		args...,
 	)
@@ -389,21 +500,27 @@ func (s *Store) SetEpisodesPlayed(ctx context.Context, username, bookID string, 
 	defer func() { _ = tx.Rollback() }()
 
 	now := time.Now().Unix()
+	var stmt *sql.Stmt
+	if played {
+		stmt, err = tx.PrepareContext(ctx, `
+			INSERT INTO episode_played (username, book_id, episode_id, played_at)
+			VALUES (?, ?, ?, ?)
+			ON CONFLICT(username, book_id, episode_id) DO UPDATE SET played_at=excluded.played_at`)
+	} else {
+		stmt, err = tx.PrepareContext(ctx, `DELETE FROM episode_played WHERE username = ? AND book_id = ? AND episode_id = ?`)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer stmt.Close()
+
 	for _, epID := range validIDs {
 		if played {
-			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO episode_played (username, book_id, episode_id, played_at)
-				VALUES (?, ?, ?, ?)
-				ON CONFLICT(username, book_id, episode_id) DO UPDATE SET played_at=excluded.played_at`,
-				username, bookID, epID, now,
-			); err != nil {
+			if _, err := stmt.ExecContext(ctx, username, bookID, epID, now); err != nil {
 				return nil, err
 			}
 		} else {
-			if _, err := tx.ExecContext(ctx, `
-				DELETE FROM episode_played WHERE username = ? AND book_id = ? AND episode_id = ?`,
-				username, bookID, epID,
-			); err != nil {
+			if _, err := stmt.ExecContext(ctx, username, bookID, epID); err != nil {
 				return nil, err
 			}
 		}
@@ -451,18 +568,24 @@ func (s *Store) ResetPlayedEpisodes(ctx context.Context, username, bookID string
 
 // StartBookRelisten begins a formal re-listen round: resets position to episode 1 @ 0s, clears played episodes, and preserves finishCount.
 func (s *Store) StartBookRelisten(ctx context.Context, username, bookID, deviceID string, clientUpdatedAtMs *int64) (PlaybackProgress, error) {
-	book, err := s.GetBookByID(ctx, bookID)
+	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return PlaybackProgress{}, err
 	}
-	if book == nil {
-		return PlaybackProgress{}, sql.ErrNoRows
-	}
-	eps, _, err := s.ListEpisodes(ctx, bookID, EpisodeQuery{Order: "asc"})
-	if err != nil {
+	defer func() { _ = tx.Rollback() }()
+
+	var exists int
+	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM books WHERE id = ?`, bookID).Scan(&exists); err != nil {
 		return PlaybackProgress{}, err
 	}
-	existing, err := s.GetProgress(ctx, username, bookID)
+
+	var firstEpID string
+	var firstEpIdx int
+	if fErr := tx.QueryRowContext(ctx, `SELECT id, index_num FROM episodes WHERE book_id = ? ORDER BY index_num ASC LIMIT 1`, bookID).Scan(&firstEpID, &firstEpIdx); fErr != nil && !errors.Is(fErr, sql.ErrNoRows) {
+		return PlaybackProgress{}, fErr
+	}
+
+	existing, err := getProgressWithQueryer(ctx, tx, username, bookID)
 	if err != nil {
 		return PlaybackProgress{}, err
 	}
@@ -477,13 +600,6 @@ func (s *Store) StartBookRelisten(ctx context.Context, username, bookID, deviceI
 		if existing.PlaybackSpeed >= 0.5 && existing.PlaybackSpeed <= 3.5 {
 			speed = existing.PlaybackSpeed
 		}
-	}
-
-	firstEpID := ""
-	firstEpIdx := 0
-	if len(eps) > 0 {
-		firstEpID = eps[0].ID
-		firstEpIdx = eps[0].IndexNum
 	}
 
 	nowMs := time.Now().UnixMilli()
@@ -505,12 +621,6 @@ func (s *Store) StartBookRelisten(ctx context.Context, username, bookID, deviceI
 		ClientUpdatedAtMs:   clampClientTimestampMs(clientUpdatedAtMs, nowMs),
 		DeviceID:            deviceID,
 	}
-
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return PlaybackProgress{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
 
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO playback_progress (
@@ -554,7 +664,7 @@ type BookProgressItem struct {
 }
 
 func (s *Store) ListBookProgressByUser(ctx context.Context, username string) ([]BookProgressItem, error) {
-	rows, err := s.DB.QueryContext(ctx, `
+	rows, err := s.reader().QueryContext(ctx, `
 		SELECT p.book_id, b.total_duration,
 			p.username, p.current_episode_id, COALESCE(e.index_num, 0),
 			p.episode_position_sec, p.total_position_sec,
@@ -596,7 +706,7 @@ func (s *Store) ListBookProgressByUser(ctx context.Context, username string) ([]
 }
 
 func (s *Store) ListAllBookmarksByUser(ctx context.Context, username string) ([]Bookmark, error) {
-	rows, err := s.DB.QueryContext(ctx, `
+	rows, err := s.reader().QueryContext(ctx, `
 		SELECT bm.id, bm.username, bm.book_id, bm.episode_id, bm.position_sec, bm.total_position_sec, bm.title, bm.created_at
 		FROM bookmarks bm
 		INNER JOIN books b ON b.id = bm.book_id
@@ -620,7 +730,7 @@ func (s *Store) ListAllBookmarksByUser(ctx context.Context, username string) ([]
 }
 
 func (s *Store) ListBookmarks(ctx context.Context, username, bookID string) ([]Bookmark, error) {
-	rows, err := s.DB.QueryContext(ctx, `
+	rows, err := s.reader().QueryContext(ctx, `
 		SELECT id, username, book_id, episode_id, position_sec, total_position_sec, title, created_at
 		FROM bookmarks WHERE username = ? AND book_id = ? ORDER BY total_position_sec ASC, created_at DESC`,
 		username, bookID,
@@ -645,11 +755,31 @@ func (s *Store) CreateBookmark(ctx context.Context, bm Bookmark) (Bookmark, erro
 	if bm.CreatedAt == 0 {
 		bm.CreatedAt = time.Now().Unix()
 	}
-	eps, _, err := s.ListEpisodes(ctx, bm.BookID, EpisodeQuery{Order: "asc"})
-	if err == nil && len(eps) > 0 {
-		if bm.EpisodeID != "" && bm.TotalPositionSec <= 0 {
-			bm.TotalPositionSec = ComputeTotalSec(eps, bm.EpisodeID, bm.PositionSec)
-		} else if bm.EpisodeID == "" && bm.TotalPositionSec >= 0 {
+	if bm.EpisodeID != "" && bm.TotalPositionSec <= 0 {
+		var dur, startOffset int
+		err := s.reader().QueryRowContext(ctx,
+			`SELECT duration, start_offset FROM episodes WHERE id = ? AND book_id = ?`,
+			bm.EpisodeID, bm.BookID,
+		).Scan(&dur, &startOffset)
+		if err == nil {
+			pos := bm.PositionSec
+			if pos < 0 {
+				pos = 0
+			}
+			if dur > 0 && pos > float64(dur) {
+				pos = float64(dur)
+			}
+			bm.TotalPositionSec = float64(startOffset) + pos
+		} else if errors.Is(err, sql.ErrNoRows) {
+			pos := bm.PositionSec
+			if pos < 0 {
+				pos = 0
+			}
+			bm.TotalPositionSec = pos
+		}
+	} else if bm.EpisodeID == "" && bm.TotalPositionSec >= 0 {
+		eps, err := queryEpisodeSpans(ctx, s.reader(), bm.BookID)
+		if err == nil && len(eps) > 0 {
 			epID, epPos := ResolvePositionFromTotalSec(eps, bm.TotalPositionSec)
 			bm.EpisodeID = epID
 			bm.PositionSec = epPos
@@ -658,7 +788,7 @@ func (s *Store) CreateBookmark(ctx context.Context, bm Bookmark) (Bookmark, erro
 	if bm.ID == "" {
 		bm.ID = StableID("bm", bm.Username+"|"+bm.BookID+"|"+bm.EpisodeID+"|"+time.Now().Format(time.RFC3339Nano))
 	}
-	_, err = s.DB.ExecContext(ctx, `
+	_, err := s.DB.ExecContext(ctx, `
 		INSERT INTO bookmarks (id, username, book_id, episode_id, position_sec, total_position_sec, title, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		bm.ID, bm.Username, bm.BookID, bm.EpisodeID, bm.PositionSec, bm.TotalPositionSec, bm.Title, bm.CreatedAt,

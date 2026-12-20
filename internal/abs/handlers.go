@@ -414,7 +414,7 @@ func (s *Server) handleLibraryPersonalized(w http.ResponseWriter, r *http.Reques
 	}
 	u := auth.UserFromContext(r.Context())
 	inProg, _ := s.DB.ListInProgressBooks(r.Context(), u.Username, 12)
-	recent, _, _ := s.DB.ListBooks(r.Context(), db.BookFilter{Limit: 12, Sort: "recent", Username: u.Username})
+	recent, _, _ := s.DB.ListBooks(r.Context(), db.BookFilter{Limit: 12, Sort: "recent", Username: u.Username, SkipCount: true})
 
 	progEntities := make([]map[string]any, 0, len(inProg))
 	for _, b := range inProg {
@@ -452,9 +452,10 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 	u := auth.UserFromContext(r.Context())
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 	books, _, _ := s.DB.ListBooks(r.Context(), db.BookFilter{
-		Query:    query,
-		Limit:    30,
-		Username: u.Username,
+		Query:     query,
+		Limit:     30,
+		Username:  u.Username,
+		SkipCount: true,
 	})
 	bookResults := make([]map[string]any, 0, len(books))
 	for _, b := range books {
@@ -520,8 +521,9 @@ func (s *Server) handleGetItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	eps, _, _ := s.DB.ListPodcastEpisodes(r.Context(), id, u.Username, db.PodcastEpisodeQuery{
-		Order: "desc",
-		Limit: 5000,
+		Order:     "desc",
+		Limit:     5000,
+		SkipCount: true,
 	})
 	writeJSON(w, http.StatusOK, s.buildABSPodcastLibraryItem(*pod, eps, true))
 }
@@ -781,18 +783,18 @@ func (s *Server) handleMeItemsInProgress(w http.ResponseWriter, r *http.Request)
 	for _, b := range books {
 		items = append(items, s.buildABSLibraryItem(b, nil, false))
 	}
-	if podEps, err := s.DB.ListInProgressPodcastEpisodes(r.Context(), u.Username, 25); err == nil {
-		podCache := make(map[string]*db.Podcast)
+	if podEps, err := s.DB.ListInProgressPodcastEpisodes(r.Context(), u.Username, 25); err == nil && len(podEps) > 0 {
+		podIDs := make([]string, 0, len(podEps))
 		for _, ep := range podEps {
-			pod, cached := podCache[ep.PodcastID]
-			if !cached {
-				pod, _ = s.DB.GetPodcastByID(r.Context(), ep.PodcastID)
-				podCache[ep.PodcastID] = pod
-			}
-			if pod == nil {
+			podIDs = append(podIDs, ep.PodcastID)
+		}
+		podMap, _ := s.DB.GetPodcastsByIDs(r.Context(), podIDs)
+		for _, ep := range podEps {
+			pod, ok := podMap[ep.PodcastID]
+			if !ok {
 				continue
 			}
-			item := s.buildABSPodcastLibraryItem(*pod, nil, false)
+			item := s.buildABSPodcastLibraryItem(pod, nil, false)
 			item["recentEpisode"] = s.buildABSPodcastEpisode(ep, 0)
 			items = append(items, item)
 		}
@@ -853,12 +855,7 @@ func (s *Server) handlePatchProgress(w http.ResponseWriter, r *http.Request) {
 	if res.Applied && s.SyncHub != nil {
 		s.SyncHub.Publish(u.Username, syncbus.BookEvent(res.Progress))
 	}
-	book, _ := s.DB.GetBookByID(r.Context(), id)
-	if book == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "applied": res.Applied, "stale": res.Stale})
-		return
-	}
-	payload := buildABSProgress(*book, res.Progress)
+	payload := buildABSProgress(db.Book{ID: id, TotalDuration: res.BookTotalDuration}, res.Progress)
 	payload["applied"] = res.Applied
 	payload["stale"] = res.Stale
 	writeJSON(w, http.StatusOK, payload)

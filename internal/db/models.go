@@ -159,6 +159,7 @@ type BookFilter struct {
 	Offset         int
 	Limit          int
 	Username       string
+	SkipCount      bool
 }
 
 type EpisodeQuery struct {
@@ -311,15 +312,17 @@ type PodcastFilter struct {
 }
 
 type PodcastEpisodeQuery struct {
-	Query  string
-	Status string // "all" | "downloaded" | "unplayed" | "in_progress" | "finished"
-	Order  string // "desc" | "asc"
-	Offset int
-	Limit  int
+	Query     string
+	Status    string // "all" | "downloaded" | "unplayed" | "in_progress" | "finished"
+	Order     string // "desc" | "asc"
+	Offset    int
+	Limit     int
+	SkipCount bool
 }
 
 type PodcastLatestFilter struct {
-	Filter string // "all" | "unplayed" | "downloaded"
-	Offset int
-	Limit  int
+	Filter    string // "all" | "unplayed" | "downloaded"
+	Offset    int
+	Limit     int
+	SkipCount bool
 }

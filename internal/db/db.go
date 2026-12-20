@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"nas-audiobook-hub/internal/config"
@@ -18,29 +20,88 @@ import (
 )
 
 // Store wraps SQLite persistence and helper operations.
+// DB is the single writer connection; readDB is a concurrent read-only pool in WAL mode.
 type Store struct {
 	DB                  *sql.DB
+	readDB              *sql.DB
 	Key                 []byte
 	defaultDownloadDirs []string
 	defaultTransferMode string
+
+	cacheMu    sync.RWMutex
+	rtSettings *config.RuntimeSettings
+	aiSettings *config.AISettings
+	userCache  map[string]User
 }
 
-// Open initializes SQLite with WAL mode, runs migrations, and ensures default admin & runtime settings exist.
+func (s *Store) reader() *sql.DB {
+	if s.readDB != nil {
+		return s.readDB
+	}
+	return s.DB
+}
+
+func isMemoryDB(dbPath string) bool {
+	low := strings.ToLower(strings.TrimSpace(dbPath))
+	return low == ":memory:" || strings.HasPrefix(low, "file::memory:") || strings.Contains(low, "mode=memory")
+}
+
+func buildSQLiteDSN(dbPath string, readOnly bool) string {
+	sep := "?"
+	if strings.Contains(dbPath, "?") {
+		sep = "&"
+	}
+	if readOnly {
+		return dbPath + sep +
+			"_busy_timeout=10000" +
+			"&_foreign_keys=1" +
+			"&_pragma=temp_store(MEMORY)" +
+			"&_pragma=cache_size(-8000)" +
+			"&_pragma=mmap_size(67108864)" +
+			"&_query_only=1"
+	}
+	return dbPath + sep +
+		"_busy_timeout=10000" +
+		"&_journal_mode=WAL" +
+		"&_synchronous=NORMAL" +
+		"&_foreign_keys=1" +
+		"&_txlock=immediate" +
+		"&_pragma=temp_store(MEMORY)" +
+		"&_pragma=cache_size(-16000)" +
+		"&_pragma=mmap_size(67108864)" +
+		"&_pragma=wal_autocheckpoint(1000)"
+}
+
+func cloneRuntimeSettings(st config.RuntimeSettings) config.RuntimeSettings {
+	out := st
+	if st.DownloadDirs != nil {
+		out.DownloadDirs = append([]string(nil), st.DownloadDirs...)
+	}
+	if st.ScraperSources != nil {
+		out.ScraperSources = append([]string(nil), st.ScraperSources...)
+	}
+	return out
+}
+
+// Open initializes SQLite with WAL mode, runs migrations, opens a concurrent read-only pool,
+// and ensures default admin & runtime settings exist.
 func Open(dbPath string, secretKey []byte, cfg config.Config) (*Store, error) {
-	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)", dbPath)
-	sqlDB, err := sql.Open("sqlite", dsn)
+	writerDSN := buildSQLiteDSN(dbPath, false)
+	sqlDB, err := sql.Open("sqlite", writerDSN)
 	if err != nil {
 		return nil, err
 	}
-	// Keep single writer/connection to avoid SQLITE_BUSY under concurrent scraping & API calls.
+	// Keep single writer connection to serialize writes and avoid SQLITE_BUSY under concurrent tasks.
 	sqlDB.SetMaxOpenConns(1)
 	sqlDB.SetMaxIdleConns(1)
+	sqlDB.SetConnMaxLifetime(0)
 
 	s := &Store{
 		DB:                  sqlDB,
 		Key:                 secretKey,
 		defaultDownloadDirs: cfg.DefaultDownloadDirs(),
 		defaultTransferMode: cfg.DefaultTransferMode(),
+		userCache:           make(map[string]User),
 	}
 	if err := s.migrate(context.Background()); err != nil {
 		_ = sqlDB.Close()
@@ -50,11 +111,48 @@ func Open(dbPath string, secretKey []byte, cfg config.Config) (*Store, error) {
 		_ = sqlDB.Close()
 		return nil, err
 	}
+
+	if isMemoryDB(dbPath) {
+		s.readDB = sqlDB
+	} else {
+		readDB, err := sql.Open("sqlite", buildSQLiteDSN(dbPath, true))
+		if err != nil {
+			_ = sqlDB.Close()
+			return nil, err
+		}
+		maxReaders := runtime.NumCPU()
+		if maxReaders < 4 {
+			maxReaders = 4
+		} else if maxReaders > 8 {
+			maxReaders = 8
+		}
+		readDB.SetMaxOpenConns(maxReaders)
+		readDB.SetMaxIdleConns(maxReaders)
+		readDB.SetConnMaxIdleTime(5 * time.Minute)
+		readDB.SetConnMaxLifetime(0)
+		if err := readDB.PingContext(context.Background()); err != nil {
+			_ = readDB.Close()
+			_ = sqlDB.Close()
+			return nil, err
+		}
+		s.readDB = readDB
+	}
+
 	return s, nil
 }
 
 func (s *Store) Close() error {
-	return s.DB.Close()
+	if s.DB != nil {
+		_, _ = s.DB.Exec(`PRAGMA optimize`)
+	}
+	var readErr, writeErr error
+	if s.readDB != nil && s.readDB != s.DB {
+		readErr = s.readDB.Close()
+	}
+	if s.DB != nil {
+		writeErr = s.DB.Close()
+	}
+	return errors.Join(readErr, writeErr)
 }
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -324,6 +422,24 @@ func (s *Store) migrate(ctx context.Context) error {
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_podcast_episode_ai_podcast ON podcast_episode_ai(podcast_id);`,
 		`CREATE INDEX IF NOT EXISTS idx_podcast_episode_ai_status ON podcast_episode_ai(transcript_status, summary_status);`,
+		// Composite & partial indexes for hot list/filter/aggregate/cascade paths
+		`CREATE INDEX IF NOT EXISTS idx_books_status_created ON books(status, created_at DESC, title ASC);`,
+		`CREATE INDEX IF NOT EXISTS idx_books_status_trashed ON books(status, trashed_at DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_books_status_author ON books(status, author);`,
+		`CREATE INDEX IF NOT EXISTS idx_books_status_narrator ON books(status, narrator);`,
+		`CREATE INDEX IF NOT EXISTS idx_books_status_series ON books(status, series);`,
+		`CREATE INDEX IF NOT EXISTS idx_progress_book ON playback_progress(book_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_progress_user_updated ON playback_progress(username, updated_at DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_bookmarks_book ON bookmarks(book_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_processed_downloads_book ON processed_downloads(book_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_download_reviews_status_updated ON download_reviews(status, updated_at DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_podcast_episodes_active_dl ON podcast_episodes(podcast_id, download_status) WHERE download_status IN ('downloading', 'queued', 'failed');`,
+		`CREATE INDEX IF NOT EXISTS idx_podcast_episodes_pod_dl_pub ON podcast_episodes(podcast_id, download_status, published_at DESC, created_at DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_podcast_episodes_pub_created ON podcast_episodes(published_at DESC, created_at DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_podcast_episodes_dl_pub ON podcast_episodes(download_status, published_at DESC, created_at DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_podcast_progress_episode ON podcast_progress(episode_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_podcast_progress_user_updated ON podcast_progress(username, updated_at DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_podcast_progress_user_inprog ON podcast_progress(username, last_played_at DESC) WHERE is_finished = 0 AND position_sec > 0;`,
 	}
 
 	for _, stmt := range stmts {
@@ -337,6 +453,11 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.ensureProgressSyncColumns(ctx); err != nil {
 		return err
 	}
+	// Create partial index referencing finish_count after ensureProgressSyncColumns ensures the column exists.
+	if _, err := s.DB.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_progress_user_inprog ON playback_progress(username, last_played_at DESC) WHERE is_finished = 0 AND (total_position_sec > 0 OR finish_count > 0)`); err != nil {
+		return fmt.Errorf("create idx_progress_user_inprog failed: %w", err)
+	}
+	_, _ = s.DB.ExecContext(ctx, `PRAGMA optimize`)
 	return nil
 }
 
@@ -407,29 +528,6 @@ func (s *Store) ensureProgressSyncColumns(ctx context.Context) error {
 }
 
 func (s *Store) ensurePodcastEpisodeAIColumns(ctx context.Context) error {
-	rows, err := s.DB.QueryContext(ctx, `PRAGMA table_info(podcast_episode_ai)`)
-	if err != nil {
-		return fmt.Errorf("inspect podcast_episode_ai columns: %w", err)
-	}
-	existing := make(map[string]bool)
-	for rows.Next() {
-		var cid int
-		var name, colType string
-		var notNull int
-		var dflt sql.NullString
-		var pk int
-		if scanErr := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); scanErr != nil {
-			_ = rows.Close()
-			return scanErr
-		}
-		existing[strings.ToLower(strings.TrimSpace(name))] = true
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return err
-	}
-	_ = rows.Close()
-
 	addCols := []struct {
 		name string
 		ddl  string
@@ -441,14 +539,7 @@ func (s *Store) ensurePodcastEpisodeAIColumns(ctx context.Context) error {
 		{"translations_json", `ALTER TABLE podcast_episode_ai ADD COLUMN translations_json TEXT NOT NULL DEFAULT '{}'`},
 		{"translated_at", `ALTER TABLE podcast_episode_ai ADD COLUMN translated_at INTEGER NOT NULL DEFAULT 0`},
 	}
-	for _, col := range addCols {
-		if !existing[col.name] {
-			if _, err := s.DB.ExecContext(ctx, col.ddl); err != nil {
-				return fmt.Errorf("alter podcast_episode_ai add %s: %w", col.name, err)
-			}
-		}
-	}
-	return nil
+	return s.ensureTableColumns(ctx, "podcast_episode_ai", addCols)
 }
 
 func (s *Store) ensureDefaults(ctx context.Context, cfg config.Config) error {
@@ -497,12 +588,24 @@ func (s *Store) ensureDefaults(ctx context.Context, cfg config.Config) error {
 		"podcast_max_concurrent_downloads": fmt.Sprintf("%d", defaults.PodcastMaxConcurrentDownloads),
 		"podcast_proxy_url":                defaults.PodcastProxyURL,
 	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.PrepareContext(ctx, `INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
 	for k, v := range defaultMap {
-		if _, err := s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)`, k, v); err != nil {
+		if _, err := stmt.ExecContext(ctx, k, v); err != nil {
 			return err
 		}
 	}
-	return nil
+	return tx.Commit()
 }
 
 // StableID generates a deterministic short hex ID with a semantic prefix.
@@ -512,8 +615,16 @@ func StableID(prefix, key string) string {
 }
 
 func (s *Store) GetRuntimeSettings(ctx context.Context) (config.RuntimeSettings, error) {
+	s.cacheMu.RLock()
+	if s.rtSettings != nil {
+		cached := cloneRuntimeSettings(*s.rtSettings)
+		s.cacheMu.RUnlock()
+		return cached, nil
+	}
+	s.cacheMu.RUnlock()
+
 	res := config.DefaultRuntimeSettings()
-	rows, err := s.DB.QueryContext(ctx, `SELECT key, value FROM settings`)
+	rows, err := s.reader().QueryContext(ctx, `SELECT key, value FROM settings`)
 	if err != nil {
 		return res, err
 	}
@@ -601,6 +712,10 @@ func (s *Store) GetRuntimeSettings(ctx context.Context) (config.RuntimeSettings,
 	if !foundScraperSources {
 		res.ScraperSources = config.DefaultScraperSources()
 	}
+	stored := cloneRuntimeSettings(res)
+	s.cacheMu.Lock()
+	s.rtSettings = &stored
+	s.cacheMu.Unlock()
 	return res, nil
 }
 
@@ -650,18 +765,38 @@ func (s *Store) SaveRuntimeSettings(ctx context.Context, st config.RuntimeSettin
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
 	for k, v := range pairs {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, k, v); err != nil {
+		if _, err := stmt.ExecContext(ctx, k, v); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.cacheMu.Lock()
+	s.rtSettings = nil
+	s.cacheMu.Unlock()
+	return nil
 }
 
 func (s *Store) GetUserByUsername(ctx context.Context, username string) (*User, error) {
+	s.cacheMu.RLock()
+	if u, ok := s.userCache[username]; ok {
+		s.cacheMu.RUnlock()
+		uCopy := u
+		return &uCopy, nil
+	}
+	s.cacheMu.RUnlock()
+
 	var u User
 	var isAdmin int
-	err := s.DB.QueryRowContext(ctx,
+	err := s.reader().QueryRowContext(ctx,
 		`SELECT id, username, password_enc, is_admin, created_at FROM users WHERE username = ?`, username,
 	).Scan(&u.ID, &u.Username, &u.PasswordEnc, &isAdmin, &u.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -671,7 +806,14 @@ func (s *Store) GetUserByUsername(ctx context.Context, username string) (*User, 
 		return nil, err
 	}
 	u.IsAdmin = isAdmin == 1
-	return &u, nil
+	s.cacheMu.Lock()
+	if s.userCache == nil {
+		s.userCache = make(map[string]User)
+	}
+	s.userCache[username] = u
+	s.cacheMu.Unlock()
+	uCopy := u
+	return &uCopy, nil
 }
 
 func (s *Store) DecryptUserPassword(u *User) (string, error) {
@@ -683,8 +825,13 @@ func (s *Store) UpdateUserPassword(ctx context.Context, username, newPassword st
 	if err != nil {
 		return err
 	}
-	_, err = s.DB.ExecContext(ctx, `UPDATE users SET password_enc = ? WHERE username = ?`, enc, username)
-	return err
+	if _, err := s.DB.ExecContext(ctx, `UPDATE users SET password_enc = ? WHERE username = ?`, enc, username); err != nil {
+		return err
+	}
+	s.cacheMu.Lock()
+	delete(s.userCache, username)
+	s.cacheMu.Unlock()
+	return nil
 }
 
 func maxInt(a, b int) int {

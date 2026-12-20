@@ -14,10 +14,18 @@ import (
 	"nas-audiobook-hub/internal/crypto"
 )
 
-// GetAISettings loads persisted AI settings from SQLite, decrypting stored API keys.
+// GetAISettings loads persisted AI settings from SQLite (cached in memory), decrypting stored API keys.
 func (s *Store) GetAISettings(ctx context.Context) (config.AISettings, error) {
+	s.cacheMu.RLock()
+	if s.aiSettings != nil {
+		cached := *s.aiSettings
+		s.cacheMu.RUnlock()
+		return cached, nil
+	}
+	s.cacheMu.RUnlock()
+
 	res := config.DefaultAISettings()
-	rows, err := s.DB.QueryContext(ctx, `SELECT key, value FROM settings WHERE key LIKE 'ai_%'`)
+	rows, err := s.reader().QueryContext(ctx, `SELECT key, value FROM settings WHERE key LIKE 'ai_%'`)
 	if err != nil {
 		return res, err
 	}
@@ -96,6 +104,10 @@ func (s *Store) GetAISettings(ctx context.Context) (config.AISettings, error) {
 	if res.SummaryLanguage == "" {
 		res.SummaryLanguage = "zh-CN"
 	}
+	stored := res
+	s.cacheMu.Lock()
+	s.aiSettings = &stored
+	s.cacheMu.Unlock()
 	return res, nil
 }
 
@@ -165,16 +177,24 @@ func (s *Store) SaveAISettings(ctx context.Context, st config.AISettings) error 
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
 	for k, v := range pairs {
-		if _, err := tx.ExecContext(
-			ctx,
-			`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
-			k, v,
-		); err != nil {
+		if _, err := stmt.ExecContext(ctx, k, v); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.cacheMu.Lock()
+	s.aiSettings = nil
+	s.cacheMu.Unlock()
+	return nil
 }
 
 // GetPodcastEpisodeAI fetches persisted transcript and chapter summary data for a podcast episode.
@@ -188,7 +208,7 @@ func (s *Store) GetPodcastEpisodeAI(ctx context.Context, episodeID string) (*Pod
 		chaptersRaw     string
 		translationsRaw string
 	)
-	err := s.DB.QueryRowContext(ctx, `
+	err := s.reader().QueryRowContext(ctx, `
 		SELECT
 			episode_id, podcast_id, transcript_status, transcript_stage, transcript_error,
 			transcript_provider, transcript_model, transcript_language, transcript_duration_sec,
@@ -292,16 +312,6 @@ func (s *Store) SavePodcastEpisodeAITranscriptResult(
 		return err
 	}
 
-	var existingNamesRaw string
-	err = s.DB.QueryRowContext(ctx, `SELECT speaker_names_json FROM podcast_episode_ai WHERE episode_id = ?`, episodeID).Scan(&existingNamesRaw)
-	speakerNamesRaw := "{}"
-	if err == nil && strings.TrimSpace(existingNamesRaw) != "" {
-		var tmp map[string]string
-		if json.Unmarshal([]byte(existingNamesRaw), &tmp) == nil && tmp != nil {
-			speakerNamesRaw = existingNamesRaw
-		}
-	}
-
 	now := time.Now().Unix()
 	_, err = s.DB.ExecContext(ctx, `
 		INSERT INTO podcast_episode_ai (
@@ -309,7 +319,7 @@ func (s *Store) SavePodcastEpisodeAITranscriptResult(
 			transcript_provider, transcript_model, transcript_language, transcript_duration_sec,
 			has_diarization, speaker_count, speaker_names_json, segments_json, transcript_text, transcribed_at,
 			summary_status, created_at, updated_at
-		) VALUES (?, ?, 'completed', 'done', '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'none', ?, ?)
+		) VALUES (?, ?, 'completed', 'done', '', ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, 'none', ?, ?)
 		ON CONFLICT(episode_id) DO UPDATE SET
 			podcast_id=excluded.podcast_id,
 			transcript_status='completed',
@@ -321,7 +331,10 @@ func (s *Store) SavePodcastEpisodeAITranscriptResult(
 			transcript_duration_sec=excluded.transcript_duration_sec,
 			has_diarization=excluded.has_diarization,
 			speaker_count=excluded.speaker_count,
-			speaker_names_json=excluded.speaker_names_json,
+			speaker_names_json=CASE
+				WHEN podcast_episode_ai.speaker_names_json NOT IN ('', '{}') THEN podcast_episode_ai.speaker_names_json
+				ELSE excluded.speaker_names_json
+			END,
 			segments_json=excluded.segments_json,
 			transcript_text=excluded.transcript_text,
 			transcribed_at=excluded.transcribed_at,
@@ -333,7 +346,7 @@ func (s *Store) SavePodcastEpisodeAITranscriptResult(
 			translated_at=0,
 			updated_at=excluded.updated_at`,
 		episodeID, podcastID, provider, model, lang, durationSec,
-		boolToInt(hasDiarization), speakerCount, speakerNamesRaw, string(segBytes), plainText, now,
+		boolToInt(hasDiarization), speakerCount, string(segBytes), plainText, now,
 		now, now,
 	)
 	return err
@@ -492,29 +505,21 @@ func (s *Store) DeletePodcastEpisodeAI(ctx context.Context, episodeID string) er
 func (s *Store) ResetStalePodcastAIJobs(ctx context.Context) error {
 	now := time.Now().Unix()
 	msg := "服务重启，任务已中断，请重新触发"
-	if _, err := s.DB.ExecContext(ctx, `
+	_, err := s.DB.ExecContext(ctx, `
 		UPDATE podcast_episode_ai
-		SET transcript_status = 'failed', transcript_stage = '', transcript_error = ?, updated_at = ?
-		WHERE transcript_status IN ('queued', 'processing')`,
-		msg, now,
-	); err != nil {
-		return err
-	}
-	if _, err := s.DB.ExecContext(ctx, `
-		UPDATE podcast_episode_ai
-		SET summary_status = 'failed', summary_error = ?, updated_at = ?
-		WHERE summary_status IN ('queued', 'processing')`,
-		msg, now,
-	); err != nil {
-		return err
-	}
-	if _, err := s.DB.ExecContext(ctx, `
-		UPDATE podcast_episode_ai
-		SET translation_status = 'failed', translation_error = ?, updated_at = ?
-		WHERE translation_status IN ('queued', 'processing')`,
-		msg, now,
-	); err != nil {
-		return err
-	}
-	return nil
+		SET
+			transcript_status = CASE WHEN transcript_status IN ('queued', 'processing') THEN 'failed' ELSE transcript_status END,
+			transcript_stage  = CASE WHEN transcript_status IN ('queued', 'processing') THEN '' ELSE transcript_stage END,
+			transcript_error  = CASE WHEN transcript_status IN ('queued', 'processing') THEN ? ELSE transcript_error END,
+			summary_status    = CASE WHEN summary_status IN ('queued', 'processing') THEN 'failed' ELSE summary_status END,
+			summary_error     = CASE WHEN summary_status IN ('queued', 'processing') THEN ? ELSE summary_error END,
+			translation_status = CASE WHEN translation_status IN ('queued', 'processing') THEN 'failed' ELSE translation_status END,
+			translation_error  = CASE WHEN translation_status IN ('queued', 'processing') THEN ? ELSE translation_error END,
+			updated_at = ?
+		WHERE transcript_status IN ('queued', 'processing')
+			OR summary_status IN ('queued', 'processing')
+			OR translation_status IN ('queued', 'processing')`,
+		msg, msg, msg, now,
+	)
+	return err
 }

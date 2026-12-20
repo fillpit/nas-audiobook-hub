@@ -157,7 +157,7 @@ func (s *Store) UpsertBookWithEpisodes(ctx context.Context, book Book, episodes 
 }
 
 func (s *Store) GetBookByID(ctx context.Context, id string) (*Book, error) {
-	row := s.DB.QueryRowContext(ctx, `SELECT `+bookColumns+` FROM books b WHERE b.id = ?`, id)
+	row := s.reader().QueryRowContext(ctx, `SELECT `+bookColumns+` FROM books b WHERE b.id = ?`, id)
 	b, err := scanBook(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -169,7 +169,7 @@ func (s *Store) GetBookByID(ctx context.Context, id string) (*Book, error) {
 }
 
 func (s *Store) GetBookByRelDir(ctx context.Context, relDir string) (*Book, error) {
-	row := s.DB.QueryRowContext(ctx, `SELECT `+bookColumns+` FROM books b WHERE b.rel_dir = ?`, relDir)
+	row := s.reader().QueryRowContext(ctx, `SELECT `+bookColumns+` FROM books b WHERE b.rel_dir = ?`, relDir)
 	b, err := scanBook(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -215,32 +215,49 @@ func (s *Store) ListBooks(ctx context.Context, f BookFilter) ([]Book, int, error
 	}
 
 	joinProgress := false
+	innerJoinProgress := false
 	switch f.ProgressFilter {
 	case "in_progress":
 		joinProgress = true
-		where = append(where, `p.book_id IS NOT NULL AND p.is_finished = 0 AND (p.total_position_sec > 0 OR p.finish_count > 0)`)
+		innerJoinProgress = true
+		where = append(where, `p.is_finished = 0 AND (p.total_position_sec > 0 OR p.finish_count > 0)`)
 	case "finished":
 		joinProgress = true
-		where = append(where, `p.book_id IS NOT NULL AND p.is_finished = 1`)
+		innerJoinProgress = true
+		where = append(where, `p.is_finished = 1`)
 	case "unstarted":
 		joinProgress = true
 		where = append(where, `(p.book_id IS NULL OR (p.is_finished = 0 AND p.total_position_sec <= 0 AND p.finish_count = 0))`)
 	}
 
-	fromClause := `FROM books b`
-	if f.Username != "" {
-		fromClause += ` LEFT JOIN playback_progress p ON p.book_id = b.id AND p.username = ?`
-		args = append([]any{f.Username}, args...)
-	} else if joinProgress {
-		fromClause += ` LEFT JOIN playback_progress p ON p.book_id = b.id`
-	}
-
 	whereSQL := ` WHERE ` + strings.Join(where, " AND ")
 
+	joinKeyword := "LEFT JOIN"
+	if innerJoinProgress {
+		joinKeyword = "INNER JOIN"
+	}
+
+	fromClause := `FROM books b`
+	listArgs := args
+	if f.Username != "" {
+		fromClause += ` ` + joinKeyword + ` playback_progress p ON p.book_id = b.id AND p.username = ?`
+		listArgs = append([]any{f.Username}, args...)
+	} else if joinProgress {
+		fromClause += ` ` + joinKeyword + ` playback_progress p ON p.book_id = b.id`
+	}
+
 	var total int
-	countSQL := `SELECT COUNT(*) ` + fromClause + whereSQL
-	if err := s.DB.QueryRowContext(ctx, countSQL, args...).Scan(&total); err != nil {
-		return nil, 0, err
+	if !f.SkipCount {
+		countFrom := `FROM books b`
+		countArgs := args
+		if joinProgress {
+			countFrom = fromClause
+			countArgs = listArgs
+		}
+		countSQL := `SELECT COUNT(*) ` + countFrom + whereSQL
+		if err := s.reader().QueryRowContext(ctx, countSQL, countArgs...).Scan(&total); err != nil {
+			return nil, 0, err
+		}
 	}
 
 	orderBy := `b.created_at DESC, b.title ASC`
@@ -272,8 +289,8 @@ func (s *Store) ListBooks(ctx context.Context, f BookFilter) ([]Book, int, error
 			bookColumns, fromClause, whereSQL, orderBy)
 	}
 
-	qArgs := append(append([]any{}, args...), f.Limit, f.Offset)
-	rows, err := s.DB.QueryContext(ctx, querySQL, qArgs...)
+	qArgs := append(append([]any{}, listArgs...), f.Limit, f.Offset)
+	rows, err := s.reader().QueryContext(ctx, querySQL, qArgs...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -323,7 +340,7 @@ func (s *Store) ListInProgressBooks(ctx context.Context, username string, limit 
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
-	rows, err := s.DB.QueryContext(ctx, fmt.Sprintf(`
+	rows, err := s.reader().QueryContext(ctx, fmt.Sprintf(`
 		SELECT %s,
 			p.current_episode_id, p.episode_position_sec, p.total_position_sec,
 			p.progress_ratio, p.playback_speed, p.is_finished, p.finish_count, p.last_played_at, p.updated_at,
@@ -380,7 +397,7 @@ func (s *Store) ListFacets(ctx context.Context, field string) ([]FacetItem, erro
 	default:
 		return nil, fmt.Errorf("unsupported facet field: %s", field)
 	}
-	rows, err := s.DB.QueryContext(ctx, fmt.Sprintf(`
+	rows, err := s.reader().QueryContext(ctx, fmt.Sprintf(`
 		SELECT %s, COUNT(*), COALESCE(SUM(episode_count), 0), MIN(id)
 		FROM books
 		WHERE status = 'active' AND TRIM(%s) != ''
@@ -404,8 +421,10 @@ func (s *Store) ListFacets(ctx context.Context, field string) ([]FacetItem, erro
 
 func (s *Store) ListEpisodes(ctx context.Context, bookID string, q EpisodeQuery) ([]Episode, int, error) {
 	var total int
-	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM episodes WHERE book_id = ?`, bookID).Scan(&total); err != nil {
-		return nil, 0, err
+	if q.Limit > 0 {
+		if err := s.reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM episodes WHERE book_id = ?`, bookID).Scan(&total); err != nil {
+			return nil, 0, err
+		}
 	}
 
 	dir := "ASC"
@@ -423,7 +442,7 @@ func (s *Store) ListEpisodes(ctx context.Context, bookID string, q EpisodeQuery)
 		args = append(args, q.Limit, q.Offset)
 	}
 
-	rows, err := s.DB.QueryContext(ctx, query, args...)
+	rows, err := s.reader().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -437,11 +456,17 @@ func (s *Store) ListEpisodes(ctx context.Context, bookID string, q EpisodeQuery)
 		}
 		eps = append(eps, ep)
 	}
-	return eps, total, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if q.Limit <= 0 {
+		total = len(eps)
+	}
+	return eps, total, nil
 }
 
 func (s *Store) GetEpisodeByID(ctx context.Context, id string) (*Episode, error) {
-	row := s.DB.QueryRowContext(ctx, `SELECT `+episodeColumns+` FROM episodes WHERE id = ?`, id)
+	row := s.reader().QueryRowContext(ctx, `SELECT `+episodeColumns+` FROM episodes WHERE id = ?`, id)
 	ep, err := scanEpisode(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -453,7 +478,7 @@ func (s *Store) GetEpisodeByID(ctx context.Context, id string) (*Episode, error)
 }
 
 func (s *Store) GetEpisodeByBookAndIndex(ctx context.Context, bookID string, indexNum int) (*Episode, error) {
-	row := s.DB.QueryRowContext(ctx, `SELECT `+episodeColumns+` FROM episodes WHERE book_id = ? AND index_num = ?`, bookID, indexNum)
+	row := s.reader().QueryRowContext(ctx, `SELECT `+episodeColumns+` FROM episodes WHERE book_id = ? AND index_num = ?`, bookID, indexNum)
 	ep, err := scanEpisode(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -499,20 +524,45 @@ func (s *Store) UpdateBookPlaybackPrefs(ctx context.Context, bookID string, skip
 
 // ReorderEpisodes updates index_num and start_offset based on the given ordered episode IDs.
 func (s *Store) ReorderEpisodes(ctx context.Context, bookID string, orderedIDs []string) error {
-	eps, _, err := s.ListEpisodes(ctx, bookID, EpisodeQuery{Order: "asc"})
+	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
+	defer func() { _ = tx.Rollback() }()
+
+	type epDur struct {
+		id       string
+		duration int
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id, duration FROM episodes WHERE book_id = ? ORDER BY index_num ASC`, bookID)
+	if err != nil {
+		return err
+	}
+	var eps []epDur
+	for rows.Next() {
+		var e epDur
+		if scanErr := rows.Scan(&e.id, &e.duration); scanErr != nil {
+			_ = rows.Close()
+			return scanErr
+		}
+		eps = append(eps, e)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+
 	if len(eps) == 0 {
 		return nil
 	}
-	byID := make(map[string]Episode, len(eps))
+	byID := make(map[string]epDur, len(eps))
 	for _, ep := range eps {
-		byID[ep.ID] = ep
+		byID[ep.id] = ep
 	}
 
 	seen := make(map[string]bool, len(eps))
-	ordered := make([]Episode, 0, len(eps))
+	ordered := make([]epDur, 0, len(eps))
 	for _, id := range orderedIDs {
 		if ep, ok := byID[id]; ok && !seen[id] {
 			seen[id] = true
@@ -520,28 +570,25 @@ func (s *Store) ReorderEpisodes(ctx context.Context, bookID string, orderedIDs [
 		}
 	}
 	for _, ep := range eps {
-		if !seen[ep.ID] {
+		if !seen[ep.id] {
 			ordered = append(ordered, ep)
 		}
 	}
 
-	tx, err := s.DB.BeginTx(ctx, nil)
+	stmt, err := tx.PrepareContext(ctx, `UPDATE episodes SET index_num = ?, start_offset = ?, updated_at = ? WHERE id = ? AND book_id = ?`)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer stmt.Close()
 
 	offset := 0
 	now := time.Now().Unix()
 	for i, ep := range ordered {
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE episodes SET index_num = ?, start_offset = ?, updated_at = ? WHERE id = ? AND book_id = ?`,
-			i+1, offset, now, ep.ID, bookID,
-		); err != nil {
+		if _, err := stmt.ExecContext(ctx, i+1, offset, now, ep.id, bookID); err != nil {
 			return err
 		}
-		if ep.Duration > 0 {
-			offset += ep.Duration
+		if ep.duration > 0 {
+			offset += ep.duration
 		}
 	}
 	return tx.Commit()
@@ -570,9 +617,16 @@ func (s *Store) RestoreBook(ctx context.Context, bookID, restoredRelDir string, 
 	); err != nil {
 		return err
 	}
-	for epID, relPath := range epRelPaths {
-		if _, err := tx.ExecContext(ctx, `UPDATE episodes SET rel_path = ?, updated_at = ? WHERE id = ?`, relPath, now, epID); err != nil {
+	if len(epRelPaths) > 0 {
+		stmt, err := tx.PrepareContext(ctx, `UPDATE episodes SET rel_path = ?, updated_at = ? WHERE id = ?`)
+		if err != nil {
 			return err
+		}
+		defer stmt.Close()
+		for epID, relPath := range epRelPaths {
+			if _, err := stmt.ExecContext(ctx, relPath, now, epID); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()
@@ -584,7 +638,7 @@ func (s *Store) DeleteBookHard(ctx context.Context, bookID string) error {
 }
 
 func (s *Store) ListTrashedBooks(ctx context.Context) ([]Book, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT `+bookColumns+` FROM books b WHERE b.status = 'trashed' ORDER BY b.trashed_at DESC`)
+	rows, err := s.reader().QueryContext(ctx, `SELECT `+bookColumns+` FROM books b WHERE b.status = 'trashed' ORDER BY b.trashed_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -602,7 +656,7 @@ func (s *Store) ListTrashedBooks(ctx context.Context) ([]Book, error) {
 }
 
 func (s *Store) ListExpiredTrashedBooks(ctx context.Context, cutoffUnix int64) ([]Book, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT `+bookColumns+` FROM books b WHERE b.status = 'trashed' AND b.trashed_at > 0 AND b.trashed_at < ?`, cutoffUnix)
+	rows, err := s.reader().QueryContext(ctx, `SELECT `+bookColumns+` FROM books b WHERE b.status = 'trashed' AND b.trashed_at > 0 AND b.trashed_at < ?`, cutoffUnix)
 	if err != nil {
 		return nil, err
 	}
@@ -620,7 +674,7 @@ func (s *Store) ListExpiredTrashedBooks(ctx context.Context, cutoffUnix int64) (
 }
 
 func (s *Store) ListActiveBookRelDirs(ctx context.Context) (map[string]string, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id, rel_dir FROM books WHERE status = 'active'`)
+	rows, err := s.reader().QueryContext(ctx, `SELECT id, rel_dir FROM books WHERE status = 'active'`)
 	if err != nil {
 		return nil, err
 	}
@@ -639,26 +693,24 @@ func (s *Store) ListActiveBookRelDirs(ctx context.Context) (map[string]string, e
 
 func (s *Store) GetStats(ctx context.Context, username string) (LibraryStats, error) {
 	var st LibraryStats
-	err := s.DB.QueryRowContext(ctx, `
+	err := s.reader().QueryRowContext(ctx, `
 		SELECT
-			COUNT(*),
-			COALESCE(SUM(episode_count), 0),
-			COALESCE(SUM(total_duration), 0),
-			COALESCE(SUM(total_size), 0),
-			COALESCE(SUM(CASE WHEN scrape_status = 'matched' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN scrape_status = 'unmatched' THEN 1 ELSE 0 END), 0)
-		FROM books WHERE status = 'active'`).Scan(
+			COALESCE(SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN status = 'active' THEN episode_count ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN status = 'active' THEN total_duration ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN status = 'active' THEN total_size ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN status = 'active' AND scrape_status = 'matched' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN status = 'active' AND scrape_status = 'unmatched' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN status = 'trashed' THEN 1 ELSE 0 END), 0)
+		FROM books`).Scan(
 		&st.BookCount, &st.EpisodeCount, &st.TotalDuration, &st.TotalSize,
-		&st.MatchedCount, &st.UnmatchedCount,
+		&st.MatchedCount, &st.UnmatchedCount, &st.TrashedCount,
 	)
 	if err != nil {
 		return st, err
 	}
-	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM books WHERE status = 'trashed'`).Scan(&st.TrashedCount); err != nil {
-		return st, err
-	}
 	if username != "" {
-		_ = s.DB.QueryRowContext(ctx, `
+		_ = s.reader().QueryRowContext(ctx, `
 			SELECT COUNT(*) FROM playback_progress p
 			INNER JOIN books b ON b.id = p.book_id
 			WHERE p.username = ? AND b.status = 'active' AND p.is_finished = 0 AND p.total_position_sec > 0`, username,
@@ -684,7 +736,7 @@ func (s *Store) ListScrapeLogs(ctx context.Context, limit int) ([]ScrapeLog, err
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	rows, err := s.DB.QueryContext(ctx, `
+	rows, err := s.reader().QueryContext(ctx, `
 		SELECT id, dir_name, status, source, confidence, title, author, narrator, episode_count, src_path, dst_path, message, created_at
 		FROM scrape_logs ORDER BY id DESC LIMIT ?`, limit)
 	if err != nil {
@@ -729,7 +781,7 @@ func (s *Store) UpsertProcessedDownload(ctx context.Context, pd ProcessedDownloa
 func (s *Store) IsDownloadProcessed(ctx context.Context, srcDir string, fileCount int, totalSize int64, latestMtimeNs int64) (bool, error) {
 	var fc int
 	var ts, mtime int64
-	err := s.DB.QueryRowContext(ctx,
+	err := s.reader().QueryRowContext(ctx,
 		`SELECT file_count, total_size, latest_mtime_ns FROM processed_downloads WHERE src_dir = ?`, srcDir,
 	).Scan(&fc, &ts, &mtime)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -789,7 +841,7 @@ func (s *Store) UpsertDownloadReview(ctx context.Context, r DownloadReview) erro
 }
 
 func (s *Store) GetDownloadReview(ctx context.Context, srcDir string) (*DownloadReview, error) {
-	row := s.DB.QueryRowContext(ctx, `
+	row := s.reader().QueryRowContext(ctx, `
 		SELECT src_dir, dir_name, download_root, file_count, total_size, latest_mtime_ns,
 			status, reason, guess_title, guess_author, guess_narrator, is_single_file,
 			created_at, updated_at
@@ -824,7 +876,7 @@ func (s *Store) ListDownloadReviews(ctx context.Context, status string) ([]Downl
 	}
 	query += ` ORDER BY updated_at DESC`
 
-	rows, err := s.DB.QueryContext(ctx, query, args...)
+	rows, err := s.reader().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -875,12 +927,16 @@ func (s *Store) RelocateBookPaths(ctx context.Context, bookID, newRelDir string,
 	); err != nil {
 		return err
 	}
-	for epID, relPath := range epRelPaths {
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE episodes SET rel_path = ?, updated_at = ? WHERE id = ? AND book_id = ?`,
-			relPath, now, epID, bookID,
-		); err != nil {
+	if len(epRelPaths) > 0 {
+		stmt, err := tx.PrepareContext(ctx, `UPDATE episodes SET rel_path = ?, updated_at = ? WHERE id = ? AND book_id = ?`)
+		if err != nil {
 			return err
+		}
+		defer stmt.Close()
+		for epID, relPath := range epRelPaths {
+			if _, err := stmt.ExecContext(ctx, relPath, now, epID, bookID); err != nil {
+				return err
+			}
 		}
 	}
 	if _, err := tx.ExecContext(ctx,
