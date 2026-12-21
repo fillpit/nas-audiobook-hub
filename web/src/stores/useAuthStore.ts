@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { api, getToken, setToken, type User } from '../api/client'
+import { playbackEngine } from '../playback'
 
 interface AuthState {
   user: User | null
@@ -41,6 +42,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   logout: () => {
+    playbackEngine.reset()
     setToken('')
     set({ user: null, checked: true })
   },

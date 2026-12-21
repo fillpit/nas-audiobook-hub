@@ -1,78 +1,14 @@
 import { useEffect } from 'react'
 import { RefreshCw, X } from 'lucide-react'
 import { formatDuration, progressEventsUrl } from '../api/client'
-import { usePlayerStore, type ProgressSyncEvent } from '../stores/usePlayerStore'
+import { createBrowserSyncPorts, playbackEngine, startPlaybackSyncRuntime } from '../playback'
+import { usePlayerStore } from '../stores/usePlayerStore'
 
 export function ProgressSyncManager() {
   const syncConflict = usePlayerStore((s) => s.syncConflict)
-  const resolveSyncConflict = usePlayerStore((s) => s.resolveSyncConflict)
-  const dismissSyncConflict = usePlayerStore((s) => s.dismissSyncConflict)
 
   useEffect(() => {
-    let es: EventSource | null = null
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null
-    let disposed = false
-    let retryDelayMs = 2000
-    let hasConnectedOnce = false
-
-    const connect = () => {
-      if (disposed) return
-      const url = progressEventsUrl()
-      es = new EventSource(url)
-
-      es.onopen = () => {
-        retryDelayMs = 2000
-        if (hasConnectedOnce) {
-          usePlayerStore.getState().bumpProgressSyncVersion()
-          void usePlayerStore.getState().checkActiveMediaRemoteProgress()
-        }
-        hasConnectedOnce = true
-      }
-
-      es.addEventListener('progress', (ev) => {
-        try {
-          const parsed = JSON.parse((ev as MessageEvent).data) as ProgressSyncEvent
-          usePlayerStore.getState().applyRemoteProgressEvent(parsed)
-        } catch {
-          // ignore malformed SSE payload
-        }
-      })
-
-      es.onerror = () => {
-        if (es) {
-          es.close()
-          es = null
-        }
-        if (disposed) return
-        if (reconnectTimer) clearTimeout(reconnectTimer)
-        const wait = retryDelayMs
-        retryDelayMs = Math.min(10000, retryDelayMs * 2)
-        reconnectTimer = setTimeout(connect, wait)
-      }
-    }
-
-    connect()
-
-    let lastFocusRefreshAt = 0
-    const onForeground = () => {
-      if (document.visibilityState === 'hidden') return
-      const now = Date.now()
-      if (now - lastFocusRefreshAt < 3000) return
-      lastFocusRefreshAt = now
-      usePlayerStore.getState().bumpProgressSyncVersion()
-      void usePlayerStore.getState().checkActiveMediaRemoteProgress()
-    }
-
-    document.addEventListener('visibilitychange', onForeground)
-    window.addEventListener('focus', onForeground)
-
-    return () => {
-      disposed = true
-      if (reconnectTimer) clearTimeout(reconnectTimer)
-      if (es) es.close()
-      document.removeEventListener('visibilitychange', onForeground)
-      window.removeEventListener('focus', onForeground)
-    }
+    return startPlaybackSyncRuntime(playbackEngine, createBrowserSyncPorts(progressEventsUrl))
   }, [])
 
   if (!syncConflict) return null
@@ -93,21 +29,21 @@ export function ProgressSyncManager() {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => void resolveSyncConflict('acceptRemote')}
+            onClick={() => void playbackEngine.resolveSyncConflict('acceptRemote')}
             className="cursor-pointer rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 hover:bg-amber-400"
           >
             同步至此位置
           </button>
           <button
             type="button"
-            onClick={() => void resolveSyncConflict('keepLocal')}
+            onClick={() => void playbackEngine.resolveSyncConflict('keepLocal')}
             className="cursor-pointer rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-white/10"
           >
             保持当前
           </button>
           <button
             type="button"
-            onClick={dismissSyncConflict}
+            onClick={playbackEngine.dismissSyncConflict}
             aria-label="关闭提示"
             className="cursor-pointer rounded-lg p-1 text-slate-400 hover:bg-white/10 hover:text-white"
           >

@@ -12,12 +12,14 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
+import { useShallow } from 'zustand/react/shallow'
 import { formatDuration } from '../api/client'
-import { usePlayerStore, type PlaybackSpeed } from '../stores/usePlayerStore'
+import { derivePlayerBarView, PLAYBACK_SPEEDS, playbackEngine, type PlaybackSpeed } from '../playback'
+import { usePlayerStore } from '../stores/usePlayerStore'
 import { BookCover } from './BookCover'
 import { PodcastCover } from './PodcastCover'
 
-const SPEEDS: PlaybackSpeed[] = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.5]
+const SPEEDS: PlaybackSpeed[] = PLAYBACK_SPEEDS
 
 interface PlayerBarProps {
   onOpenBook: (bookId: string) => void
@@ -26,30 +28,48 @@ interface PlayerBarProps {
 }
 
 export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: PlayerBarProps) {
-  const mode = usePlayerStore((s) => s.mode)
-  const book = usePlayerStore((s) => s.book)
-  const episodes = usePlayerStore((s) => s.episodes)
-  const currentEpisode = usePlayerStore((s) => s.currentEpisode)
-  const podcast = usePlayerStore((s) => s.podcast)
-  const podcastEpisodes = usePlayerStore((s) => s.podcastEpisodes)
-  const podcastQueueTitle = usePlayerStore((s) => s.podcastQueueTitle)
-  const podcastQueueLoading = usePlayerStore((s) => s.podcastQueueLoading)
-  const currentPodcastEpisode = usePlayerStore((s) => s.currentPodcastEpisode)
-  const playing = usePlayerStore((s) => s.playing)
-  const currentTime = usePlayerStore((s) => s.currentTime)
-  const duration = usePlayerStore((s) => s.duration)
-  const speed = usePlayerStore((s) => s.speed)
-  const buffering = usePlayerStore((s) => s.buffering)
-  const togglePlay = usePlayerStore((s) => s.togglePlay)
-  const seekTo = usePlayerStore((s) => s.seekTo)
-  const skipBy = usePlayerStore((s) => s.skipBy)
-  const setSpeed = usePlayerStore((s) => s.setSpeed)
-  const nextEpisode = usePlayerStore((s) => s.nextEpisode)
-  const prevEpisode = usePlayerStore((s) => s.prevEpisode)
-  const playBookEpisode = usePlayerStore((s) => s.playBookEpisode)
-  const playFromPodcastQueue = usePlayerStore((s) => s.playFromPodcastQueue)
-  const removeFromPodcastQueue = usePlayerStore((s) => s.removeFromPodcastQueue)
-  const clearPodcastQueue = usePlayerStore((s) => s.clearPodcastQueue)
+  const {
+    book,
+    episodes,
+    currentEpisode,
+    podcast,
+    podcastEpisodes,
+    podcastQueueLoading,
+    currentPodcastEpisode,
+    playing,
+    currentTime,
+    duration,
+    speed,
+    buffering,
+  } = usePlayerStore(
+    useShallow((s) => ({
+      book: s.book,
+      episodes: s.episodes,
+      currentEpisode: s.currentEpisode,
+      podcast: s.podcast,
+      podcastEpisodes: s.podcastEpisodes,
+      podcastQueueLoading: s.podcastQueueLoading,
+      currentPodcastEpisode: s.currentPodcastEpisode,
+      playing: s.playing,
+      currentTime: s.currentTime,
+      duration: s.duration,
+      speed: s.speed,
+      buffering: s.buffering,
+    })),
+  )
+  void duration
+  const {
+    togglePlay,
+    seekTo,
+    skipBy,
+    setSpeed,
+    nextEpisode,
+    prevEpisode,
+    playBookEpisode,
+    playFromPodcastQueue,
+    removeFromPodcastQueue,
+    clearPodcastQueue,
+  } = playbackEngine
 
   const queuePopoverId = useId()
   const popoverRef = useRef<HTMLDivElement | null>(null)
@@ -75,32 +95,10 @@ export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: P
     }
   }
 
-  const isPodcast = mode === 'podcast'
-  if (isPodcast) {
-    if (!podcast || !currentPodcastEpisode) return null
-  } else {
-    if (!book || !currentEpisode) return null
-  }
-
-  const totalCount = isPodcast ? podcastEpisodes.length : episodes.length
-  const currentIdx = isPodcast
-    ? podcastEpisodes.findIndex((e) => e.id === currentPodcastEpisode?.id)
-    : episodes.findIndex((e) => e.id === currentEpisode?.id)
-  const hasPrev = currentIdx > 0
-  const hasNext = currentIdx >= 0 && currentIdx + 1 < totalCount
-
-  const epDuration = isPodcast ? currentPodcastEpisode?.duration || 0 : currentEpisode?.duration || 0
-  const maxDur = duration > 0 ? duration : Math.max(1, epDuration)
-
-  const epTitle = isPodcast ? currentPodcastEpisode!.title : currentEpisode!.title
-  const pubDateLabel =
-    isPodcast && currentPodcastEpisode!.publishedAt > 0
-      ? new Date(currentPodcastEpisode!.publishedAt * 1000).toLocaleDateString('zh-CN')
-      : ''
-
-  const queueLabel = isPodcast
-    ? podcastQueueTitle || podcast?.title || '播客列表'
-    : book?.title || '有声书章节'
+  const view = derivePlayerBarView(playbackEngine.getSnapshot())
+  if (!view) return null
+  const { isPodcast, totalCount, currentIdx, hasPrev, hasNext, maxDur, epTitle, pubDateLabel, queueLabel } = view
+  if (isPodcast ? !podcast || !currentPodcastEpisode : !book || !currentEpisode) return null
 
   return (
     <footer className="border-t border-white/10 bg-[#0e121a] px-4 py-2.5 shrink-0">
