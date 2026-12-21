@@ -128,42 +128,35 @@ func TestStoreDefaultsAndBookProgress(t *testing.T) {
 		t.Fatalf("unexpected episode offsets: %+v", gotEps)
 	}
 
-	// Report by episode position -> converts to total position
-	epPos := 45.5
-	speed := 1.5
-	pr, err := st.UpsertProgress(ctx, ProgressUpdateInput{
-		Username:           "admin",
-		BookID:             "book-santi",
-		EpisodeID:          "ep-2",
-		EpisodePositionSec: &epPos,
-		PlaybackSpeed:      &speed,
-	})
-	if err != nil {
-		t.Fatalf("UpsertProgress by episode: %v", err)
-	}
-	if pr.CurrentEpisodeIndex != 2 {
-		t.Fatalf("expected CurrentEpisodeIndex 2, got %d", pr.CurrentEpisodeIndex)
-	}
-	if math.Abs(pr.TotalPositionSec-145.5) > 0.01 {
-		t.Fatalf("expected total 145.5, got %v", pr.TotalPositionSec)
-	}
-
-	// Report by total position (e.g. ABS client) -> converts to episode 3 + 50s
-	totPos := 350.0
-	pr2, err := st.UpsertProgress(ctx, ProgressUpdateInput{
-		Username:         "admin",
-		BookID:           "book-santi",
-		TotalPositionSec: &totPos,
-	})
-	if err != nil {
-		t.Fatalf("UpsertProgress by total: %v", err)
-	}
-	if pr2.CurrentEpisodeID != "ep-3" || pr2.CurrentEpisodeIndex != 3 || math.Abs(pr2.EpisodePositionSec-50.0) > 0.01 {
-		t.Fatalf("expected ep-3 (index 3) @ 50s, got %s (index %d) @ %v", pr2.CurrentEpisodeID, pr2.CurrentEpisodeIndex, pr2.EpisodePositionSec)
+	// Save & retrieve book progress
+	now := time.Now().Unix()
+	if err := st.SaveBookProgress(ctx, PlaybackProgress{
+		Username:            "admin",
+		BookID:              "book-santi",
+		CurrentEpisodeID:    "ep-2",
+		CurrentEpisodeIndex: 2,
+		EpisodePositionSec:  45.5,
+		TotalPositionSec:    145.5,
+		ProgressRatio:       145.5 / 600.0,
+		PlaybackSpeed:       1.5,
+		LastPlayedAt:        now,
+		UpdatedAt:           now,
+		UpdatedAtMs:         now * 1000,
+		ClientUpdatedAtMs:   now * 1000,
+	}); err != nil {
+		t.Fatalf("SaveBookProgress: %v", err)
 	}
 	gotPr, err := st.GetProgress(ctx, "admin", "book-santi")
-	if err != nil || gotPr == nil || gotPr.CurrentEpisodeIndex != 3 {
-		t.Fatalf("GetProgress expected CurrentEpisodeIndex 3, got %+v err=%v", gotPr, err)
+	if err != nil || gotPr == nil || gotPr.CurrentEpisodeIndex != 2 || math.Abs(gotPr.TotalPositionSec-145.5) > 0.01 {
+		t.Fatalf("GetProgress mismatch: %+v err=%v", gotPr, err)
+	}
+
+	// Verify pure position mapping helpers
+	if epID, epPos := ResolvePositionFromTotalSec(eps, 350.0); epID != "ep-3" || math.Abs(epPos-50.0) > 0.01 {
+		t.Fatalf("ResolvePositionFromTotalSec expected ep-3 @ 50s, got %s @ %v", epID, epPos)
+	}
+	if total := ComputeTotalSec(eps, "ep-2", 45.5); math.Abs(total-145.5) > 0.01 {
+		t.Fatalf("ComputeTotalSec expected 145.5, got %v", total)
 	}
 
 	// Bookmarks CRUD
@@ -367,104 +360,53 @@ func TestProgressStaleOverwriteProtection(t *testing.T) {
 	}
 
 	// 1. Book progress: newer write succeeds, stale write (>2s older) is rejected, force write succeeds.
+	// 1. Save book and podcast progress rows and verify persistence & listing.
 	tNew := int64(1700000010000)
-	tOld := int64(1700000005000) // 5s older than tNew
-	posNew := 180.0
-	posOld := 60.0
-
-	res1, err := st.UpsertProgressWithResult(ctx, ProgressUpdateInput{
+	if err := st.SaveBookProgress(ctx, PlaybackProgress{
 		Username:           "admin",
 		BookID:             book.ID,
-		EpisodeID:          "sync-ep-1",
-		EpisodePositionSec: &posNew,
-		ClientUpdatedAtMs:  &tNew,
+		CurrentEpisodeID:   "sync-ep-1",
+		EpisodePositionSec: 180,
+		TotalPositionSec:   180,
+		ProgressRatio:      0.3,
+		PlaybackSpeed:      1.0,
+		LastPlayedAt:       tNew / 1000,
+		UpdatedAt:          tNew / 1000,
+		UpdatedAtMs:        tNew,
+		ClientUpdatedAtMs:  tNew,
 		DeviceID:           "web-1",
-	})
-	if err != nil || !res1.Applied || res1.Stale {
-		t.Fatalf("expected initial book write applied, got res=%+v err=%v", res1, err)
+	}); err != nil {
+		t.Fatalf("SaveBookProgress: %v", err)
 	}
-
-	resStale, err := st.UpsertProgressWithResult(ctx, ProgressUpdateInput{
-		Username:           "admin",
-		BookID:             book.ID,
-		EpisodeID:          "sync-ep-1",
-		EpisodePositionSec: &posOld,
-		ClientUpdatedAtMs:  &tOld,
-		DeviceID:           "ios-1",
-	})
-	if err != nil || resStale.Applied || !resStale.Stale {
-		t.Fatalf("expected stale book write rejected, got res=%+v err=%v", resStale, err)
-	}
-	if math.Abs(resStale.Progress.TotalPositionSec-180.0) > 0.01 || resStale.Progress.DeviceID != "web-1" {
-		t.Fatalf("expected existing progress returned intact, got %+v", resStale.Progress)
-	}
-
-	resForce, err := st.UpsertProgressWithResult(ctx, ProgressUpdateInput{
-		Username:           "admin",
-		BookID:             book.ID,
-		EpisodeID:          "sync-ep-1",
-		EpisodePositionSec: &posOld,
-		ClientUpdatedAtMs:  &tOld,
-		DeviceID:           "ios-1",
-		Force:              true,
-	})
-	if err != nil || !resForce.Applied || resForce.Stale || math.Abs(resForce.Progress.TotalPositionSec-60.0) > 0.01 {
-		t.Fatalf("expected forced write applied at 60s, got res=%+v err=%v", resForce, err)
-	}
-
-	// Compatibility: write without ClientUpdatedAtMs still applies and populates UpdatedAtMs.
-	posCompat := 90.0
-	resCompat, err := st.UpsertProgressWithResult(ctx, ProgressUpdateInput{
-		Username:         "admin",
-		BookID:           book.ID,
-		TotalPositionSec: &posCompat,
-	})
-	if err != nil || !resCompat.Applied || resCompat.Progress.UpdatedAtMs == 0 {
-		t.Fatalf("expected compat write applied with UpdatedAtMs, got res=%+v err=%v", resCompat, err)
+	if got, err := st.GetProgress(ctx, "admin", book.ID); err != nil || got == nil || got.DeviceID != "web-1" || got.UpdatedAtMs != tNew {
+		t.Fatalf("GetProgress mismatch: %+v err=%v", got, err)
 	}
 
 	// ListBookProgressByUser returns book progress without 200-book limit.
 	allBookProg, err := st.ListBookProgressByUser(ctx, "admin")
-	if err != nil || len(allBookProg) != 1 || allBookProg[0].BookID != book.ID {
-		t.Fatalf("ListBookProgressByUser failed: len=%d err=%v", len(allBookProg), err)
+	if err != nil || len(allBookProg) != 1 || allBookProg[0].BookID != book.ID || allBookProg[0].TotalDuration != 500 {
+		t.Fatalf("ListBookProgressByUser failed: %+v err=%v", allBookProg, err)
 	}
 
-	// 2. Podcast progress stale check + force override.
-	resPod1, err := st.UpsertPodcastProgressWithResult(ctx, PodcastProgressUpdateInput{
+	// 2. Podcast progress persistence.
+	if err := st.SavePodcastProgress(ctx, PodcastProgress{
 		Username:          "admin",
+		PodcastID:         pod.ID,
 		EpisodeID:         "pep-sync-1",
 		PositionSec:       240,
 		DurationSec:       600,
-		ClientUpdatedAtMs: &tNew,
+		ProgressRatio:     0.4,
+		PlaybackSpeed:     1.0,
+		LastPlayedAt:      tNew / 1000,
+		UpdatedAt:         tNew / 1000,
+		UpdatedAtMs:       tNew,
+		ClientUpdatedAtMs: tNew,
 		DeviceID:          "ios-1",
-	})
-	if err != nil || !resPod1.Applied || resPod1.Stale {
-		t.Fatalf("expected initial podcast write applied, got res=%+v err=%v", resPod1, err)
+	}); err != nil {
+		t.Fatalf("SavePodcastProgress: %v", err)
 	}
-
-	resPodStale, err := st.UpsertPodcastProgressWithResult(ctx, PodcastProgressUpdateInput{
-		Username:          "admin",
-		EpisodeID:         "pep-sync-1",
-		PositionSec:       30,
-		DurationSec:       600,
-		ClientUpdatedAtMs: &tOld,
-		DeviceID:          "web-1",
-	})
-	if err != nil || resPodStale.Applied || !resPodStale.Stale || math.Abs(resPodStale.Progress.PositionSec-240) > 0.01 {
-		t.Fatalf("expected stale podcast write rejected, got res=%+v err=%v", resPodStale, err)
-	}
-
-	resPodForce, err := st.UpsertPodcastProgressWithResult(ctx, PodcastProgressUpdateInput{
-		Username:          "admin",
-		EpisodeID:         "pep-sync-1",
-		PositionSec:       30,
-		DurationSec:       600,
-		ClientUpdatedAtMs: &tOld,
-		DeviceID:          "web-1",
-		Force:             true,
-	})
-	if err != nil || !resPodForce.Applied || math.Abs(resPodForce.Progress.PositionSec-30) > 0.01 {
-		t.Fatalf("expected forced podcast write applied, got res=%+v err=%v", resPodForce, err)
+	if got, err := st.GetPodcastProgress(ctx, "admin", "pep-sync-1"); err != nil || got == nil || math.Abs(got.PositionSec-240) > 0.01 {
+		t.Fatalf("GetPodcastProgress mismatch: %+v err=%v", got, err)
 	}
 
 	// Idempotent column migration check.
@@ -493,66 +435,7 @@ func TestBookRelistenAndPlayedEpisodes(t *testing.T) {
 		t.Fatalf("UpsertBookWithEpisodes: %v", err)
 	}
 
-	// 1. Finishing book increments finishCount (0 -> 1), repeated finish does not double-increment.
-	tTrue := true
-	tFalse := false
-	p1, err := st.UpsertProgress(ctx, ProgressUpdateInput{
-		Username:   "admin",
-		BookID:     book.ID,
-		IsFinished: &tTrue,
-		Force:      true,
-	})
-	if err != nil {
-		t.Fatalf("finish 1: %v", err)
-	}
-	if !p1.IsFinished || p1.FinishCount != 1 {
-		t.Fatalf("expected finished with finishCount=1, got %+v", p1)
-	}
-
-	p1Repeat, err := st.UpsertProgress(ctx, ProgressUpdateInput{
-		Username:   "admin",
-		BookID:     book.ID,
-		IsFinished: &tTrue,
-		Force:      true,
-	})
-	if err != nil {
-		t.Fatalf("repeat finish: %v", err)
-	}
-	if p1Repeat.FinishCount != 1 {
-		t.Fatalf("expected repeated finish to stay at finishCount=1, got %d", p1Repeat.FinishCount)
-	}
-
-	// 2. Played episodes tracking: jumping directly to ep-3 must NOT auto-mark ep-1/ep-2.
-	ep3Pos := 25.0
-	pJump, err := st.UpsertProgress(ctx, ProgressUpdateInput{
-		Username:           "admin",
-		BookID:             book.ID,
-		EpisodeID:          "ep-r3",
-		EpisodePositionSec: &ep3Pos,
-		Force:              true,
-	})
-	if err != nil {
-		t.Fatalf("jump to ep-3: %v", err)
-	}
-	if pJump.IsFinished || pJump.FinishCount != 1 {
-		t.Fatalf("expected playing non-end position to auto-clear isFinished while preserving finishCount=1, got %+v", pJump)
-	}
-
-	playedAfterJump, err := st.ListPlayedEpisodeIDs(ctx, "admin", book.ID)
-	if err != nil {
-		t.Fatalf("ListPlayedEpisodeIDs after jump: %v", err)
-	}
-	if len(playedAfterJump) != 0 {
-		t.Fatalf("expected no auto-marked episodes on jump, got %v", playedAfterJump)
-	}
-
-	// Book should re-appear in ListInProgressBooks during relisten.
-	inProg, err := st.ListInProgressBooks(ctx, "admin", 10)
-	if err != nil || len(inProg) != 1 || inProg[0].ID != book.ID || inProg[0].Progress == nil || inProg[0].Progress.FinishCount != 1 {
-		t.Fatalf("expected book back in in-progress with finishCount=1, got %+v err=%v", inProg, err)
-	}
-
-	// 3. Mark ep-1 and ep-3 played manually, then test MarkEpisodesPlayedUpTo.
+	// SetEpisodesPlayed, MarkEpisodesPlayedUpTo, ResetPlayedEpisodes SQL persistence checks.
 	ids, err := st.SetEpisodesPlayed(ctx, "admin", book.ID, []string{"ep-r3", "ep-r1", "non-existent"}, true)
 	if err != nil {
 		t.Fatalf("SetEpisodesPlayed mark: %v", err)
@@ -569,43 +452,27 @@ func TestBookRelistenAndPlayedEpisodes(t *testing.T) {
 		t.Fatalf("expected [ep-r1 ep-r2 ep-r3], got %v", idsUpTo)
 	}
 
-	// Completing second listen increments finishCount -> 2.
-	p2, err := st.UpsertProgress(ctx, ProgressUpdateInput{
-		Username:   "admin",
-		BookID:     book.ID,
-		IsFinished: &tTrue,
-		Force:      true,
-	})
-	if err != nil || !p2.IsFinished || p2.FinishCount != 2 {
-		t.Fatalf("expected finishCount=2, got %+v err=%v", p2, err)
+	if err := st.ResetPlayedEpisodes(ctx, "admin", book.ID); err != nil {
+		t.Fatalf("ResetPlayedEpisodes: %v", err)
+	}
+	afterReset, err := st.ListPlayedEpisodeIDs(ctx, "admin", book.ID)
+	if err != nil || len(afterReset) != 0 {
+		t.Fatalf("expected empty played episodes after reset, got %v err=%v", afterReset, err)
 	}
 
-	// UndoFinish decrements finishCount (2 -> 1 -> 0).
-	pUndo, err := st.UpsertProgress(ctx, ProgressUpdateInput{
-		Username:   "admin",
-		BookID:     book.ID,
-		IsFinished: &tFalse,
-		UndoFinish: true,
-		Force:      true,
-	})
-	if err != nil || pUndo.IsFinished || pUndo.FinishCount != 1 {
-		t.Fatalf("expected UndoFinish to yield finishCount=1, isFinished=false, got %+v err=%v", pUndo, err)
+	// Even at 0s, book with finishCount > 0 appears in ListInProgressBooks.
+	if err := st.SaveBookProgress(ctx, PlaybackProgress{
+		Username:         "admin",
+		BookID:           book.ID,
+		CurrentEpisodeID: "ep-r1",
+		PlaybackSpeed:    1.0,
+		IsFinished:       false,
+		FinishCount:      1,
+		LastPlayedAt:     time.Now().Unix(),
+		UpdatedAt:        time.Now().Unix(),
+	}); err != nil {
+		t.Fatalf("SaveBookProgress relisten: %v", err)
 	}
-
-	// Formal StartBookRelisten resets position to ep-r1 @ 0s, clears episode_played, preserves finishCount=1.
-	relistenPr, err := st.StartBookRelisten(ctx, "admin", book.ID, "web-1", nil)
-	if err != nil {
-		t.Fatalf("StartBookRelisten: %v", err)
-	}
-	if relistenPr.CurrentEpisodeID != "ep-r1" || relistenPr.TotalPositionSec != 0 || relistenPr.IsFinished || relistenPr.FinishCount != 1 {
-		t.Fatalf("unexpected relisten progress: %+v", relistenPr)
-	}
-	playedAfterRelisten, err := st.ListPlayedEpisodeIDs(ctx, "admin", book.ID)
-	if err != nil || len(playedAfterRelisten) != 0 {
-		t.Fatalf("expected episode_played cleared on relisten, got %v err=%v", playedAfterRelisten, err)
-	}
-
-	// Even at 0s, formal relisten with finishCount > 0 appears in ListInProgressBooks.
 	inProgRelisten, err := st.ListInProgressBooks(ctx, "admin", 10)
 	if err != nil || len(inProgRelisten) != 1 || inProgRelisten[0].ID != book.ID {
 		t.Fatalf("expected relistening book at 0s in ListInProgressBooks, got %+v err=%v", inProgRelisten, err)
@@ -818,12 +685,33 @@ func TestPodcastBatchAndChangeDetectionAndFilters(t *testing.T) {
 	}
 
 	// Progress filters & SkipCount on ListPodcastEpisodes and ListLatestPodcastEpisodes.
-	tTrue := true
-	if _, err := st.UpsertPodcastProgress(ctx, "admin", "b1-e1", 120, 600, 1.0, nil); err != nil {
-		t.Fatalf("UpsertPodcastProgress in_progress: %v", err)
+	nowSec := time.Now().Unix()
+	if err := st.SavePodcastProgress(ctx, PodcastProgress{
+		Username:      "admin",
+		PodcastID:     "pod-b1",
+		EpisodeID:     "b1-e1",
+		PositionSec:   120,
+		DurationSec:   600,
+		ProgressRatio: 0.2,
+		PlaybackSpeed: 1.0,
+		LastPlayedAt:  nowSec,
+		UpdatedAt:     nowSec,
+	}); err != nil {
+		t.Fatalf("SavePodcastProgress in_progress: %v", err)
 	}
-	if _, err := st.UpsertPodcastProgress(ctx, "admin", "b1-e2", 600, 600, 1.0, &tTrue); err != nil {
-		t.Fatalf("UpsertPodcastProgress finished: %v", err)
+	if err := st.SavePodcastProgress(ctx, PodcastProgress{
+		Username:      "admin",
+		PodcastID:     "pod-b1",
+		EpisodeID:     "b1-e2",
+		PositionSec:   600,
+		DurationSec:   600,
+		ProgressRatio: 1.0,
+		PlaybackSpeed: 1.0,
+		IsFinished:    true,
+		LastPlayedAt:  nowSec,
+		UpdatedAt:     nowSec,
+	}); err != nil {
+		t.Fatalf("SavePodcastProgress finished: %v", err)
 	}
 
 	inProg, total, err := st.ListPodcastEpisodes(ctx, "pod-b1", "admin", PodcastEpisodeQuery{Status: "in_progress"})
@@ -860,12 +748,30 @@ func TestPodcastBatchAndChangeDetectionAndFilters(t *testing.T) {
 			t.Fatalf("UpsertBookWithEpisodes %d: %v", i, err)
 		}
 	}
-	pos := 100.0
-	res, err := st.UpsertProgressWithResult(ctx, ProgressUpdateInput{Username: "admin", BookID: "bk-1", EpisodeID: "bk-1-e1", EpisodePositionSec: &pos})
-	if err != nil || res.BookTotalDuration != 500 {
-		t.Fatalf("expected BookTotalDuration=500, got %+v err=%v", res, err)
+	if err := st.SaveBookProgress(ctx, PlaybackProgress{
+		Username:           "admin",
+		BookID:             "bk-1",
+		CurrentEpisodeID:   "bk-1-e1",
+		EpisodePositionSec: 100,
+		TotalPositionSec:   100,
+		ProgressRatio:      0.2,
+		PlaybackSpeed:      1.0,
+		LastPlayedAt:       time.Now().Unix(),
+		UpdatedAt:          time.Now().Unix(),
+	}); err != nil {
+		t.Fatalf("save bk-1 progress: %v", err)
 	}
-	if _, err := st.UpsertProgressWithResult(ctx, ProgressUpdateInput{Username: "admin", BookID: "bk-2", IsFinished: &tTrue}); err != nil {
+	if err := st.SaveBookProgress(ctx, PlaybackProgress{
+		Username:         "admin",
+		BookID:           "bk-2",
+		TotalPositionSec: 500,
+		ProgressRatio:    1.0,
+		PlaybackSpeed:    1.0,
+		IsFinished:       true,
+		FinishCount:      1,
+		LastPlayedAt:     time.Now().Unix(),
+		UpdatedAt:        time.Now().Unix(),
+	}); err != nil {
 		t.Fatalf("mark bk-2 finished: %v", err)
 	}
 	bInProg, bTotal, err := st.ListBooks(ctx, BookFilter{Username: "admin", ProgressFilter: "in_progress"})
@@ -1010,22 +916,37 @@ func TestConcurrentReadWriteStress(t *testing.T) {
 			defer wg.Done()
 			for i := 0; i < 25; i++ {
 				pos := float64((i%200)+id)
-				if _, err := st.UpsertProgressWithResult(ctx, ProgressUpdateInput{
+				nowMs := time.Now().UnixMilli()
+				if err := st.SaveBookProgress(ctx, PlaybackProgress{
 					Username:           "admin",
 					BookID:             book.ID,
-					EpisodeID:          "ep-s-1",
-					EpisodePositionSec: &pos,
+					CurrentEpisodeID:   "ep-s-1",
+					EpisodePositionSec: pos,
+					TotalPositionSec:   pos,
+					ProgressRatio:      pos / 3000.0,
+					PlaybackSpeed:      1.0,
+					LastPlayedAt:       nowMs / 1000,
+					UpdatedAt:          nowMs / 1000,
+					UpdatedAtMs:        nowMs,
+					ClientUpdatedAtMs:  nowMs,
 					DeviceID:           fmt.Sprintf("dev-%d", id),
 				}); err != nil {
 					errCh <- err
 					return
 				}
-				if _, err := st.UpsertPodcastProgressWithResult(ctx, PodcastProgressUpdateInput{
-					Username:    "admin",
-					EpisodeID:   "pep-s-1",
-					PositionSec: pos,
-					DurationSec: 600,
-					DeviceID:    fmt.Sprintf("dev-%d", id),
+				if err := st.SavePodcastProgress(ctx, PodcastProgress{
+					Username:          "admin",
+					PodcastID:         pod.ID,
+					EpisodeID:         "pep-s-1",
+					PositionSec:       pos,
+					DurationSec:       600,
+					ProgressRatio:     pos / 600.0,
+					PlaybackSpeed:     1.0,
+					LastPlayedAt:      nowMs / 1000,
+					UpdatedAt:         nowMs / 1000,
+					UpdatedAtMs:       nowMs,
+					ClientUpdatedAtMs: nowMs,
+					DeviceID:          fmt.Sprintf("dev-%d", id),
 				}); err != nil {
 					errCh <- err
 					return

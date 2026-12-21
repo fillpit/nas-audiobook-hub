@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -15,13 +16,12 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/google/uuid"
 	"nas-audiobook-hub/internal/auth"
 	"nas-audiobook-hub/internal/config"
 	"nas-audiobook-hub/internal/db"
 	"nas-audiobook-hub/internal/media"
+	"nas-audiobook-hub/internal/playback"
 	"nas-audiobook-hub/internal/podcast"
-	"nas-audiobook-hub/internal/syncbus"
 )
 
 const (
@@ -29,26 +29,25 @@ const (
 	PodcastLibraryID = "lib-podcasts"
 )
 
-type playSession struct {
-	ID        string
-	Username  string
-	MediaType string // "book" | "podcast"
-	BookID    string
-	PodcastID string
-	EpisodeID string
-	DeviceID  string
-	Created   int64
+type Server struct {
+	Cfg      config.Config
+	DB       *db.Store
+	Media    *media.Manager
+	Podcast  *podcast.Manager
+	Playback *playback.Manager
+
+	playbackOnce     sync.Once
+	fallbackPlayback *playback.Manager
 }
 
-type Server struct {
-	Cfg     config.Config
-	DB      *db.Store
-	Media   *media.Manager
-	Podcast *podcast.Manager
-	SyncHub *syncbus.Hub
-
-	sessMu   sync.RWMutex
-	sessions map[string]playSession
+func (s *Server) playbackManager() *playback.Manager {
+	if s.Playback != nil {
+		return s.Playback
+	}
+	s.playbackOnce.Do(func() {
+		s.fallbackPlayback = playback.NewManager(s.DB)
+	})
+	return s.fallbackPlayback
 }
 
 func NewServer(cfg config.Config, store *db.Store, mm *media.Manager) *Server {
@@ -61,7 +60,7 @@ func NewServerWithPodcast(cfg config.Config, store *db.Store, mm *media.Manager,
 		DB:       store,
 		Media:    mm,
 		Podcast:  pm,
-		sessions: make(map[string]playSession),
+		Playback: playback.NewManager(store),
 	}
 }
 
@@ -649,17 +648,8 @@ func (s *Server) handlePlayItem(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(r.Body).Decode(&playReq)
 
-	sessID := "sess-" + uuid.NewString()
-	s.sessMu.Lock()
-	s.sessions[sessID] = playSession{
-		ID:        sessID,
-		Username:  u.Username,
-		MediaType: "book",
-		BookID:    id,
-		DeviceID:  strings.TrimSpace(playReq.DeviceInfo.DeviceID),
-		Created:   time.Now().Unix(),
-	}
-	s.sessMu.Unlock()
+	sess := s.playbackManager().OpenBookSession(u.Username, id, playReq.DeviceInfo.DeviceID)
+	sessID := sess.ID
 
 	audioTracks := make([]map[string]any, 0, len(eps))
 	chapters := make([]map[string]any, 0, len(eps))
@@ -703,7 +693,10 @@ func (s *Server) handlePlayItem(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) applySessionProgressPayload(ctx context.Context, username string, sess playSession, r *http.Request) {
+func decodeSessionProgressInput(r *http.Request) playback.SessionProgressInput {
+	if r.Body == nil {
+		return playback.SessionProgressInput{}
+	}
 	var req struct {
 		CurrentTime       *float64 `json:"currentTime"`
 		Duration          *float64 `json:"duration"`
@@ -713,78 +706,38 @@ func (s *Server) applySessionProgressPayload(ctx context.Context, username strin
 		Force             bool     `json:"force"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		return
+		return playback.SessionProgressInput{}
 	}
-	clientMs := req.ClientUpdatedAtMs
-	if clientMs == nil && req.UpdatedAt != nil && *req.UpdatedAt > 0 {
-		clientMs = req.UpdatedAt
-	}
-	deviceID := strings.TrimSpace(req.DeviceID)
-	if deviceID == "" {
-		deviceID = sess.DeviceID
-	}
-	if sess.MediaType == "podcast" {
-		posSec := -1.0
-		if req.CurrentTime != nil {
-			posSec = *req.CurrentTime
-		}
-		durSec := 0.0
-		if req.Duration != nil {
-			durSec = *req.Duration
-		}
-		if posSec >= 0 || durSec > 0 {
-			if res, err := s.DB.UpsertPodcastProgressWithResult(ctx, db.PodcastProgressUpdateInput{
-				Username:          username,
-				EpisodeID:         sess.EpisodeID,
-				PositionSec:       posSec,
-				DurationSec:       durSec,
-				ClientUpdatedAtMs: clientMs,
-				DeviceID:          deviceID,
-				Force:             req.Force,
-			}); err == nil && res.Applied && res.Progress != nil && s.SyncHub != nil {
-				s.SyncHub.Publish(username, syncbus.PodcastEvent(*res.Progress))
-			}
-		}
-	} else if req.CurrentTime != nil {
-		if res, err := s.DB.UpsertProgressWithResult(ctx, db.ProgressUpdateInput{
-			Username:          username,
-			BookID:            sess.BookID,
-			TotalPositionSec:  req.CurrentTime,
-			ClientUpdatedAtMs: clientMs,
-			DeviceID:          deviceID,
-			Force:             req.Force,
-		}); err == nil && res.Applied && s.SyncHub != nil {
-			s.SyncHub.Publish(username, syncbus.BookEvent(res.Progress))
-		}
+	return playback.SessionProgressInput{
+		CurrentTime:       req.CurrentTime,
+		Duration:          req.Duration,
+		ClientUpdatedAtMs: req.ClientUpdatedAtMs,
+		UpdatedAt:         req.UpdatedAt,
+		DeviceID:          req.DeviceID,
+		Force:             req.Force,
 	}
 }
 
 func (s *Server) handleSyncSession(w http.ResponseWriter, r *http.Request) {
 	u := auth.UserFromContext(r.Context())
 	sessID := chi.URLParam(r, "id")
-	s.sessMu.RLock()
-	sess, ok := s.sessions[sessID]
-	s.sessMu.RUnlock()
-	if !ok || sess.Username != u.Username {
-		http.NotFound(w, r)
+	in := decodeSessionProgressInput(r)
+	if err := s.playbackManager().SyncSession(r.Context(), u.Username, sessID, in); err != nil {
+		if errors.Is(err, playback.ErrSessionNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	s.applySessionProgressPayload(r.Context(), u.Username, sess, r)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleCloseSession(w http.ResponseWriter, r *http.Request) {
 	u := auth.UserFromContext(r.Context())
 	sessID := chi.URLParam(r, "id")
-	s.sessMu.Lock()
-	sess, ok := s.sessions[sessID]
-	if ok && sess.Username == u.Username {
-		delete(s.sessions, sessID)
-	}
-	s.sessMu.Unlock()
-	if ok {
-		s.applySessionProgressPayload(r.Context(), u.Username, sess, r)
-	}
+	in := decodeSessionProgressInput(r)
+	_ = s.playbackManager().CloseSession(r.Context(), u.Username, sessID, in)
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -846,26 +799,19 @@ func (s *Server) handlePatchProgress(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Bad Request", http.StatusBadRequest)
 		return
 	}
-	clientMs := req.ClientUpdatedAtMs
-	if clientMs == nil && req.UpdatedAt != nil && *req.UpdatedAt > 0 {
-		clientMs = req.UpdatedAt
-	}
-	res, err := s.DB.UpsertProgressWithResult(r.Context(), db.ProgressUpdateInput{
+	res, err := s.playbackManager().RecordBookProgress(r.Context(), playback.BookProgressInput{
 		Username:          u.Username,
 		BookID:            id,
 		TotalPositionSec:  req.CurrentTime,
 		IsFinished:        req.IsFinished,
 		UndoFinish:        req.UndoFinish,
-		ClientUpdatedAtMs: clientMs,
+		ClientUpdatedAtMs: playback.ResolveClientTimestampMs(req.ClientUpdatedAtMs, req.UpdatedAt),
 		DeviceID:          strings.TrimSpace(req.DeviceID),
 		Force:             req.Force,
 	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
-	}
-	if res.Applied && s.SyncHub != nil {
-		s.SyncHub.Publish(u.Username, syncbus.BookEvent(res.Progress))
 	}
 	payload := buildABSProgress(db.Book{ID: id, TotalDuration: res.BookTotalDuration}, res.Progress)
 	payload["applied"] = res.Applied

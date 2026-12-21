@@ -377,14 +377,15 @@ func TestRelocateBookDirOnEditAndScrape(t *testing.T) {
 	}
 	orig := books[0]
 	epsOrig, _, _ := store.ListEpisodes(ctx, orig.ID, db.EpisodeQuery{Order: "asc"})
-	pos := 12.5
-	if _, err := store.UpsertProgress(ctx, db.ProgressUpdateInput{
+	if err := store.SaveBookProgress(ctx, db.PlaybackProgress{
 		Username:           "admin",
 		BookID:             orig.ID,
-		EpisodeID:          epsOrig[0].ID,
-		EpisodePositionSec: &pos,
+		CurrentEpisodeID:   epsOrig[0].ID,
+		EpisodePositionSec: 12.5,
+		TotalPositionSec:   12.5,
+		PlaybackSpeed:      1.0,
 	}); err != nil {
-		t.Fatalf("UpsertProgress: %v", err)
+		t.Fatalf("SaveBookProgress: %v", err)
 	}
 
 	// Apply scrape with renameDir=true
@@ -537,14 +538,15 @@ func TestArchiveOverwriteReplacesDirAndMovesOldToTrashAndPreservesProgress(t *te
 		t.Fatalf("unexpected relDir: %s", oldBook.RelDir)
 	}
 	epsOld, _, _ := store.ListEpisodes(ctx, oldBook.ID, db.EpisodeQuery{Order: "asc"})
-	pos := 33.5
-	if _, err := store.UpsertProgress(ctx, db.ProgressUpdateInput{
+	if err := store.SaveBookProgress(ctx, db.PlaybackProgress{
 		Username:           "admin",
 		BookID:             oldBook.ID,
-		EpisodeID:          epsOld[0].ID,
-		EpisodePositionSec: &pos,
+		CurrentEpisodeID:   epsOld[0].ID,
+		EpisodePositionSec: 33.5,
+		TotalPositionSec:   33.5,
+		PlaybackSpeed:      1.0,
 	}); err != nil {
-		t.Fatalf("UpsertProgress: %v", err)
+		t.Fatalf("SaveBookProgress: %v", err)
 	}
 
 	// 2. Archive new version with same narrator & title (1 m4a episode)

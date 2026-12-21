@@ -1,13 +1,13 @@
-package syncbus
+package playback
 
 import (
 	"sync"
-	"time"
 
 	"nas-audiobook-hub/internal/db"
 )
 
 // ProgressEvent represents a real-time playback progress update pushed to connected clients.
+// JSON tags are kept 100% compatible with the existing SSE protocol.
 type ProgressEvent struct {
 	MediaType             string   `json:"mediaType"`
 	BookID                string   `json:"bookId,omitempty"`
@@ -28,7 +28,7 @@ type ProgressEvent struct {
 	DeviceID              string   `json:"deviceId,omitempty"`
 }
 
-func BookEvent(p db.PlaybackProgress) ProgressEvent {
+func bookEvent(p db.PlaybackProgress) ProgressEvent {
 	return ProgressEvent{
 		MediaType:          "book",
 		BookID:             p.BookID,
@@ -45,8 +45,14 @@ func BookEvent(p db.PlaybackProgress) ProgressEvent {
 	}
 }
 
-func BookPlayedEpisodesEvent(bookID string, playedIDs []string, deviceID string) ProgressEvent {
-	nowMs := time.Now().UnixMilli()
+func bookRelistenEvent(p db.PlaybackProgress) ProgressEvent {
+	evt := bookEvent(p)
+	evt.PlayedEpisodesChanged = true
+	evt.PlayedEpisodeIDs = []string{}
+	return evt
+}
+
+func bookPlayedEpisodesEvent(bookID string, playedIDs []string, deviceID string, nowMs int64) ProgressEvent {
 	if playedIDs == nil {
 		playedIDs = []string{}
 	}
@@ -61,7 +67,7 @@ func BookPlayedEpisodesEvent(bookID string, playedIDs []string, deviceID string)
 	}
 }
 
-func PodcastEvent(p db.PodcastProgress) ProgressEvent {
+func podcastEvent(p db.PodcastProgress) ProgressEvent {
 	return ProgressEvent{
 		MediaType:     "podcast",
 		PodcastID:     p.PodcastID,
@@ -81,19 +87,19 @@ type subscriber struct {
 	ch chan ProgressEvent
 }
 
-// Hub fans out progress update events per username without blocking writers.
-type Hub struct {
+// eventHub fans out progress update events per username without blocking writers.
+type eventHub struct {
 	mu   sync.RWMutex
 	subs map[string]map[*subscriber]struct{}
 }
 
-func NewHub() *Hub {
-	return &Hub{
+func newEventHub() *eventHub {
+	return &eventHub{
 		subs: make(map[string]map[*subscriber]struct{}),
 	}
 }
 
-func (h *Hub) Subscribe(username string) (<-chan ProgressEvent, func()) {
+func (h *eventHub) subscribe(username string) (<-chan ProgressEvent, func()) {
 	sub := &subscriber{
 		ch: make(chan ProgressEvent, 16),
 	}
@@ -117,7 +123,7 @@ func (h *Hub) Subscribe(username string) (<-chan ProgressEvent, func()) {
 	return sub.ch, cancel
 }
 
-func (h *Hub) Publish(username string, evt ProgressEvent) {
+func (h *eventHub) publish(username string, evt ProgressEvent) {
 	if h == nil || username == "" {
 		return
 	}

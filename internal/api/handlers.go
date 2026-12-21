@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -19,27 +20,39 @@ import (
 	"nas-audiobook-hub/internal/db"
 	"nas-audiobook-hub/internal/library"
 	"nas-audiobook-hub/internal/media"
+	"nas-audiobook-hub/internal/playback"
 	"nas-audiobook-hub/internal/podcast"
 	"nas-audiobook-hub/internal/scraper"
-	"nas-audiobook-hub/internal/syncbus"
 )
 
 type Server struct {
-	Cfg     config.Config
-	DB      *db.Store
-	Lib     *library.Manager
-	Scraper *scraper.Coordinator
-	Media   *media.Manager
-	Podcast *podcast.Manager
-	AI      *ai.Manager
-	SyncHub *syncbus.Hub
+	Cfg      config.Config
+	DB       *db.Store
+	Lib      *library.Manager
+	Scraper  *scraper.Coordinator
+	Media    *media.Manager
+	Podcast  *podcast.Manager
+	AI       *ai.Manager
+	Playback *playback.Manager
 
-	mediaOnce       sync.Once
-	fallbackMedia   *media.Manager
-	podcastOnce     sync.Once
-	fallbackPodcast *podcast.Manager
-	aiOnce          sync.Once
-	fallbackAI      *ai.Manager
+	mediaOnce        sync.Once
+	fallbackMedia    *media.Manager
+	podcastOnce      sync.Once
+	fallbackPodcast  *podcast.Manager
+	aiOnce           sync.Once
+	fallbackAI       *ai.Manager
+	playbackOnce     sync.Once
+	fallbackPlayback *playback.Manager
+}
+
+func (s *Server) playbackManager() *playback.Manager {
+	if s.Playback != nil {
+		return s.Playback
+	}
+	s.playbackOnce.Do(func() {
+		s.fallbackPlayback = playback.NewManager(s.DB)
+	})
+	return s.fallbackPlayback
 }
 
 func (s *Server) mediaManager() *media.Manager {
@@ -430,7 +443,7 @@ func (s *Server) handleUpsertProgress(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
 		return
 	}
-	res, err := s.DB.UpsertProgressWithResult(r.Context(), db.ProgressUpdateInput{
+	res, err := s.playbackManager().RecordBookProgress(r.Context(), playback.BookProgressInput{
 		Username:           u.Username,
 		BookID:             id,
 		EpisodeID:          req.EpisodeID,
@@ -446,9 +459,6 @@ func (s *Server) handleUpsertProgress(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
-	}
-	if res.Applied && s.SyncHub != nil {
-		s.SyncHub.Publish(u.Username, syncbus.BookEvent(res.Progress))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"progress": res.Progress,
@@ -467,17 +477,15 @@ func (s *Server) handleRelistenBook(w http.ResponseWriter, r *http.Request) {
 	if r.Body != nil {
 		_ = json.NewDecoder(r.Body).Decode(&req)
 	}
-	deviceID := strings.TrimSpace(req.DeviceID)
-	pr, err := s.DB.StartBookRelisten(r.Context(), u.Username, id, deviceID, req.ClientUpdatedAtMs)
+	pr, err := s.playbackManager().RelistenBook(r.Context(), playback.RelistenInput{
+		Username:          u.Username,
+		BookID:            id,
+		DeviceID:          strings.TrimSpace(req.DeviceID),
+		ClientUpdatedAtMs: req.ClientUpdatedAtMs,
+	})
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
-	}
-	if s.SyncHub != nil {
-		evt := syncbus.BookEvent(pr)
-		evt.PlayedEpisodesChanged = true
-		evt.PlayedEpisodeIDs = []string{}
-		s.SyncHub.Publish(u.Username, evt)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"progress":         pr,
@@ -510,37 +518,22 @@ func (s *Server) handleUpdatePlayedEpisodes(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
 		return
 	}
-	var (
-		ids []string
-		err error
-	)
-	switch strings.TrimSpace(req.Action) {
-	case "mark", "unmark":
-		targets := make([]string, 0, len(req.EpisodeIDs)+1)
-		targets = append(targets, req.EpisodeIDs...)
-		if strings.TrimSpace(req.EpisodeID) != "" {
-			targets = append(targets, req.EpisodeID)
-		}
-		ids, err = s.DB.SetEpisodesPlayed(r.Context(), u.Username, id, targets, req.Action == "mark")
-	case "mark_up_to":
-		if strings.TrimSpace(req.EpisodeID) == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "缺少目标章节 episodeId"})
+	ids, err := s.playbackManager().UpdatePlayedEpisodes(r.Context(), playback.PlayedEpisodesInput{
+		Username:      u.Username,
+		BookID:        id,
+		Action:        req.Action,
+		EpisodeID:     req.EpisodeID,
+		EpisodeIDs:    req.EpisodeIDs,
+		IncludeTarget: req.IncludeTarget,
+		DeviceID:      req.DeviceID,
+	})
+	if err != nil {
+		if errors.Is(err, playback.ErrMissingEpisodeID) || errors.Is(err, playback.ErrInvalidAction) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
-		ids, err = s.DB.MarkEpisodesPlayedUpTo(r.Context(), u.Username, id, strings.TrimSpace(req.EpisodeID), req.IncludeTarget)
-	case "reset":
-		err = s.DB.ResetPlayedEpisodes(r.Context(), u.Username, id)
-		ids = []string{}
-	default:
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "不支持的操作类型"})
-		return
-	}
-	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
-	}
-	if s.SyncHub != nil {
-		s.SyncHub.Publish(u.Username, syncbus.BookPlayedEpisodesEvent(id, ids, strings.TrimSpace(req.DeviceID)))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"playedEpisodeIds": ids})
 }
@@ -552,17 +545,14 @@ func (s *Server) handleProgressEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := auth.UserFromContext(r.Context())
-	if s.SyncHub == nil {
-		http.Error(w, "Sync hub unavailable", http.StatusServiceUnavailable)
-		return
-	}
+	pb := s.playbackManager()
 
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 
-	ch, cancel := s.SyncHub.Subscribe(u.Username)
+	ch, cancel := pb.Subscribe(u.Username)
 	defer cancel()
 
 	_, _ = w.Write([]byte(": connected\n\n"))

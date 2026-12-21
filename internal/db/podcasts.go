@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"math"
 	"strings"
 	"time"
 )
@@ -1098,128 +1097,17 @@ func (s *Store) ListPodcastProgressByUser(ctx context.Context, username string) 
 	return res, rows.Err()
 }
 
-type PodcastProgressUpdateInput struct {
-	Username          string
-	EpisodeID         string
-	PositionSec       float64
-	DurationSec       float64
-	PlaybackSpeed     float64
-	IsFinished        *bool
-	ClientUpdatedAtMs *int64
-	DeviceID          string
-	Force             bool
+// PodcastProgressTx exposes transactional context for computing a podcast episode progress transition.
+type PodcastProgressTx struct {
+	PodcastID       string
+	EpisodeDuration int
+	Existing        *PodcastProgress
 }
 
-type PodcastProgressWriteResult struct {
-	Progress *PodcastProgress
-	Applied  bool
-	Stale    bool
-}
-
-func (s *Store) UpsertPodcastProgress(ctx context.Context, username, episodeID string, posSec, durSec, speed float64, isFinished *bool) (*PodcastProgress, error) {
-	res, err := s.UpsertPodcastProgressWithResult(ctx, PodcastProgressUpdateInput{
-		Username:      username,
-		EpisodeID:     episodeID,
-		PositionSec:   posSec,
-		DurationSec:   durSec,
-		PlaybackSpeed: speed,
-		IsFinished:    isFinished,
-	})
-	return res.Progress, err
-}
-
-func (s *Store) UpsertPodcastProgressWithResult(ctx context.Context, in PodcastProgressUpdateInput) (PodcastProgressWriteResult, error) {
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return PodcastProgressWriteResult{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var podcastID string
-	var epDur int
-	err = tx.QueryRowContext(ctx, `SELECT podcast_id, duration FROM podcast_episodes WHERE id = ?`, in.EpisodeID).Scan(&podcastID, &epDur)
-	if errors.Is(err, sql.ErrNoRows) {
-		return PodcastProgressWriteResult{}, sql.ErrNoRows
-	}
-	if err != nil {
-		return PodcastProgressWriteResult{}, err
-	}
-
-	existing, err := getPodcastProgressWithQueryer(ctx, tx, in.Username, in.EpisodeID)
-	if err != nil {
-		return PodcastProgressWriteResult{}, err
-	}
-
-	if existing != nil && !in.Force && in.ClientUpdatedAtMs != nil && *in.ClientUpdatedAtMs > 0 {
-		existingMs := effectiveProgressTimestampMs(existing.ClientUpdatedAtMs, existing.UpdatedAtMs, existing.UpdatedAt)
-		if existingMs > 0 && *in.ClientUpdatedAtMs+staleToleranceMs < existingMs {
-			return PodcastProgressWriteResult{
-				Progress: existing,
-				Applied:  false,
-				Stale:    true,
-			}, nil
-		}
-	}
-
-	p := PodcastProgress{
-		Username:      in.Username,
-		PodcastID:     podcastID,
-		EpisodeID:     in.EpisodeID,
-		PlaybackSpeed: 1.0,
-	}
-	if existing != nil {
-		p = *existing
-	}
-
-	if in.PositionSec >= 0 {
-		p.PositionSec = in.PositionSec
-	}
-	if in.DurationSec > 0 {
-		p.DurationSec = in.DurationSec
-	} else if p.DurationSec <= 0 && epDur > 0 {
-		p.DurationSec = float64(epDur)
-	}
-	if in.PlaybackSpeed >= 0.5 && in.PlaybackSpeed <= 3.5 {
-		p.PlaybackSpeed = in.PlaybackSpeed
-	}
-	if p.PlaybackSpeed <= 0 {
-		p.PlaybackSpeed = 1.0
-	}
-
-	if p.DurationSec > 0 {
-		if p.PositionSec > p.DurationSec {
-			p.PositionSec = p.DurationSec
-		}
-		p.ProgressRatio = math.Min(1.0, math.Max(0.0, p.PositionSec/p.DurationSec))
-	}
-
-	if in.IsFinished != nil {
-		p.IsFinished = *in.IsFinished
-		if p.IsFinished {
-			p.ProgressRatio = 1.0
-			if p.DurationSec > 0 && p.PositionSec == 0 {
-				p.PositionSec = p.DurationSec
-			}
-		} else if in.PositionSec == 0 && p.ProgressRatio >= 1.0 {
-			p.ProgressRatio = 0
-			p.PositionSec = 0
-		}
-	} else if p.DurationSec > 30 && p.PositionSec >= p.DurationSec-10 {
-		p.IsFinished = true
-		p.ProgressRatio = 1.0
-	}
-
-	nowMs := time.Now().UnixMilli()
-	now := nowMs / 1000
-	p.LastPlayedAt = now
-	p.UpdatedAt = now
-	p.UpdatedAtMs = nowMs
-	p.ClientUpdatedAtMs = clampClientTimestampMs(in.ClientUpdatedAtMs, nowMs)
-	if in.DeviceID != "" {
-		p.DeviceID = in.DeviceID
-	}
-
-	_, err = tx.ExecContext(ctx, `
+func upsertPodcastProgressRow(ctx context.Context, exec interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}, p PodcastProgress) error {
+	_, err := exec.ExecContext(ctx, `
 		INSERT INTO podcast_progress (
 			username, podcast_id, episode_id, position_sec, duration_sec,
 			progress_ratio, playback_speed, is_finished, last_played_at, updated_at,
@@ -1240,13 +1128,59 @@ func (s *Store) UpsertPodcastProgressWithResult(ctx context.Context, in PodcastP
 		p.ProgressRatio, p.PlaybackSpeed, boolToInt(p.IsFinished), p.LastPlayedAt, p.UpdatedAt,
 		p.UpdatedAtMs, p.ClientUpdatedAtMs, p.DeviceID,
 	)
+	return err
+}
+
+// SavePodcastProgress writes a PodcastProgress row verbatim without applying transition rules.
+func (s *Store) SavePodcastProgress(ctx context.Context, p PodcastProgress) error {
+	return upsertPodcastProgressRow(ctx, s.DB, p)
+}
+
+// UpdatePodcastProgressTx runs a caller-supplied transition inside a write transaction and persists changes atomically.
+func (s *Store) UpdatePodcastProgressTx(
+	ctx context.Context,
+	username, episodeID string,
+	fn func(tx PodcastProgressTx) (next PodcastProgress, persist bool, err error),
+) (PodcastProgress, bool, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return PodcastProgressWriteResult{}, err
+		return PodcastProgress{}, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var podcastID string
+	var epDur int
+	err = tx.QueryRowContext(ctx, `SELECT podcast_id, duration FROM podcast_episodes WHERE id = ?`, episodeID).Scan(&podcastID, &epDur)
+	if errors.Is(err, sql.ErrNoRows) {
+		return PodcastProgress{}, false, sql.ErrNoRows
+	}
+	if err != nil {
+		return PodcastProgress{}, false, err
+	}
+
+	existing, err := getPodcastProgressWithQueryer(ctx, tx, username, episodeID)
+	if err != nil {
+		return PodcastProgress{}, false, err
+	}
+
+	next, persist, err := fn(PodcastProgressTx{
+		PodcastID:       podcastID,
+		EpisodeDuration: epDur,
+		Existing:        existing,
+	})
+	if err != nil {
+		return PodcastProgress{}, false, err
+	}
+	if !persist {
+		return next, false, nil
+	}
+	if err := upsertPodcastProgressRow(ctx, tx, next); err != nil {
+		return PodcastProgress{}, false, err
 	}
 	if err := tx.Commit(); err != nil {
-		return PodcastProgressWriteResult{}, err
+		return PodcastProgress{}, false, err
 	}
-	return PodcastProgressWriteResult{Progress: &p, Applied: true, Stale: false}, nil
+	return next, true, nil
 }
 
 // MarkOlderPodcastEpisodesFinished marks episodes older than the newest keepLatest

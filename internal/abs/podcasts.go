@@ -9,10 +9,9 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/google/uuid"
 	"nas-audiobook-hub/internal/auth"
 	"nas-audiobook-hub/internal/db"
-	"nas-audiobook-hub/internal/syncbus"
+	"nas-audiobook-hub/internal/playback"
 )
 
 func (s *Server) absPodcastLibraryObject() map[string]any {
@@ -282,18 +281,8 @@ func (s *Server) handlePlayPodcastEpisode(w http.ResponseWriter, r *http.Request
 	}
 	_ = json.NewDecoder(r.Body).Decode(&playReq)
 
-	sessID := "sess-" + uuid.NewString()
-	s.sessMu.Lock()
-	s.sessions[sessID] = playSession{
-		ID:        sessID,
-		Username:  u.Username,
-		MediaType: "podcast",
-		PodcastID: podID,
-		EpisodeID: epID,
-		DeviceID:  strings.TrimSpace(playReq.DeviceInfo.DeviceID),
-		Created:   time.Now().Unix(),
-	}
-	s.sessMu.Unlock()
+	sess := s.playbackManager().OpenPodcastSession(u.Username, podID, epID, playReq.DeviceInfo.DeviceID)
+	sessID := sess.ID
 
 	epObj := s.buildABSPodcastEpisode(*ep, 0)
 	audioTracks := []map[string]any{}
@@ -374,27 +363,19 @@ func (s *Server) handlePatchPodcastProgress(w http.ResponseWriter, r *http.Reque
 	if req.Duration != nil {
 		durSec = *req.Duration
 	}
-	clientMs := req.ClientUpdatedAtMs
-	if clientMs == nil && req.UpdatedAt != nil && *req.UpdatedAt > 0 {
-		clientMs = req.UpdatedAt
-	}
-
-	res, err := s.DB.UpsertPodcastProgressWithResult(r.Context(), db.PodcastProgressUpdateInput{
+	res, err := s.playbackManager().RecordPodcastProgress(r.Context(), playback.PodcastProgressInput{
 		Username:          u.Username,
 		EpisodeID:         epID,
 		PositionSec:       posSec,
 		DurationSec:       durSec,
 		IsFinished:        req.IsFinished,
-		ClientUpdatedAtMs: clientMs,
+		ClientUpdatedAtMs: playback.ResolveClientTimestampMs(req.ClientUpdatedAtMs, req.UpdatedAt),
 		DeviceID:          strings.TrimSpace(req.DeviceID),
 		Force:             req.Force,
 	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
-	}
-	if res.Applied && res.Progress != nil && s.SyncHub != nil {
-		s.SyncHub.Publish(u.Username, syncbus.PodcastEvent(*res.Progress))
 	}
 	payload := buildABSPodcastProgress(*res.Progress)
 	payload["applied"] = res.Applied
@@ -420,47 +401,21 @@ func (s *Server) handleBatchUpdateProgress(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	batch := make([]playback.BatchProgressItem, 0, len(items))
 	for _, it := range items {
-		clientMs := it.ClientUpdatedAtMs
-		if clientMs == nil && it.UpdatedAt != nil && *it.UpdatedAt > 0 {
-			clientMs = it.UpdatedAt
-		}
-		deviceID := strings.TrimSpace(it.DeviceID)
-		if strings.TrimSpace(it.EpisodeID) != "" {
-			posSec := -1.0
-			if it.CurrentTime != nil {
-				posSec = *it.CurrentTime
-			}
-			durSec := 0.0
-			if it.Duration != nil {
-				durSec = *it.Duration
-			}
-			if res, err := s.DB.UpsertPodcastProgressWithResult(r.Context(), db.PodcastProgressUpdateInput{
-				Username:          u.Username,
-				EpisodeID:         it.EpisodeID,
-				PositionSec:       posSec,
-				DurationSec:       durSec,
-				IsFinished:        it.IsFinished,
-				ClientUpdatedAtMs: clientMs,
-				DeviceID:          deviceID,
-				Force:             it.Force,
-			}); err == nil && res.Applied && res.Progress != nil && s.SyncHub != nil {
-				s.SyncHub.Publish(u.Username, syncbus.PodcastEvent(*res.Progress))
-			}
-		} else if strings.TrimSpace(it.LibraryItemID) != "" {
-			if res, err := s.DB.UpsertProgressWithResult(r.Context(), db.ProgressUpdateInput{
-				Username:          u.Username,
-				BookID:            it.LibraryItemID,
-				TotalPositionSec:  it.CurrentTime,
-				IsFinished:        it.IsFinished,
-				ClientUpdatedAtMs: clientMs,
-				DeviceID:          deviceID,
-				Force:             it.Force,
-			}); err == nil && res.Applied && s.SyncHub != nil {
-				s.SyncHub.Publish(u.Username, syncbus.BookEvent(res.Progress))
-			}
-		}
+		batch = append(batch, playback.BatchProgressItem{
+			LibraryItemID:     it.LibraryItemID,
+			EpisodeID:         it.EpisodeID,
+			CurrentTime:       it.CurrentTime,
+			Duration:          it.Duration,
+			IsFinished:        it.IsFinished,
+			ClientUpdatedAtMs: it.ClientUpdatedAtMs,
+			UpdatedAt:         it.UpdatedAt,
+			DeviceID:          it.DeviceID,
+			Force:             it.Force,
+		})
 	}
+	s.playbackManager().RecordBatchProgress(r.Context(), u.Username, batch)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

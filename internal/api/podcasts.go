@@ -16,8 +16,8 @@ import (
 	"nas-audiobook-hub/internal/auth"
 	"nas-audiobook-hub/internal/db"
 	"nas-audiobook-hub/internal/media"
+	"nas-audiobook-hub/internal/playback"
 	"nas-audiobook-hub/internal/podcast"
-	"nas-audiobook-hub/internal/syncbus"
 )
 
 func (s *Server) podcastManager() *podcast.Manager {
@@ -413,7 +413,7 @@ func (s *Server) handleUpsertPodcastProgress(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
 		return
 	}
-	res, err := s.DB.UpsertPodcastProgressWithResult(r.Context(), db.PodcastProgressUpdateInput{
+	res, err := s.playbackManager().RecordPodcastProgress(r.Context(), playback.PodcastProgressInput{
 		Username:          u.Username,
 		EpisodeID:         id,
 		PositionSec:       req.PositionSec,
@@ -427,9 +427,6 @@ func (s *Server) handleUpsertPodcastProgress(w http.ResponseWriter, r *http.Requ
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
-	}
-	if res.Applied && res.Progress != nil && s.SyncHub != nil {
-		s.SyncHub.Publish(u.Username, syncbus.PodcastEvent(*res.Progress))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"progress": res.Progress,

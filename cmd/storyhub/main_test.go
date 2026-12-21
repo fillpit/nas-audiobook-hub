@@ -1458,14 +1458,20 @@ func TestABSItemOptimizationGzipCompactETagAndPlayDedup(t *testing.T) {
 	if err := store.UpsertBookWithEpisodes(context.Background(), book, eps); err != nil {
 		t.Fatalf("UpsertBookWithEpisodes: %v", err)
 	}
-	finished := true
-	if _, err := store.UpsertProgressWithResult(context.Background(), db.ProgressUpdateInput{
-		Username:   "admin",
-		BookID:     book.ID,
-		IsFinished: &finished,
-		Force:      true,
+	if err := store.SaveBookProgress(context.Background(), db.PlaybackProgress{
+		Username:          "admin",
+		BookID:            book.ID,
+		TotalPositionSec:  float64(book.TotalDuration),
+		ProgressRatio:     1.0,
+		PlaybackSpeed:     1.0,
+		IsFinished:        true,
+		FinishCount:       1,
+		LastPlayedAt:      now,
+		UpdatedAt:         now,
+		UpdatedAtMs:       now * 1000,
+		ClientUpdatedAtMs: now * 1000,
 	}); err != nil {
-		t.Fatalf("UpsertProgressWithResult: %v", err)
+		t.Fatalf("SaveBookProgress: %v", err)
 	}
 
 	mm := media.NewManager(cfg)
