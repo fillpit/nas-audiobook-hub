@@ -19,6 +19,7 @@ import (
 	"nas-audiobook-hub/internal/audio"
 	"nas-audiobook-hub/internal/config"
 	"nas-audiobook-hub/internal/db"
+	"nas-audiobook-hub/internal/netutil"
 )
 
 const (
@@ -43,6 +44,7 @@ func prepareAudioChunks(
 	ep *db.PodcastEpisode,
 	provider string,
 	jobDir string,
+	audioProvider EpisodeAudioProvider,
 ) ([]audioChunk, func(), error) {
 	if err := os.MkdirAll(jobDir, 0o777); err != nil {
 		return nil, func() {}, err
@@ -54,22 +56,34 @@ func prepareAudioChunks(
 	srcPath := ""
 	srcContentType := strings.TrimSpace(ep.ContentType)
 
-	if ep.DownloadStatus == "downloaded" && strings.TrimSpace(ep.RelPath) != "" {
-		candidate := filepath.Join(cfg.EffectivePodcastDir(), filepath.FromSlash(ep.RelPath))
-		if st, err := os.Stat(candidate); err == nil && !st.IsDir() && st.Size() > 0 {
-			srcPath = candidate
-		}
-	}
-
-	if srcPath == "" {
-		downloadedPath, detectedCT, err := downloadRemoteAudio(ctx, httpClient, ep, jobDir)
+	if audioProvider != nil {
+		acquiredPath, detectedCT, err := audioProvider.AcquireEpisodeAudio(ctx, ep, jobDir)
 		if err != nil {
 			cleanup()
 			return nil, func() {}, err
 		}
-		srcPath = downloadedPath
-		if srcContentType == "" {
-			srcContentType = detectedCT
+		srcPath = acquiredPath
+		if strings.TrimSpace(detectedCT) != "" {
+			srcContentType = strings.TrimSpace(detectedCT)
+		}
+	} else {
+		if ep.DownloadStatus == "downloaded" && strings.TrimSpace(ep.RelPath) != "" {
+			candidate := filepath.Join(cfg.EffectivePodcastDir(), filepath.FromSlash(ep.RelPath))
+			if st, err := os.Stat(candidate); err == nil && !st.IsDir() && st.Size() > 0 {
+				srcPath = candidate
+			}
+		}
+
+		if srcPath == "" {
+			downloadedPath, detectedCT, err := downloadRemoteAudio(ctx, httpClient, ep, jobDir)
+			if err != nil {
+				cleanup()
+				return nil, func() {}, err
+			}
+			srcPath = downloadedPath
+			if srcContentType == "" {
+				srcContentType = detectedCT
+			}
 		}
 	}
 
@@ -188,15 +202,11 @@ func prepareAudioChunks(
 }
 
 func downloadRemoteAudio(ctx context.Context, httpClient *http.Client, ep *db.PodcastEpisode, jobDir string) (string, string, error) {
-	rawURL := strings.TrimSpace(ep.AudioURL)
-	u, err := url.Parse(rawURL)
+	rawURL, err := netutil.ValidateHTTPURL(ep.AudioURL)
 	if err != nil {
 		return "", "", fmt.Errorf("单集音频链接无效: %w", err)
 	}
-	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
-	if (scheme != "http" && scheme != "https") || strings.TrimSpace(u.Host) == "" {
-		return "", "", fmt.Errorf("单集音频链接仅支持 http/https")
-	}
+	u, _ := url.Parse(rawURL)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {

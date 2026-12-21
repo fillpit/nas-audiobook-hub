@@ -15,3 +15,5 @@
 - **Sync Conflict（跨设备同步冲突）**：本地处于播放中（`playing=true`）且收到其他设备偏移超过 5s、跨集或完播变更的 `Progress Event` 时产生的冲突提示；暂停态下则静默对齐。
 - **Sync Invalidation（作用域同步失效）**：播放引擎在本地变更或远端同步事件后发出的带作用域失效信号（`all` / `book` / `podcast` 及实体 ID），让页面按需刷新，避免粗粒度版本号触发无关重拉。
 - **Cover Art（封面图）**：按内容哈希 `coverArtId` 缓存于 `DATA_DIR/covers` 并支持目录回退探测的作品封面；双协议统一仅在命中 `coverArtId` 且请求携带版本参数（`cid` / `v` / `ts` / `updatedAt`）时返回 `immutable` 缓存头，否则返回 `private, no-cache`。
+- **Transport Pool（共享代理传输池）**：由 `internal/netutil` 提供的线程安全 `*http.Transport` 复用池，按 `(proxyURL, respHeaderTimeout)` 缓存连接池并统一对回环/私网/CGNAT/单标签主机直连绕过代理。
+- **Episode Audio Provider（单集音频供给接缝）**：`internal/ai` 定义的窄接口，由 `podcast.Manager` 实现，统一按「本地归档零拷贝 → YouTube `yt-dlp` 拉取 → 远端 HTTP 下载」顺序供给待转写音频，消除 `ai` 与 `podcast` 的包级耦合。

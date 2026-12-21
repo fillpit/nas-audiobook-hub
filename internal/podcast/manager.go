@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -25,6 +24,7 @@ import (
 	"nas-audiobook-hub/internal/config"
 	"nas-audiobook-hub/internal/db"
 	"nas-audiobook-hub/internal/media"
+	"nas-audiobook-hub/internal/netutil"
 )
 
 const (
@@ -35,7 +35,35 @@ const (
 	episodeDlTimeout     = 30 * time.Minute
 	maxFeedBytes         = 64 * 1024 * 1024
 	maxCoverBytes        = 10 * 1024 * 1024
+	maxRemoteAudioBytes  = 512 * 1024 * 1024
+	podcastRespHdrWait   = 30 * time.Second
 )
+
+// Option configures a podcast Manager created by NewManager.
+type Option func(*Manager)
+
+// WithTransportPool injects a shared netutil.TransportPool that is not closed when Manager.Close runs.
+func WithTransportPool(pool *netutil.TransportPool) Option {
+	return func(m *Manager) {
+		if pool != nil {
+			m.pool = pool
+			m.ownsPool = false
+		}
+	}
+}
+
+// WithWorkers overrides the number of background download worker goroutines (0 disables workers).
+func WithWorkers(n int) Option {
+	return func(m *Manager) {
+		if n < 0 {
+			n = 0
+		}
+		if n > maxWorkerConcurrency {
+			n = maxWorkerConcurrency
+		}
+		m.workerCount = n
+	}
+}
 
 type SubscribeRequest struct {
 	FeedURL              string `json:"feedUrl"`
@@ -130,27 +158,71 @@ type Manager struct {
 	refreshing      bool
 	lastRefreshAt   int64
 	refreshMu       sync.Mutex
+
+	cancel      context.CancelFunc
+	wg          sync.WaitGroup
+	closeOnce   sync.Once
+	pool        *netutil.TransportPool
+	ownsPool    bool
+	poolMu      sync.Mutex
+	workerCount int
 }
 
-func NewManager(cfg config.Config, store Store, mm *media.Manager, baseCtx context.Context) *Manager {
+func NewManager(cfg config.Config, store Store, mm *media.Manager, baseCtx context.Context, opts ...Option) *Manager {
 	if baseCtx == nil {
 		baseCtx = context.Background()
 	}
 	if mm == nil {
 		mm = media.NewManager(cfg)
 	}
+	ctx, cancel := context.WithCancel(baseCtx)
 	m := &Manager{
 		Cfg:             cfg,
 		Store:           store,
 		Media:           mm,
-		BaseCtx:         baseCtx,
+		BaseCtx:         ctx,
+		cancel:          cancel,
 		activeDownloads: make(map[string]*ActiveDownload),
 		queuedSet:       make(map[string]bool),
 		queueCh:         make(chan string, 4096),
 		slotNotify:      make(chan struct{}, 16),
+		workerCount:     maxWorkerConcurrency,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(m)
+		}
+	}
+	if m.pool == nil {
+		m.pool = netutil.NewTransportPool()
+		m.ownsPool = true
 	}
 	m.initAndStartWorkers()
 	return m
+}
+
+// Close cancels background download workers, waits for them to exit, and closes idle
+// connections if this Manager owns its TransportPool. Close is safe to call multiple times.
+func (m *Manager) Close() {
+	m.closeOnce.Do(func() {
+		if m.cancel != nil {
+			m.cancel()
+		}
+		m.wg.Wait()
+		if m.ownsPool && m.pool != nil {
+			m.pool.CloseIdleConnections()
+		}
+	})
+}
+
+func (m *Manager) transportPool() *netutil.TransportPool {
+	m.poolMu.Lock()
+	defer m.poolMu.Unlock()
+	if m.pool == nil {
+		m.pool = netutil.NewTransportPool()
+		m.ownsPool = true
+	}
+	return m.pool
 }
 
 func (m *Manager) initAndStartWorkers() {
@@ -166,7 +238,8 @@ func (m *Manager) initAndStartWorkers() {
 			}
 		}
 	}
-	for i := 0; i < maxWorkerConcurrency; i++ {
+	for i := 0; i < m.workerCount; i++ {
+		m.wg.Add(1)
 		go m.downloadWorker()
 	}
 }
@@ -264,6 +337,7 @@ func (m *Manager) releaseDownloadSlot(epID string) {
 }
 
 func (m *Manager) downloadWorker() {
+	defer m.wg.Done()
 	for {
 		select {
 		case <-m.BaseCtx.Done():
@@ -295,44 +369,18 @@ func (m *Manager) podcastProxyURL(ctx context.Context) string {
 	return ""
 }
 
-// BuildHTTPClient constructs an HTTP client respecting runtime PodcastProxyURL settings.
+// BuildHTTPClient constructs an HTTP client backed by the shared TransportPool,
+// respecting runtime PodcastProxyURL settings and bypassing proxies for LAN/loopback hosts.
 // If totalTimeout is 0, no overall request timeout is set (suitable for long audio streams).
 func (m *Manager) BuildHTTPClient(ctx context.Context, totalTimeout time.Duration) *http.Client {
-	proxyFunc := http.ProxyFromEnvironment
-	if proxyRaw := m.podcastProxyURL(ctx); proxyRaw != "" {
-		if parsed, pErr := url.Parse(proxyRaw); pErr == nil {
-			proxyFunc = http.ProxyURL(parsed)
-		}
-	}
-	tr := &http.Transport{
-		Proxy: proxyFunc,
-		DialContext: (&net.Dialer{
-			Timeout:   15 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
-		TLSHandshakeTimeout:   15 * time.Second,
-		ResponseHeaderTimeout: 30 * time.Second,
-		IdleConnTimeout:       60 * time.Second,
-	}
-	return &http.Client{
-		Timeout:   totalTimeout,
-		Transport: &uaTransport{base: tr},
-	}
-}
-
-func validateHTTPURL(raw string) (string, error) {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil {
-		return "", fmt.Errorf("无效的 URL: %w", err)
-	}
-	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
-	if scheme != "http" && scheme != "https" {
-		return "", fmt.Errorf("仅支持 http 或 https 链接")
-	}
-	if strings.TrimSpace(u.Host) == "" {
-		return "", fmt.Errorf("链接缺少域名或主机")
-	}
-	return u.String(), nil
+	return m.transportPool().Client(
+		m.podcastProxyURL(ctx),
+		podcastRespHdrWait,
+		totalTimeout,
+		func(rt http.RoundTripper) http.RoundTripper {
+			return &uaTransport{base: rt}
+		},
+	)
 }
 
 // Search searches Apple Podcasts directory for keywords, or resolves pasted multi-platform podcast links/share text directly.
@@ -435,7 +483,7 @@ func (m *Manager) resolveAndFetchFeedWithExtras(ctx context.Context, rawURL, eta
 }
 
 func (m *Manager) fetchRSSFeed(ctx context.Context, client *http.Client, feedURL, etag, lastMod string) (resolvedURL string, parsed *ParsedFeed, newETag, newLastMod string, notModified bool, err error) {
-	resolvedURL, err = validateHTTPURL(feedURL)
+	resolvedURL, err = netutil.ValidateHTTPURL(feedURL)
 	if err != nil {
 		return "", nil, "", "", false, err
 	}
@@ -666,7 +714,7 @@ func (m *Manager) fetchAndSaveCover(ctx context.Context, podID, imageURL, podDir
 	if strings.TrimSpace(imageURL) == "" {
 		return ""
 	}
-	cleanURL, err := validateHTTPURL(imageURL)
+	cleanURL, err := netutil.ValidateHTTPURL(imageURL)
 	if err != nil {
 		return ""
 	}
@@ -997,7 +1045,7 @@ func (m *Manager) processQueuedEpisode(epID string) {
 func (m *Manager) downloadEpisode(ctx context.Context, pod *db.Podcast, ep *db.PodcastEpisode) error {
 	_ = m.Store.UpdatePodcastEpisodeDownloadState(ctx, ep.ID, "downloading", "")
 
-	audioURL, err := validateHTTPURL(ep.AudioURL)
+	audioURL, err := netutil.ValidateHTTPURL(ep.AudioURL)
 	if err != nil {
 		return err
 	}
@@ -1228,13 +1276,100 @@ func (m *Manager) Unsubscribe(ctx context.Context, podcastID string, deleteFiles
 	return nil
 }
 
+// AcquireEpisodeAudio returns a readable local audio file path and content type for ep.
+// Archived episodes are returned zero-copy; undownloaded YouTube episodes are fetched via yt-dlp;
+// other remote episodes are downloaded into dstDir using the pooled proxy-aware HTTP client.
+func (m *Manager) AcquireEpisodeAudio(ctx context.Context, ep *db.PodcastEpisode, dstDir string) (string, string, error) {
+	if ep == nil {
+		return "", "", fmt.Errorf("播客单集不存在")
+	}
+	srcCT := strings.TrimSpace(ep.ContentType)
+	if ep.DownloadStatus == "downloaded" && strings.TrimSpace(ep.RelPath) != "" {
+		candidate := filepath.Join(m.Cfg.EffectivePodcastDir(), filepath.FromSlash(ep.RelPath))
+		if st, err := os.Stat(candidate); err == nil && !st.IsDir() && st.Size() > 0 {
+			return candidate, srcCT, nil
+		}
+	}
+
+	audioURL, err := netutil.ValidateHTTPURL(ep.AudioURL)
+	if err != nil {
+		return "", "", fmt.Errorf("单集音频链接无效: %w", err)
+	}
+	if err := os.MkdirAll(dstDir, 0o777); err != nil {
+		return "", "", err
+	}
+
+	if IsYouTubeURL(audioURL) {
+		tmpPath, ytErr := DownloadYouTubeAudio(ctx, m.podcastProxyURL(ctx), audioURL, dstDir, "yt-ai-"+randomHex())
+		if ytErr != nil {
+			return "", "", ytErr
+		}
+		ext := strings.ToLower(filepath.Ext(tmpPath))
+		ct := audio.ContentTypeForExt(ext)
+		if ct == "application/octet-stream" {
+			switch ext {
+			case ".webm":
+				ct = "audio/webm"
+			case ".m4a", ".mp4":
+				ct = "audio/mp4"
+			default:
+				ct = "audio/mpeg"
+			}
+		}
+		return tmpPath, ct, nil
+	}
+
+	client := m.BuildHTTPClient(ctx, 0)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, audioURL, nil)
+	if err != nil {
+		return "", "", err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", "", fmt.Errorf("下载播客音频失败: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", "", fmt.Errorf("下载播客音频失败：远端返回 HTTP %d", resp.StatusCode)
+	}
+
+	ext := detectAudioExt(audioURL, resp.Header.Get("Content-Type"), ep.EnclosureType)
+	dstPath := filepath.Join(dstDir, "source"+ext)
+	f, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o666)
+	if err != nil {
+		return "", "", err
+	}
+	defer f.Close()
+
+	n, err := io.Copy(f, io.LimitReader(resp.Body, maxRemoteAudioBytes+1))
+	if err != nil {
+		return "", "", fmt.Errorf("写入音频缓存失败: %w", err)
+	}
+	if n == 0 {
+		return "", "", fmt.Errorf("远端音频内容为空")
+	}
+	if n > maxRemoteAudioBytes {
+		return "", "", fmt.Errorf("远端音频超过 512MB 上限")
+	}
+
+	ct := strings.TrimSpace(resp.Header.Get("Content-Type"))
+	if semi := strings.Index(ct, ";"); semi > 0 {
+		ct = strings.TrimSpace(ct[:semi])
+	}
+	if ct == "" {
+		ct = srcCT
+	}
+	return dstPath, ct, nil
+}
+
 // ProxyRemoteAudio streams an undownloaded episode audio from its remote URL with Range support.
 func (m *Manager) ProxyRemoteAudio(w http.ResponseWriter, r *http.Request, ep *db.PodcastEpisode) {
 	if ep == nil || strings.TrimSpace(ep.AudioURL) == "" {
 		http.NotFound(w, r)
 		return
 	}
-	targetURL, err := validateHTTPURL(ep.AudioURL)
+	targetURL, err := netutil.ValidateHTTPURL(ep.AudioURL)
 	if err != nil {
 		http.Error(w, "无效的远程音频地址", http.StatusBadRequest)
 		return

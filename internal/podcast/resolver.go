@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"nas-audiobook-hub/internal/netutil"
 )
 
 const (
@@ -360,13 +362,13 @@ func ResolveSource(ctx context.Context, client *http.Client, proxyURL, rawInput 
 	if !ok {
 		extracted = strings.TrimSpace(rawInput)
 	}
-	cleanURL, err := validateHTTPURL(extracted)
+	cleanURL, err := netutil.ValidateHTTPURL(extracted)
 	if err != nil {
 		return nil, err
 	}
 
 	expanded := ExpandShortURL(ctx, client, cleanURL)
-	if validExpanded, vErr := validateHTTPURL(expanded); vErr == nil {
+	if validExpanded, vErr := netutil.ValidateHTTPURL(expanded); vErr == nil {
 		expanded = validExpanded
 	}
 	canonical := CanonicalizeURL(expanded)

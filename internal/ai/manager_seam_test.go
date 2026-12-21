@@ -2,6 +2,8 @@ package ai
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -162,16 +164,10 @@ func TestManagerWithFakeStore(t *testing.T) {
 		AudioURL:  "https://example.com/ep1.mp3",
 	}
 
-	// Construct Manager without spawning background workers so enqueue/capabilities
-	// state transitions are tested deterministically in-process.
-	mgr := &Manager{
-		Cfg:        config.Config{},
-		Store:      fs,
-		BaseCtx:    ctx,
-		activeJobs: make(map[string]context.CancelFunc),
-		queuedSet:  make(map[string]bool),
-		queueCh:    make(chan aiJob, 16),
-	}
+	// Construct Manager via NewManager with WithWorkers(0) so enqueue/capabilities
+	// state transitions are tested deterministically in-process without background workers.
+	mgr := NewManager(config.Config{}, fs, ctx, WithWorkers(0))
+	t.Cleanup(mgr.Close)
 
 	// 1. Capabilities reflect disabled / ASR-only / ASR+LLM states without SQLite.
 	capsOff := mgr.Capabilities(context.Background())
@@ -217,4 +213,99 @@ func TestManagerWithFakeStore(t *testing.T) {
 	if _, _, err := mgr.EnqueueTranslate(context.Background(), "ep-1", "zh", false); err == nil {
 		t.Fatal("expected translate rejected before transcript completes")
 	}
+}
+
+type fakeAudioProvider struct {
+	called bool
+	epID   string
+	path   string
+	ct     string
+	err    error
+}
+
+func (f *fakeAudioProvider) AcquireEpisodeAudio(_ context.Context, ep *db.PodcastEpisode, dstDir string) (string, string, error) {
+	f.called = true
+	f.epID = ep.ID
+	if f.err != nil {
+		return "", "", f.err
+	}
+	if f.path != "" {
+		return f.path, f.ct, nil
+	}
+	out := filepath.Join(dstDir, "provider.m4a")
+	if err := os.WriteFile(out, []byte("fake-audio"), 0o600); err != nil {
+		return "", "", err
+	}
+	return out, f.ct, nil
+}
+
+func TestPrepareAudioChunksUsesAudioProviderSeam(t *testing.T) {
+	jobDir := filepath.Join(t.TempDir(), "job")
+	ep := &db.PodcastEpisode{
+		ID:             "ep-yt-1",
+		PodcastID:      "pod-yt",
+		AudioURL:       "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+		DownloadStatus: "none",
+	}
+	prov := &fakeAudioProvider{ct: "audio/mp4"}
+
+	// Using a nil httpClient proves prepareAudioChunks delegates to EpisodeAudioProvider
+	// instead of attempting to HTTP GET the YouTube watch HTML page.
+	chunks, cleanup, err := prepareAudioChunks(context.Background(), nil, config.Config{}, ep, config.ASRProviderDeepgram, jobDir, prov)
+	if err != nil {
+		// ffmpeg may fail on dummy bytes; assert provider was invoked first.
+		if !prov.called || prov.epID != "ep-yt-1" {
+			t.Fatalf("expected audio provider to be invoked, called=%v epID=%q err=%v", prov.called, prov.epID, err)
+		}
+		return
+	}
+	defer cleanup()
+	if !prov.called || prov.epID != "ep-yt-1" {
+		t.Fatalf("expected audio provider to be invoked, called=%v epID=%q", prov.called, prov.epID)
+	}
+	if len(chunks) == 0 {
+		t.Fatal("expected at least one audio chunk")
+	}
+}
+
+func TestEnqueueJobQueueFullRollback(t *testing.T) {
+	fs := newFakeAIStore()
+	fs.ai = config.AISettings{
+		Enabled:     true,
+		ASRProvider: "openai",
+		ASRBaseURL:  "http://127.0.0.1:9999/v1",
+		ASRModel:    "whisper-1",
+	}
+	fs.episodes["ep-full"] = &db.PodcastEpisode{
+		ID:        "ep-full",
+		PodcastID: "pod-1",
+		Title:     "Full Queue Episode",
+		AudioURL:  "https://example.com/ep.mp3",
+	}
+
+	mgr := NewManager(config.Config{}, fs, context.Background(), WithWorkers(0))
+	t.Cleanup(mgr.Close)
+	mgr.queueCh = make(chan aiJob, 1)
+	mgr.queueCh <- aiJob{episodeID: "blocker", kind: "transcribe"}
+
+	if _, started, err := mgr.EnqueueTranscribe(context.Background(), "ep-full", false, false, false); err == nil || started {
+		t.Fatalf("expected queue full error, started=%v err=%v", started, err)
+	}
+	mgr.mu.Lock()
+	stillQueued := mgr.queuedSet[jobKey("ep-full", "transcribe")]
+	mgr.mu.Unlock()
+	if stillQueued {
+		t.Fatal("expected queuedSet marker rolled back when queue is full")
+	}
+	rec, _ := fs.GetPodcastEpisodeAI(context.Background(), "ep-full")
+	if rec == nil || rec.TranscriptStatus != "failed" || !strings.Contains(rec.TranscriptError, "已满") {
+		t.Fatalf("expected failed state with queue-full message, got %+v", rec)
+	}
+}
+
+func TestManagerLifecycleClose(t *testing.T) {
+	fs := newFakeAIStore()
+	mgr := NewManager(config.Config{DataDir: t.TempDir()}, fs, context.Background(), WithWorkers(1))
+	mgr.Close()
+	mgr.Close() // idempotent
 }

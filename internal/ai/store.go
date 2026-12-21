@@ -22,4 +22,10 @@ type Store interface {
 	UpsertPodcastEpisodeAITranscriptState(ctx context.Context, episodeID, podcastID, status, stage, errMsg string) error
 }
 
+// EpisodeAudioProvider acquires a readable local audio file for a podcast episode
+// (archived local file, YouTube download via yt-dlp, or remote HTTP fetch).
+type EpisodeAudioProvider interface {
+	AcquireEpisodeAudio(ctx context.Context, ep *db.PodcastEpisode, dstDir string) (filePath string, contentType string, err error)
+}
+
 var _ Store = (*db.Store)(nil)

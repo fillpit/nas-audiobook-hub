@@ -22,11 +22,13 @@ import (
 	"testing"
 	"time"
 
+	"nas-audiobook-hub/internal/ai"
 	"nas-audiobook-hub/internal/config"
 	"nas-audiobook-hub/internal/crypto"
 	"nas-audiobook-hub/internal/db"
 	"nas-audiobook-hub/internal/library"
 	"nas-audiobook-hub/internal/media"
+	"nas-audiobook-hub/internal/netutil"
 	"nas-audiobook-hub/internal/podcast"
 	"nas-audiobook-hub/internal/scraper"
 )
@@ -974,8 +976,15 @@ func TestPodcastAIHTTPEndpoints(t *testing.T) {
 	}))
 	defer mockAI.Close()
 
-	libMgr := &library.Manager{Cfg: cfg, Store: store}
-	ts := httptest.NewServer(NewRouter(cfg, store, libMgr, scraper.NewCoordinator(), nil))
+	mm := media.NewManager(cfg)
+	httpPool := netutil.NewTransportPool()
+	t.Cleanup(httpPool.CloseIdleConnections)
+	podMgr := podcast.NewManager(cfg, store, mm, context.Background(), podcast.WithWorkers(0), podcast.WithTransportPool(httpPool))
+	t.Cleanup(podMgr.Close)
+	aiMgr := ai.NewManager(cfg, store, context.Background(), ai.WithTransportPool(httpPool), ai.WithAudioProvider(podMgr))
+	t.Cleanup(aiMgr.Close)
+	libMgr := &library.Manager{Cfg: cfg, Store: store, Media: mm}
+	ts := httptest.NewServer(NewRouterWithAll(cfg, store, libMgr, scraper.NewCoordinator(), mm, podMgr, aiMgr))
 	defer ts.Close()
 
 	loginRes, err := http.Post(ts.URL+"/api/v1/auth/login", "application/json",

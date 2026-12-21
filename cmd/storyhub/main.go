@@ -22,11 +22,14 @@ import (
 	"nas-audiobook-hub/internal/db"
 	"nas-audiobook-hub/internal/library"
 	"nas-audiobook-hub/internal/media"
+	"nas-audiobook-hub/internal/netutil"
 	"nas-audiobook-hub/internal/playback"
 	"nas-audiobook-hub/internal/podcast"
 	"nas-audiobook-hub/internal/scraper"
 	"nas-audiobook-hub/internal/webui"
 )
+
+var _ ai.EpisodeAudioProvider = (*podcast.Manager)(nil)
 
 func main() {
 	cfg := config.Load()
@@ -48,10 +51,11 @@ func main() {
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	defer bgCancel()
 
+	httpPool := netutil.NewTransportPool()
 	mediaMgr := media.NewManager(cfg)
 	libMgr := &library.Manager{Cfg: cfg, Store: store, Media: mediaMgr, BaseCtx: bgCtx}
-	podMgr := podcast.NewManager(cfg, store, mediaMgr, bgCtx)
-	aiMgr := ai.NewManager(cfg, store, bgCtx)
+	podMgr := podcast.NewManager(cfg, store, mediaMgr, bgCtx, podcast.WithTransportPool(httpPool))
+	aiMgr := ai.NewManager(cfg, store, bgCtx, ai.WithTransportPool(httpPool), ai.WithAudioProvider(podMgr))
 	sc := scraper.NewCoordinator()
 	if st, err := store.GetRuntimeSettings(bgCtx); err == nil {
 		sc.SetEnabledSources(st.ScraperSources)
@@ -95,6 +99,9 @@ func main() {
 	shutCtx, shutCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer shutCancel()
 	_ = srv.Shutdown(shutCtx)
+	aiMgr.Close()
+	podMgr.Close()
+	httpPool.CloseIdleConnections()
 	log.Println("StoryHub 已安全退出")
 }
 
@@ -137,10 +144,10 @@ func NewRouterWithAll(cfg config.Config, store *db.Store, libMgr *library.Manage
 		mediaMgr = media.NewManager(cfg)
 	}
 	if podMgr == nil {
-		podMgr = podcast.NewManager(cfg, store, mediaMgr, context.Background())
+		podMgr = podcast.NewManager(cfg, store, mediaMgr, context.Background(), podcast.WithWorkers(0))
 	}
 	if aiMgr == nil {
-		aiMgr = ai.NewManager(cfg, store, context.Background())
+		aiMgr = ai.NewManager(cfg, store, context.Background(), ai.WithWorkers(0), ai.WithAudioProvider(podMgr))
 	}
 	authMgr := auth.NewAuthenticator(store, store.SigningKey())
 	pbMgr := playback.NewManager(store)

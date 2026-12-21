@@ -15,6 +15,7 @@ import (
 	"nas-audiobook-hub/internal/config"
 	"nas-audiobook-hub/internal/crypto"
 	"nas-audiobook-hub/internal/db"
+	"nas-audiobook-hub/internal/netutil"
 	"strconv"
 )
 
@@ -470,7 +471,7 @@ func TestAISettingsConfiguredWithoutKeyForCustomBaseURL(t *testing.T) {
 }
 
 func TestLocalOrLANHostAndProxyBypass(t *testing.T) {
-	proxyFn := buildProxyFunc("http://127.0.0.1:7890")
+	proxyFn := netutil.BuildProxyFunc("http://127.0.0.1:7890")
 
 	directURLs := []string{
 		"http://localhost:17493/v1/models",

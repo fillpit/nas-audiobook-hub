@@ -5,10 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"net/http"
-	"net/netip"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +14,7 @@ import (
 
 	"nas-audiobook-hub/internal/config"
 	"nas-audiobook-hub/internal/db"
+	"nas-audiobook-hub/internal/netutil"
 )
 
 const (
@@ -67,31 +65,113 @@ func jobKey(episodeID, kind string) string {
 	return episodeID + ":" + kind
 }
 
+// Option configures an AI Manager created by NewManager.
+type Option func(*Manager)
+
+// WithAudioProvider injects an EpisodeAudioProvider (typically *podcast.Manager)
+// so undownloaded YouTube and remote episodes reuse podcast download logic.
+func WithAudioProvider(p EpisodeAudioProvider) Option {
+	return func(m *Manager) {
+		m.audioProvider = p
+	}
+}
+
+// WithTransportPool injects a shared netutil.TransportPool that is not closed when Manager.Close runs.
+func WithTransportPool(pool *netutil.TransportPool) Option {
+	return func(m *Manager) {
+		if pool != nil {
+			m.pool = pool
+			m.ownsPool = false
+		}
+	}
+}
+
+// WithWorkers overrides the number of background AI worker goroutines (0 disables workers).
+func WithWorkers(n int) Option {
+	return func(m *Manager) {
+		if n < 0 {
+			n = 0
+		}
+		m.workerCount = n
+	}
+}
+
 type Manager struct {
 	Cfg     config.Config
 	Store   Store
 	BaseCtx context.Context
 
-	mu         sync.Mutex
-	activeJobs map[string]context.CancelFunc
-	queuedSet  map[string]bool
-	queueCh    chan aiJob
+	mu            sync.Mutex
+	activeJobs    map[string]context.CancelFunc
+	queuedSet     map[string]bool
+	queueCh       chan aiJob
+	cancel        context.CancelFunc
+	wg            sync.WaitGroup
+	closeOnce     sync.Once
+	pool          *netutil.TransportPool
+	ownsPool      bool
+	poolMu        sync.Mutex
+	workerCount   int
+	audioProvider EpisodeAudioProvider
 }
 
-func NewManager(cfg config.Config, store Store, baseCtx context.Context) *Manager {
+func NewManager(cfg config.Config, store Store, baseCtx context.Context, opts ...Option) *Manager {
 	if baseCtx == nil {
 		baseCtx = context.Background()
 	}
+	ctx, cancel := context.WithCancel(baseCtx)
 	m := &Manager{
-		Cfg:        cfg,
-		Store:      store,
-		BaseCtx:    baseCtx,
-		activeJobs: make(map[string]context.CancelFunc),
-		queuedSet:  make(map[string]bool),
-		queueCh:    make(chan aiJob, 512),
+		Cfg:         cfg,
+		Store:       store,
+		BaseCtx:     ctx,
+		cancel:      cancel,
+		activeJobs:  make(map[string]context.CancelFunc),
+		queuedSet:   make(map[string]bool),
+		queueCh:     make(chan aiJob, 512),
+		workerCount: aiWorkerCount,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(m)
+		}
+	}
+	if m.pool == nil {
+		m.pool = netutil.NewTransportPool()
+		m.ownsPool = true
 	}
 	m.initAndStart()
 	return m
+}
+
+// Close cancels active jobs and background workers, waits for them to exit, and closes
+// idle connections if this Manager owns its TransportPool. Close is idempotent.
+func (m *Manager) Close() {
+	m.closeOnce.Do(func() {
+		if m.cancel != nil {
+			m.cancel()
+		}
+		m.mu.Lock()
+		for _, cancelFn := range m.activeJobs {
+			if cancelFn != nil {
+				cancelFn()
+			}
+		}
+		m.mu.Unlock()
+		m.wg.Wait()
+		if m.ownsPool && m.pool != nil {
+			m.pool.CloseIdleConnections()
+		}
+	})
+}
+
+func (m *Manager) transportPool() *netutil.TransportPool {
+	m.poolMu.Lock()
+	defer m.poolMu.Unlock()
+	if m.pool == nil {
+		m.pool = netutil.NewTransportPool()
+		m.ownsPool = true
+	}
+	return m.pool
 }
 
 func (m *Manager) initAndStart() {
@@ -107,12 +187,14 @@ func (m *Manager) initAndStart() {
 		_ = m.Store.ResetStalePodcastAIJobs(ctx)
 		cancel()
 	}
-	for i := 0; i < aiWorkerCount; i++ {
+	for i := 0; i < m.workerCount; i++ {
+		m.wg.Add(1)
 		go m.worker()
 	}
 }
 
 func (m *Manager) worker() {
+	defer m.wg.Done()
 	for {
 		select {
 		case <-m.BaseCtx.Done():
@@ -138,24 +220,72 @@ func (m *Manager) Capabilities(ctx context.Context) Capabilities {
 	}
 }
 
-func (m *Manager) EnqueueTranscribe(ctx context.Context, episodeID string, autoSummarize, autoTranslate, force bool) (*db.PodcastEpisodeAI, bool, error) {
+func (m *Manager) prepareEnabledEpisode(ctx context.Context, episodeID string, needASR, needLLM bool) (config.AISettings, *db.PodcastEpisode, error) {
 	st, err := m.Store.GetAISettings(ctx)
 	if err != nil {
-		return nil, false, err
+		return config.AISettings{}, nil, err
 	}
 	if !st.Enabled {
-		return nil, false, fmt.Errorf("AI 功能尚未开启，请先前往「系统设置」启用")
+		return config.AISettings{}, nil, fmt.Errorf("AI 功能尚未开启，请先前往「系统设置」启用")
 	}
-	if !st.IsASRConfigured() {
-		return nil, false, fmt.Errorf("请先在「系统设置」配置 ASR API Key 或自定义 ASR Base URL")
+	if needASR && !st.IsASRConfigured() {
+		return config.AISettings{}, nil, fmt.Errorf("请先在「系统设置」配置 ASR API Key 或自定义 ASR Base URL")
 	}
-
+	if needLLM && !st.IsLLMConfigured() {
+		return config.AISettings{}, nil, fmt.Errorf("请先在「系统设置」配置 LLM API Key 或自定义 LLM Base URL")
+	}
 	ep, err := m.Store.GetPodcastEpisodeByID(ctx, episodeID, "")
 	if err != nil {
-		return nil, false, err
+		return config.AISettings{}, nil, err
 	}
 	if ep == nil {
-		return nil, false, fmt.Errorf("播客单集不存在")
+		return config.AISettings{}, nil, fmt.Errorf("播客单集不存在")
+	}
+	return st, ep, nil
+}
+
+func (m *Manager) enqueueJob(
+	ctx context.Context,
+	job aiJob,
+	markQueued func() error,
+	markQueueFull func(msg string) error,
+) (*db.PodcastEpisodeAI, bool, error) {
+	key := jobKey(job.episodeID, job.kind)
+	m.mu.Lock()
+	if m.queuedSet[key] || m.activeJobs[key] != nil {
+		m.mu.Unlock()
+		cur, _ := m.Store.GetPodcastEpisodeAI(ctx, job.episodeID)
+		return cur, false, nil
+	}
+	m.queuedSet[key] = true
+	m.mu.Unlock()
+
+	if err := markQueued(); err != nil {
+		m.mu.Lock()
+		delete(m.queuedSet, key)
+		m.mu.Unlock()
+		return nil, false, err
+	}
+
+	select {
+	case m.queueCh <- job:
+	default:
+		m.mu.Lock()
+		delete(m.queuedSet, key)
+		m.mu.Unlock()
+		const fullMsg = "AI 任务队列已满，请稍后再试"
+		_ = markQueueFull(fullMsg)
+		return nil, false, fmt.Errorf("%s", fullMsg)
+	}
+
+	updated, err := m.Store.GetPodcastEpisodeAI(ctx, job.episodeID)
+	return updated, true, err
+}
+
+func (m *Manager) EnqueueTranscribe(ctx context.Context, episodeID string, autoSummarize, autoTranslate, force bool) (*db.PodcastEpisodeAI, bool, error) {
+	st, ep, err := m.prepareEnabledEpisode(ctx, episodeID, true, false)
+	if err != nil {
+		return nil, false, err
 	}
 	if ep.DownloadStatus != "downloaded" && strings.TrimSpace(ep.AudioURL) == "" {
 		return nil, false, fmt.Errorf("该单集没有可用音频文件或远程音频链接")
@@ -179,61 +309,27 @@ func (m *Manager) EnqueueTranscribe(ctx context.Context, episodeID string, autoS
 		return cur, false, nil
 	}
 
-	key := jobKey(episodeID, "transcribe")
-	m.mu.Lock()
-	if m.queuedSet[key] || m.activeJobs[key] != nil {
-		m.mu.Unlock()
-		cur, _ := m.Store.GetPodcastEpisodeAI(ctx, episodeID)
-		return cur, false, nil
-	}
-	m.queuedSet[key] = true
-	m.mu.Unlock()
-
-	if err := m.Store.UpsertPodcastEpisodeAITranscriptState(ctx, episodeID, ep.PodcastID, "queued", "queued", ""); err != nil {
-		m.mu.Lock()
-		delete(m.queuedSet, key)
-		m.mu.Unlock()
-		return nil, false, err
-	}
-
-	job := aiJob{
-		episodeID:     episodeID,
-		kind:          "transcribe",
-		autoSummarize: autoSummarize,
-		autoTranslate: autoTranslate,
-	}
-	select {
-	case m.queueCh <- job:
-	default:
-		m.mu.Lock()
-		delete(m.queuedSet, key)
-		m.mu.Unlock()
-		_ = m.Store.UpsertPodcastEpisodeAITranscriptState(ctx, episodeID, ep.PodcastID, "failed", "", "AI 任务队列已满，请稍后再试")
-		return nil, false, fmt.Errorf("AI 任务队列已满，请稍后再试")
-	}
-
-	updated, err := m.Store.GetPodcastEpisodeAI(ctx, episodeID)
-	return updated, true, err
+	return m.enqueueJob(
+		ctx,
+		aiJob{
+			episodeID:     episodeID,
+			kind:          "transcribe",
+			autoSummarize: autoSummarize,
+			autoTranslate: autoTranslate,
+		},
+		func() error {
+			return m.Store.UpsertPodcastEpisodeAITranscriptState(ctx, episodeID, ep.PodcastID, "queued", "queued", "")
+		},
+		func(msg string) error {
+			return m.Store.UpsertPodcastEpisodeAITranscriptState(ctx, episodeID, ep.PodcastID, "failed", "", msg)
+		},
+	)
 }
 
 func (m *Manager) EnqueueSummarize(ctx context.Context, episodeID string, force bool) (*db.PodcastEpisodeAI, bool, error) {
-	st, err := m.Store.GetAISettings(ctx)
+	_, ep, err := m.prepareEnabledEpisode(ctx, episodeID, false, true)
 	if err != nil {
 		return nil, false, err
-	}
-	if !st.Enabled {
-		return nil, false, fmt.Errorf("AI 功能尚未开启，请先前往「系统设置」启用")
-	}
-	if !st.IsLLMConfigured() {
-		return nil, false, fmt.Errorf("请先在「系统设置」配置 LLM API Key 或自定义 LLM Base URL")
-	}
-
-	ep, err := m.Store.GetPodcastEpisodeByID(ctx, episodeID, "")
-	if err != nil {
-		return nil, false, err
-	}
-	if ep == nil {
-		return nil, false, fmt.Errorf("播客单集不存在")
 	}
 
 	existing, err := m.Store.GetPodcastEpisodeAI(ctx, episodeID)
@@ -250,58 +346,22 @@ func (m *Manager) EnqueueSummarize(ctx context.Context, episodeID string, force 
 		return existing, false, nil
 	}
 
-	key := jobKey(episodeID, "summarize")
-	m.mu.Lock()
-	if m.queuedSet[key] || m.activeJobs[key] != nil {
-		m.mu.Unlock()
-		return existing, false, nil
-	}
-	m.queuedSet[key] = true
-	m.mu.Unlock()
-
-	if err := m.Store.UpdatePodcastEpisodeAISummaryState(ctx, episodeID, ep.PodcastID, "queued", ""); err != nil {
-		m.mu.Lock()
-		delete(m.queuedSet, key)
-		m.mu.Unlock()
-		return nil, false, err
-	}
-
-	job := aiJob{
-		episodeID: episodeID,
-		kind:      "summarize",
-	}
-	select {
-	case m.queueCh <- job:
-	default:
-		m.mu.Lock()
-		delete(m.queuedSet, key)
-		m.mu.Unlock()
-		_ = m.Store.UpdatePodcastEpisodeAISummaryState(ctx, episodeID, ep.PodcastID, "failed", "AI 任务队列已满，请稍后再试")
-		return nil, false, fmt.Errorf("AI 任务队列已满，请稍后再试")
-	}
-
-	updated, err := m.Store.GetPodcastEpisodeAI(ctx, episodeID)
-	return updated, true, err
+	return m.enqueueJob(
+		ctx,
+		aiJob{episodeID: episodeID, kind: "summarize"},
+		func() error {
+			return m.Store.UpdatePodcastEpisodeAISummaryState(ctx, episodeID, ep.PodcastID, "queued", "")
+		},
+		func(msg string) error {
+			return m.Store.UpdatePodcastEpisodeAISummaryState(ctx, episodeID, ep.PodcastID, "failed", msg)
+		},
+	)
 }
 
 func (m *Manager) EnqueueTranslate(ctx context.Context, episodeID, targetLang string, force bool) (*db.PodcastEpisodeAI, bool, error) {
-	st, err := m.Store.GetAISettings(ctx)
+	st, ep, err := m.prepareEnabledEpisode(ctx, episodeID, false, true)
 	if err != nil {
 		return nil, false, err
-	}
-	if !st.Enabled {
-		return nil, false, fmt.Errorf("AI 功能尚未开启，请先前往「系统设置」启用")
-	}
-	if !st.IsLLMConfigured() {
-		return nil, false, fmt.Errorf("请先在「系统设置」配置 LLM API Key 或自定义 LLM Base URL")
-	}
-
-	ep, err := m.Store.GetPodcastEpisodeByID(ctx, episodeID, "")
-	if err != nil {
-		return nil, false, err
-	}
-	if ep == nil {
-		return nil, false, fmt.Errorf("播客单集不存在")
 	}
 
 	existing, err := m.Store.GetPodcastEpisodeAI(ctx, episodeID)
@@ -319,39 +379,16 @@ func (m *Manager) EnqueueTranslate(ctx context.Context, episodeID, targetLang st
 	}
 
 	resolvedLang := resolveTargetLanguage(targetLang, st.SummaryLanguage)
-	key := jobKey(episodeID, "translate")
-	m.mu.Lock()
-	if m.queuedSet[key] || m.activeJobs[key] != nil {
-		m.mu.Unlock()
-		return existing, false, nil
-	}
-	m.queuedSet[key] = true
-	m.mu.Unlock()
-
-	if err := m.Store.UpdatePodcastEpisodeAITranslationState(ctx, episodeID, ep.PodcastID, "queued", resolvedLang, ""); err != nil {
-		m.mu.Lock()
-		delete(m.queuedSet, key)
-		m.mu.Unlock()
-		return nil, false, err
-	}
-
-	job := aiJob{
-		episodeID:  episodeID,
-		kind:       "translate",
-		targetLang: resolvedLang,
-	}
-	select {
-	case m.queueCh <- job:
-	default:
-		m.mu.Lock()
-		delete(m.queuedSet, key)
-		m.mu.Unlock()
-		_ = m.Store.UpdatePodcastEpisodeAITranslationState(ctx, episodeID, ep.PodcastID, "failed", resolvedLang, "AI 任务队列已满，请稍后再试")
-		return nil, false, fmt.Errorf("AI 任务队列已满，请稍后再试")
-	}
-
-	updated, err := m.Store.GetPodcastEpisodeAI(ctx, episodeID)
-	return updated, true, err
+	return m.enqueueJob(
+		ctx,
+		aiJob{episodeID: episodeID, kind: "translate", targetLang: resolvedLang},
+		func() error {
+			return m.Store.UpdatePodcastEpisodeAITranslationState(ctx, episodeID, ep.PodcastID, "queued", resolvedLang, "")
+		},
+		func(msg string) error {
+			return m.Store.UpdatePodcastEpisodeAITranslationState(ctx, episodeID, ep.PodcastID, "failed", resolvedLang, msg)
+		},
+	)
 }
 
 func (m *Manager) CancelAndDelete(ctx context.Context, episodeID string) error {
@@ -424,7 +461,7 @@ func (m *Manager) executeTranscribeJob(ctx context.Context, episodeID string, au
 	httpClient := m.buildHTTPClient(asrCtx, st.UseProxy, asrRespHeaderTimeout, asrTotalTimeout)
 
 	jobDir := filepath.Join(m.Cfg.AITmpDir(), episodeID)
-	chunks, cleanup, err := prepareAudioChunks(asrCtx, httpClient, m.Cfg, ep, st.ASRProvider, jobDir)
+	chunks, cleanup, err := prepareAudioChunks(asrCtx, httpClient, m.Cfg, ep, st.ASRProvider, jobDir, m.audioProvider)
 	if err != nil {
 		if ctx.Err() != nil {
 			return
@@ -721,48 +758,6 @@ func (m *Manager) TestConnection(ctx context.Context, target string, override *T
 	}
 }
 
-var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
-
-func isLocalOrLANHost(host string) bool {
-	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
-	if h == "" {
-		return false
-	}
-	if h == "localhost" ||
-		strings.HasSuffix(h, ".localhost") ||
-		strings.HasSuffix(h, ".local") ||
-		strings.HasSuffix(h, ".lan") ||
-		strings.HasSuffix(h, ".home.arpa") ||
-		strings.HasSuffix(h, ".internal") {
-		return true
-	}
-	if addr, err := netip.ParseAddr(h); err == nil {
-		addr = addr.Unmap()
-		return addr.IsLoopback() ||
-			addr.IsPrivate() ||
-			addr.IsLinkLocalUnicast() ||
-			addr.IsLinkLocalMulticast() ||
-			addr.IsUnspecified() ||
-			cgnatPrefix.Contains(addr)
-	}
-	return !strings.Contains(h, ".") && !strings.Contains(h, ":")
-}
-
-func buildProxyFunc(proxyURL string) func(*http.Request) (*url.URL, error) {
-	baseProxy := http.ProxyFromEnvironment
-	if trimmed := strings.TrimSpace(proxyURL); trimmed != "" {
-		if parsed, err := url.Parse(trimmed); err == nil {
-			baseProxy = http.ProxyURL(parsed)
-		}
-	}
-	return func(req *http.Request) (*url.URL, error) {
-		if req != nil && req.URL != nil && isLocalOrLANHost(req.URL.Hostname()) {
-			return nil, nil
-		}
-		return baseProxy(req)
-	}
-}
-
 func (m *Manager) buildHTTPClient(ctx context.Context, useProxy bool, respHeaderTimeout, totalTimeout time.Duration) *http.Client {
 	proxyURL := ""
 	if useProxy && m.Store != nil {
@@ -770,18 +765,5 @@ func (m *Manager) buildHTTPClient(ctx context.Context, useProxy bool, respHeader
 			proxyURL = rt.PodcastProxyURL
 		}
 	}
-	tr := &http.Transport{
-		Proxy: buildProxyFunc(proxyURL),
-		DialContext: (&net.Dialer{
-			Timeout:   20 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
-		TLSHandshakeTimeout:   20 * time.Second,
-		ResponseHeaderTimeout: respHeaderTimeout,
-		IdleConnTimeout:       60 * time.Second,
-	}
-	return &http.Client{
-		Timeout:   totalTimeout,
-		Transport: tr,
-	}
+	return m.transportPool().Client(proxyURL, respHeaderTimeout, totalTimeout, nil)
 }

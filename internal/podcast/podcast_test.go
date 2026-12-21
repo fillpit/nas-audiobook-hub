@@ -672,3 +672,83 @@ func TestSubscribeMarksOlderEpisodesFinished(t *testing.T) {
 		t.Fatalf("expected 0 finished episodes when InitialUnplayedCount=-1, got total=%d", fin2Total)
 	}
 }
+
+func TestAcquireEpisodeAudioLocalYouTubeAndRemote(t *testing.T) {
+	tmp := t.TempDir()
+	podDir := filepath.Join(tmp, "podcasts")
+	if err := os.MkdirAll(filepath.Join(podDir, "show"), 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	cfg := config.Config{PodcastDir: podDir}
+	mgr := NewManager(cfg, nil, media.NewManager(cfg), context.Background(), WithWorkers(0))
+	t.Cleanup(mgr.Close)
+
+	// 1. Local archived file returned zero-copy
+	localRel := "show/ep1.mp3"
+	localAbs := filepath.Join(podDir, localRel)
+	if err := os.WriteFile(localAbs, []byte("local-mp3-data"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	gotPath, gotCT, err := mgr.AcquireEpisodeAudio(context.Background(), &db.PodcastEpisode{
+		ID:             "ep-local",
+		DownloadStatus: "downloaded",
+		RelPath:        localRel,
+		ContentType:    "audio/mpeg",
+	}, filepath.Join(tmp, "dst-local"))
+	if err != nil || gotPath != localAbs || gotCT != "audio/mpeg" {
+		t.Fatalf("expected local zero-copy path=%s ct=audio/mpeg, got path=%s ct=%s err=%v", localAbs, gotPath, gotCT, err)
+	}
+
+	// 2. Undownloaded YouTube episode fetched via yt-dlp seam
+	origLookup, origRun := ytDlpLookup, ytDlpRun
+	t.Cleanup(func() {
+		ytDlpLookup = origLookup
+		ytDlpRun = origRun
+	})
+	ytDlpLookup = func() string { return "/mock/bin/yt-dlp" }
+	ytDlpRun = func(_ context.Context, _ string, args ...string) (string, string, error) {
+		for i := 0; i < len(args)-1; i++ {
+			if args[i] == "-o" {
+				outPath := strings.Replace(args[i+1], "%(ext)s", "m4a", 1)
+				if err := os.WriteFile(outPath, []byte("yt-m4a-bytes"), 0o600); err != nil {
+					return "", "", err
+				}
+			}
+		}
+		return "", "", nil
+	}
+	ytPath, ytCT, err := mgr.AcquireEpisodeAudio(context.Background(), &db.PodcastEpisode{
+		ID:             "ep-yt",
+		DownloadStatus: "none",
+		AudioURL:       "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+	}, filepath.Join(tmp, "dst-yt"))
+	if err != nil || !strings.HasSuffix(ytPath, ".m4a") || ytCT != "audio/mp4" {
+		t.Fatalf("expected youtube m4a audio, got path=%s ct=%s err=%v", ytPath, ytCT, err)
+	}
+
+	// 3. Undownloaded remote HTTP audio downloaded into dstDir
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "audio/mpeg; charset=utf-8")
+		_, _ = w.Write([]byte("remote-mp3-bytes"))
+	}))
+	defer srv.Close()
+	remPath, remCT, err := mgr.AcquireEpisodeAudio(context.Background(), &db.PodcastEpisode{
+		ID:             "ep-remote",
+		DownloadStatus: "none",
+		AudioURL:       srv.URL + "/ep.mp3",
+	}, filepath.Join(tmp, "dst-rem"))
+	if err != nil || !strings.HasSuffix(remPath, ".mp3") || remCT != "audio/mpeg" {
+		t.Fatalf("expected remote mp3 audio, got path=%s ct=%s err=%v", remPath, remCT, err)
+	}
+	data, _ := os.ReadFile(remPath)
+	if string(data) != "remote-mp3-bytes" {
+		t.Fatalf("unexpected remote bytes: %q", string(data))
+	}
+}
+
+func TestManagerCloseLifecycle(t *testing.T) {
+	cfg := config.Config{PodcastDir: t.TempDir()}
+	mgr := NewManager(cfg, nil, media.NewManager(cfg), context.Background(), WithWorkers(2))
+	mgr.Close()
+	mgr.Close() // idempotent
+}
