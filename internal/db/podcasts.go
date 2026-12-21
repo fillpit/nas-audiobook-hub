@@ -660,6 +660,16 @@ func (s *Store) GetPodcastEpisodeByID(ctx context.Context, id, username string) 
 	return &ep, nil
 }
 
+func (s *Store) GetPodcastProgressStamp(ctx context.Context, username, podcastID string) (count int, maxUpdatedAtMs int64, maxUpdatedAt int64, err error) {
+	err = s.reader().QueryRowContext(ctx, `
+		SELECT COUNT(*), COALESCE(MAX(updated_at_ms), 0), COALESCE(MAX(updated_at), 0)
+		FROM podcast_progress
+		WHERE username = ? AND podcast_id = ?`,
+		username, podcastID,
+	).Scan(&count, &maxUpdatedAtMs, &maxUpdatedAt)
+	return count, maxUpdatedAtMs, maxUpdatedAt, err
+}
+
 func (s *Store) ListPodcastEpisodes(ctx context.Context, podcastID, username string, q PodcastEpisodeQuery) ([]PodcastEpisode, int, error) {
 	where := []string{"pe.podcast_id = ?"}
 	filterArgs := []any{podcastID}

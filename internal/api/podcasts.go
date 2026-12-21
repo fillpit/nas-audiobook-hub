@@ -1,7 +1,10 @@
 package api
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -210,22 +213,78 @@ func (s *Server) handleDownloadAllPodcastEpisodes(w http.ResponseWriter, r *http
 	writeJSON(w, http.StatusOK, map[string]any{"queued": queued})
 }
 
+func buildPodcastEpisodesETag(
+	pod *db.Podcast,
+	progCnt int,
+	maxProgMs, maxProgSec int64,
+	offset, limit int,
+	order, query, status string,
+	compact bool,
+) string {
+	raw := fmt.Sprintf("%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%s|%s|%s|%t",
+		pod.ID, pod.UpdatedAt, pod.EpisodeCount, pod.DownloadedCount, pod.LastEpisodeAt, pod.TotalSize,
+		progCnt, maxProgMs, maxProgSec,
+		offset, limit, order, query, status, compact,
+	)
+	sum := sha256.Sum256([]byte(raw))
+	return `W/"pod-eps-` + hex.EncodeToString(sum[:8]) + `"`
+}
+
+func etagMatchesAPI(ifNoneMatchHeader, etag string) bool {
+	if ifNoneMatchHeader == "" || etag == "" {
+		return false
+	}
+	normalize := func(s string) string {
+		trimmed := strings.TrimSpace(s)
+		return strings.TrimPrefix(trimmed, "W/")
+	}
+	target := normalize(etag)
+	for _, part := range strings.Split(ifNoneMatchHeader, ",") {
+		candidate := strings.TrimSpace(part)
+		if candidate == "*" || normalize(candidate) == target {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) handleListPodcastEpisodes(w http.ResponseWriter, r *http.Request) {
 	u := auth.UserFromContext(r.Context())
 	id := chi.URLParam(r, "id")
 	q := r.URL.Query()
 	offset, _ := strconv.Atoi(q.Get("offset"))
+	if offset < 0 {
+		offset = 0
+	}
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	if limit <= 0 {
 		limit = 50
+	}
+	if limit > 500 {
+		limit = 500
 	}
 	order := q.Get("order")
 	if order == "" {
 		order = "desc"
 	}
+	queryStr := q.Get("q")
+	statusStr := q.Get("status")
+	compact := q.Get("compact") == "1"
+
+	if pod, _ := s.DB.GetPodcastByID(r.Context(), id); pod != nil {
+		progCnt, maxProgMs, maxProgSec, _ := s.DB.GetPodcastProgressStamp(r.Context(), u.Username, id)
+		etag := buildPodcastEpisodesETag(pod, progCnt, maxProgMs, maxProgSec, offset, limit, order, queryStr, statusStr, compact)
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Cache-Control", "private, no-cache")
+		if etagMatchesAPI(r.Header.Get("If-None-Match"), etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
+
 	items, total, err := s.DB.ListPodcastEpisodes(r.Context(), id, u.Username, db.PodcastEpisodeQuery{
-		Query:  q.Get("q"),
-		Status: q.Get("status"),
+		Query:  queryStr,
+		Status: statusStr,
 		Order:  order,
 		Offset: offset,
 		Limit:  limit,
@@ -233,6 +292,12 @@ func (s *Server) handleListPodcastEpisodes(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
+	}
+	if compact {
+		for i := range items {
+			items[i].DescriptionHTML = ""
+			items[i].Summary = ""
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items":  items,
@@ -250,6 +315,7 @@ func (s *Server) handleLatestPodcastEpisodes(w http.ResponseWriter, r *http.Requ
 	if limit <= 0 {
 		limit = 50
 	}
+	compact := q.Get("compact") == "1"
 	items, total, err := s.DB.ListLatestPodcastEpisodes(r.Context(), u.Username, db.PodcastLatestFilter{
 		Filter: q.Get("filter"),
 		Offset: offset,
@@ -258,6 +324,12 @@ func (s *Server) handleLatestPodcastEpisodes(w http.ResponseWriter, r *http.Requ
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
+	}
+	if compact {
+		for i := range items {
+			items[i].DescriptionHTML = ""
+			items[i].Summary = ""
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items":  items,

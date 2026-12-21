@@ -105,10 +105,32 @@ func NewRouterWithPodcast(cfg config.Config, store *db.Store, libMgr *library.Ma
 	return NewRouterWithAll(cfg, store, libMgr, sc, mediaMgr, podMgr, nil)
 }
 
+func conditionalCompressMiddleware(next http.Handler) http.Handler {
+	compressor := middleware.Compress(
+		5,
+		"application/json",
+		"text/plain",
+		"text/html",
+		"text/css",
+		"application/javascript",
+		"text/javascript",
+		"image/svg+xml",
+	)
+	compressed := compressor(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/events/progress") || strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		compressed.ServeHTTP(w, r)
+	})
+}
+
 func NewRouterWithAll(cfg config.Config, store *db.Store, libMgr *library.Manager, sc *scraper.Coordinator, mediaMgr *media.Manager, podMgr *podcast.Manager, aiMgr *ai.Manager) http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.RealIP)
+	r.Use(conditionalCompressMiddleware)
 
 	if mediaMgr == nil {
 		mediaMgr = media.NewManager(cfg)

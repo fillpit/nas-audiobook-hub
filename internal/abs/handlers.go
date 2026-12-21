@@ -2,7 +2,10 @@ package abs
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -508,11 +511,19 @@ func (s *Server) handleGetItem(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	book, err := s.DB.GetBookByID(r.Context(), id)
 	if err == nil && book != nil {
+		compact := r.URL.Query().Get("compact") == "1"
+		etag := buildBookItemETag(*book, compact)
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Cache-Control", "private, no-cache")
+		if etagMatches(r.Header.Get("If-None-Match"), etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
 		if pr, _ := s.DB.GetProgress(r.Context(), u.Username, id); pr != nil {
 			book.Progress = pr
 		}
 		eps, _, _ := s.DB.ListEpisodes(r.Context(), id, db.EpisodeQuery{Order: "asc"})
-		writeJSON(w, http.StatusOK, s.buildABSLibraryItem(*book, eps, true))
+		writeJSON(w, http.StatusOK, s.buildABSLibraryItemWithOptions(*book, eps, true, compact))
 		return
 	}
 	pod, err := s.DB.GetPodcastByID(r.Context(), id)
@@ -625,6 +636,7 @@ func (s *Server) handlePlayItem(w http.ResponseWriter, r *http.Request) {
 	}
 	eps, _, _ := s.DB.ListEpisodes(r.Context(), id, db.EpisodeQuery{Order: "asc"})
 	pr, _ := s.DB.GetProgress(r.Context(), u.Username, id)
+	book.Progress = pr
 	currentTime := 0.0
 	if pr != nil && !pr.IsFinished {
 		currentTime = pr.TotalPositionSec
@@ -687,7 +699,7 @@ func (s *Server) handlePlayItem(w http.ResponseWriter, r *http.Request) {
 		"playMethod":    0,
 		"audioTracks":   audioTracks,
 		"chapters":      chapters,
-		"libraryItem":   s.buildABSLibraryItem(*book, eps, true),
+		"libraryItem":   s.buildABSLibraryItem(*book, nil, false),
 	})
 }
 
@@ -897,6 +909,10 @@ func (s *Server) handleDeleteBookmark(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) buildABSLibraryItem(b db.Book, eps []db.Episode, expanded bool) map[string]any {
+	return s.buildABSLibraryItemWithOptions(b, eps, expanded, false)
+}
+
+func (s *Server) buildABSLibraryItemWithOptions(b db.Book, eps []db.Episode, expanded bool, compact bool) map[string]any {
 	authors := []map[string]any{}
 	if strings.TrimSpace(b.Author) != "" {
 		authors = append(authors, map[string]any{
@@ -955,26 +971,31 @@ func (s *Server) buildABSLibraryItem(b db.Book, eps []db.Episode, expanded bool)
 	}
 
 	if expanded && len(eps) > 0 {
-		audioFiles := make([]map[string]any, 0, len(eps))
+		var audioFiles []map[string]any
+		if !compact {
+			audioFiles = make([]map[string]any, 0, len(eps))
+		}
 		tracks := make([]map[string]any, 0, len(eps))
 		chapters := make([]map[string]any, 0, len(eps))
 		for i, ep := range eps {
-			audioFiles = append(audioFiles, map[string]any{
-				"index":     ep.IndexNum,
-				"ino":       ep.ID,
-				"duration":  float64(ep.Duration),
-				"mimeType":  ep.ContentType,
-				"bitRate":   ep.BitRate * 1000,
-				"channels":  ep.Channels,
-				"sampleRate": ep.SampleRate,
-				"metadata": map[string]any{
-					"filename": ep.FileName,
-					"ext":      "." + ep.Suffix,
-					"path":     filepath.Join(s.Cfg.BookDir, filepath.FromSlash(ep.RelPath)),
-					"relPath":  ep.FileName,
-					"size":     ep.Size,
-				},
-			})
+			if !compact {
+				audioFiles = append(audioFiles, map[string]any{
+					"index":      ep.IndexNum,
+					"ino":        ep.ID,
+					"duration":   float64(ep.Duration),
+					"mimeType":   ep.ContentType,
+					"bitRate":    ep.BitRate * 1000,
+					"channels":   ep.Channels,
+					"sampleRate": ep.SampleRate,
+					"metadata": map[string]any{
+						"filename": ep.FileName,
+						"ext":      "." + ep.Suffix,
+						"path":     filepath.Join(s.Cfg.BookDir, filepath.FromSlash(ep.RelPath)),
+						"relPath":  ep.FileName,
+						"size":     ep.Size,
+					},
+				})
+			}
 			tracks = append(tracks, map[string]any{
 				"index":       i,
 				"startOffset": float64(ep.StartOffset),
@@ -991,7 +1012,9 @@ func (s *Server) buildABSLibraryItem(b db.Book, eps []db.Episode, expanded bool)
 				"title":     ep.Title,
 			})
 		}
-		mediaObj["audioFiles"] = audioFiles
+		if !compact {
+			mediaObj["audioFiles"] = audioFiles
+		}
 		mediaObj["tracks"] = tracks
 		mediaObj["chapters"] = chapters
 	}
@@ -1053,6 +1076,37 @@ func nilIfEmpty(s string) any {
 		return nil
 	}
 	return s
+}
+
+func buildBookItemETag(b db.Book, compact bool) string {
+	raw := fmt.Sprintf("%s|%d|%d|%d|%d|%s|%s|%s|%s|%s|%t",
+		b.ID, b.UpdatedAt, b.EpisodeCount, b.TotalDuration, b.TotalSize,
+		b.Title, b.Author, b.Narrator, b.Description, b.CoverArtID, compact,
+	)
+	sum := sha256.Sum256([]byte(raw))
+	return `W/"book-` + hex.EncodeToString(sum[:8]) + `"`
+}
+
+func etagMatches(ifNoneMatchHeader, etag string) bool {
+	if ifNoneMatchHeader == "" || etag == "" {
+		return false
+	}
+	normalize := func(s string) string {
+		trimmed := strings.TrimSpace(s)
+		trimmed = strings.TrimPrefix(trimmed, "W/")
+		return trimmed
+	}
+	target := normalize(etag)
+	for _, part := range strings.Split(ifNoneMatchHeader, ",") {
+		candidate := strings.TrimSpace(part)
+		if candidate == "*" {
+			return true
+		}
+		if normalize(candidate) == target {
+			return true
+		}
+	}
+	return false
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

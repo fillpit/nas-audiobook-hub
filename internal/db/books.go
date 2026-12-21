@@ -591,6 +591,9 @@ func (s *Store) ReorderEpisodes(ctx context.Context, bookID string, orderedIDs [
 			offset += ep.duration
 		}
 	}
+	if _, err := tx.ExecContext(ctx, `UPDATE books SET updated_at = CASE WHEN updated_at >= ? THEN updated_at + 1 ELSE ? END WHERE id = ?`, now, now, bookID); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 

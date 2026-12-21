@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -1406,5 +1407,452 @@ func TestCrossDeviceProgressSyncAndSSE(t *testing.T) {
 	forceRes.Body.Close()
 	if !forceResp.Applied || forceResp.Stale || forceResp.Progress.TotalPositionSec != 45 {
 		t.Fatalf("expected forced write at 45s, got %+v", forceResp)
+	}
+}
+
+func TestABSItemOptimizationGzipCompactETagAndPlayDedup(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.Config{
+		Port:         "4534",
+		DownloadDir:  filepath.Join(tmp, "downloads"),
+		DownloadDirs: []string{filepath.Join(tmp, "downloads")},
+		TransferMode: config.TransferModeMove,
+		BookDir:      filepath.Join(tmp, "audiobooks"),
+		DataDir:      filepath.Join(tmp, "data"),
+		AdminUser:    "admin",
+		AdminPass:    "admin123",
+	}
+	if err := cfg.EnsureDirs(); err != nil {
+		t.Fatalf("EnsureDirs: %v", err)
+	}
+	key, err := crypto.LoadOrCreateKey(cfg.SecretKeyPath())
+	if err != nil {
+		t.Fatalf("LoadOrCreateKey: %v", err)
+	}
+	store, err := db.Open(cfg.DBPath(), key, cfg)
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	now := time.Now().Unix() - 10
+	book := db.Book{
+		ID:            "book-opt-1",
+		Title:         "优化测试书籍",
+		Author:        "测试作者",
+		Narrator:      "测试主播",
+		Description:   "用于验证 gzip、compact、ETag 和 play 去重的测试书籍",
+		RelDir:        "book-opt-1",
+		EpisodeCount:  3,
+		TotalDuration: 900,
+		TotalSize:     3000,
+		Status:        "active",
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	eps := []db.Episode{
+		{ID: "ep-opt-1", BookID: book.ID, IndexNum: 1, Title: "第1章", FileName: "01.mp3", RelPath: "book-opt-1/01.mp3", Duration: 300, StartOffset: 0, Size: 1000, Suffix: "mp3", ContentType: "audio/mpeg", CreatedAt: now, UpdatedAt: now},
+		{ID: "ep-opt-2", BookID: book.ID, IndexNum: 2, Title: "第2章", FileName: "02.mp3", RelPath: "book-opt-1/02.mp3", Duration: 300, StartOffset: 300, Size: 1000, Suffix: "mp3", ContentType: "audio/mpeg", CreatedAt: now, UpdatedAt: now},
+		{ID: "ep-opt-3", BookID: book.ID, IndexNum: 3, Title: "第3章", FileName: "03.mp3", RelPath: "book-opt-1/03.mp3", Duration: 300, StartOffset: 600, Size: 1000, Suffix: "mp3", ContentType: "audio/mpeg", CreatedAt: now, UpdatedAt: now},
+	}
+	if err := store.UpsertBookWithEpisodes(context.Background(), book, eps); err != nil {
+		t.Fatalf("UpsertBookWithEpisodes: %v", err)
+	}
+	finished := true
+	if _, err := store.UpsertProgressWithResult(context.Background(), db.ProgressUpdateInput{
+		Username:   "admin",
+		BookID:     book.ID,
+		IsFinished: &finished,
+		Force:      true,
+	}); err != nil {
+		t.Fatalf("UpsertProgressWithResult: %v", err)
+	}
+
+	mm := media.NewManager(cfg)
+	libMgr := &library.Manager{Cfg: cfg, Store: store, Media: mm}
+	router := NewRouter(cfg, store, libMgr, nil, mm)
+	ts := httptest.NewServer(router)
+	defer ts.Close()
+
+	// Disable automatic decompression so we can inspect Content-Encoding directly
+	rawClient := &http.Client{
+		Transport: &http.Transport{DisableCompression: true},
+	}
+
+	loginRes, err := http.Post(ts.URL+"/api/v1/auth/login", "application/json",
+		bytes.NewBufferString(`{"username":"admin","password":"admin123"}`))
+	if err != nil || loginRes.StatusCode != http.StatusOK {
+		t.Fatalf("login failed: err=%v status=%d", err, loginRes.StatusCode)
+	}
+	var loginPayload struct {
+		Token string `json:"token"`
+	}
+	_ = json.NewDecoder(loginRes.Body).Decode(&loginPayload)
+	loginRes.Body.Close()
+
+	// 1. compact=1 with Accept-Encoding: gzip -> gzipped, no audioFiles, has tracks/chapters and ETag
+	req1, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/items/"+book.ID+"?compact=1", nil)
+	req1.Header.Set("Authorization", "Bearer "+loginPayload.Token)
+	req1.Header.Set("Accept-Encoding", "gzip")
+	res1, err := rawClient.Do(req1)
+	if err != nil {
+		t.Fatalf("compact GET failed: %v", err)
+	}
+	defer res1.Body.Close()
+	if res1.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for compact GET, got %d", res1.StatusCode)
+	}
+	if ce := res1.Header.Get("Content-Encoding"); ce != "gzip" {
+		t.Fatalf("expected Content-Encoding: gzip, got %q", ce)
+	}
+	etag1 := res1.Header.Get("ETag")
+	if etag1 == "" {
+		t.Fatal("expected non-empty ETag header")
+	}
+	gzReader, err := gzip.NewReader(res1.Body)
+	if err != nil {
+		t.Fatalf("gzip.NewReader failed: %v", err)
+	}
+	body1, err := io.ReadAll(gzReader)
+	gzReader.Close()
+	if err != nil {
+		t.Fatalf("read gzipped body failed: %v", err)
+	}
+	var compactItem map[string]any
+	if err := json.Unmarshal(body1, &compactItem); err != nil {
+		t.Fatalf("unmarshal compact item failed: %v", err)
+	}
+	compactMedia := compactItem["media"].(map[string]any)
+	if _, hasAudioFiles := compactMedia["audioFiles"]; hasAudioFiles {
+		t.Fatal("expected compact=1 response to omit media.audioFiles")
+	}
+	if len(compactMedia["tracks"].([]any)) != 3 || len(compactMedia["chapters"].([]any)) != 3 {
+		t.Fatalf("expected 3 tracks and 3 chapters in compact response, got %+v", compactMedia)
+	}
+
+	// 2. If-None-Match -> 304 Not Modified with empty body
+	req304, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/items/"+book.ID+"?compact=1", nil)
+	req304.Header.Set("Authorization", "Bearer "+loginPayload.Token)
+	req304.Header.Set("If-None-Match", etag1)
+	res304, err := rawClient.Do(req304)
+	if err != nil {
+		t.Fatalf("304 GET failed: %v", err)
+	}
+	body304, _ := io.ReadAll(res304.Body)
+	res304.Body.Close()
+	if res304.StatusCode != http.StatusNotModified {
+		t.Fatalf("expected 304 Not Modified, got %d", res304.StatusCode)
+	}
+	if len(body304) != 0 {
+		t.Fatalf("expected empty body for 304, got %d bytes", len(body304))
+	}
+
+	// 3. Reorder episodes -> old ETag invalidated, returns 200 with new ETag
+	reorderReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/books/"+book.ID+"/episodes/order",
+		bytes.NewBufferString(`{"episodeIds":["ep-opt-3","ep-opt-1","ep-opt-2"]}`))
+	reorderReq.Header.Set("Authorization", "Bearer "+loginPayload.Token)
+	reorderRes, err := http.DefaultClient.Do(reorderReq)
+	if err != nil || reorderRes.StatusCode != http.StatusOK {
+		t.Fatalf("reorder failed: err=%v status=%d", err, reorderRes.StatusCode)
+	}
+	reorderRes.Body.Close()
+
+	reqAfterReorder, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/items/"+book.ID+"?compact=1", nil)
+	reqAfterReorder.Header.Set("Authorization", "Bearer "+loginPayload.Token)
+	reqAfterReorder.Header.Set("If-None-Match", etag1)
+	resAfterReorder, err := rawClient.Do(reqAfterReorder)
+	if err != nil {
+		t.Fatalf("GET after reorder failed: %v", err)
+	}
+	resAfterReorder.Body.Close()
+	if resAfterReorder.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 after reorder, got %d", resAfterReorder.StatusCode)
+	}
+	etag2 := resAfterReorder.Header.Get("ETag")
+	if etag2 == "" || etag2 == etag1 {
+		t.Fatalf("expected new ETag after reorder, old=%q new=%q", etag1, etag2)
+	}
+
+	// 4. Without compact=1 -> keeps media.audioFiles for standard ABS clients
+	reqFull, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/items/"+book.ID, nil)
+	reqFull.Header.Set("Authorization", "Bearer "+loginPayload.Token)
+	resFull, err := http.DefaultClient.Do(reqFull)
+	if err != nil || resFull.StatusCode != http.StatusOK {
+		t.Fatalf("full GET failed: err=%v status=%d", err, resFull.StatusCode)
+	}
+	var fullItem map[string]any
+	_ = json.NewDecoder(resFull.Body).Decode(&fullItem)
+	resFull.Body.Close()
+	fullMedia := fullItem["media"].(map[string]any)
+	if af, ok := fullMedia["audioFiles"].([]any); !ok || len(af) != 3 {
+		t.Fatalf("expected full GET to include 3 audioFiles, got %+v", fullMedia["audioFiles"])
+	}
+
+	// 5. POST /api/items/{id}/play -> top-level tracks/chapters complete, embedded libraryItem not expanded, preserves userMediaProgress
+	playReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/items/"+book.ID+"/play",
+		bytes.NewBufferString(`{"deviceInfo":{"deviceId":"ios-test"}}`))
+	playReq.Header.Set("Authorization", "Bearer "+loginPayload.Token)
+	playRes, err := http.DefaultClient.Do(playReq)
+	if err != nil || playRes.StatusCode != http.StatusOK {
+		t.Fatalf("play POST failed: err=%v status=%d", err, playRes.StatusCode)
+	}
+	var playPayload map[string]any
+	_ = json.NewDecoder(playRes.Body).Decode(&playPayload)
+	playRes.Body.Close()
+	if len(playPayload["audioTracks"].([]any)) != 3 || len(playPayload["chapters"].([]any)) != 3 {
+		t.Fatalf("expected top-level audioTracks and chapters length 3")
+	}
+	embItem := playPayload["libraryItem"].(map[string]any)
+	embMedia := embItem["media"].(map[string]any)
+	for _, dupKey := range []string{"audioFiles", "tracks", "chapters"} {
+		if _, exists := embMedia[dupKey]; exists {
+			t.Fatalf("expected play libraryItem.media to omit duplicate %q", dupKey)
+		}
+	}
+	ump, ok := embItem["userMediaProgress"].(map[string]any)
+	if !ok || ump["isFinished"] != true {
+		t.Fatalf("expected play libraryItem.userMediaProgress with isFinished=true, got %+v", embItem["userMediaProgress"])
+	}
+
+	// 6. SSE /api/v1/events/progress with Accept-Encoding: gzip -> not gzipped and emits : connected
+	sseCtx, sseCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer sseCancel()
+	sseReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, ts.URL+"/api/v1/events/progress", nil)
+	sseReq.Header.Set("Authorization", "Bearer "+loginPayload.Token)
+	sseReq.Header.Set("Accept-Encoding", "gzip")
+	sseReq.Header.Set("Accept", "text/event-stream")
+	sseRes, err := rawClient.Do(sseReq)
+	if err != nil {
+		t.Fatalf("SSE request failed: %v", err)
+	}
+	defer sseRes.Body.Close()
+	if sseRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for SSE, got %d", sseRes.StatusCode)
+	}
+	if ce := sseRes.Header.Get("Content-Encoding"); ce != "" {
+		t.Fatalf("expected SSE not to be compressed, got Content-Encoding=%q", ce)
+	}
+	reader := bufio.NewReader(sseRes.Body)
+	line, err := reader.ReadString('\n')
+	if err != nil || strings.TrimSpace(line) != ": connected" {
+		t.Fatalf("expected SSE ': connected' line, got %q err=%v", line, err)
+	}
+}
+
+func TestPodcastEpisodesPaginationCompactAndETag(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.Config{
+		Port:         "4534",
+		DownloadDir:  filepath.Join(tmp, "downloads"),
+		DownloadDirs: []string{filepath.Join(tmp, "downloads")},
+		TransferMode: config.TransferModeMove,
+		BookDir:      filepath.Join(tmp, "audiobooks"),
+		DataDir:      filepath.Join(tmp, "data"),
+		AdminUser:    "admin",
+		AdminPass:    "admin123",
+	}
+	if err := cfg.EnsureDirs(); err != nil {
+		t.Fatalf("EnsureDirs: %v", err)
+	}
+	key, err := crypto.LoadOrCreateKey(cfg.SecretKeyPath())
+	if err != nil {
+		t.Fatalf("LoadOrCreateKey: %v", err)
+	}
+	store, err := db.Open(cfg.DBPath(), key, cfg)
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	now := time.Now().Unix() - 100
+	pod := &db.Podcast{
+		ID:        "pod-page-1",
+		FeedURL:   "https://example.com/feed.xml",
+		Title:     "分页测试播客",
+		Author:    "测试主播",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if err := store.UpsertPodcast(context.Background(), pod); err != nil {
+		t.Fatalf("UpsertPodcast: %v", err)
+	}
+	eps := make([]db.PodcastEpisode, 0, 5)
+	for i := 1; i <= 5; i++ {
+		eps = append(eps, db.PodcastEpisode{
+			ID:              fmt.Sprintf("pep-%d", i),
+			PodcastID:       pod.ID,
+			GUID:            fmt.Sprintf("guid-%d", i),
+			Title:           fmt.Sprintf("第 %d 期", i),
+			Summary:         fmt.Sprintf("这是一段第 %d 期的摘要内容", i),
+			DescriptionHTML: fmt.Sprintf("<p>这是一段很长的第 %d 期 HTML shownotes</p>", i),
+			AudioURL:        fmt.Sprintf("https://example.com/ep-%d.mp3", i),
+			PublishedAt:     now + int64(i*60),
+			Duration:        1200 + i*10,
+			CreatedAt:       now,
+			UpdatedAt:       now,
+		})
+	}
+	if _, err := store.UpsertPodcastEpisodes(context.Background(), pod.ID, eps); err != nil {
+		t.Fatalf("UpsertPodcastEpisodes: %v", err)
+	}
+
+	mm := media.NewManager(cfg)
+	libMgr := &library.Manager{Cfg: cfg, Store: store, Media: mm}
+	router := NewRouter(cfg, store, libMgr, nil, mm)
+	ts := httptest.NewServer(router)
+	defer ts.Close()
+
+	rawClient := &http.Client{Transport: &http.Transport{DisableCompression: true}}
+
+	loginRes, err := http.Post(ts.URL+"/api/v1/auth/login", "application/json",
+		bytes.NewBufferString(`{"username":"admin","password":"admin123"}`))
+	if err != nil || loginRes.StatusCode != http.StatusOK {
+		t.Fatalf("login failed: err=%v status=%d", err, loginRes.StatusCode)
+	}
+	var loginPayload struct {
+		Token string `json:"token"`
+	}
+	_ = json.NewDecoder(loginRes.Body).Decode(&loginPayload)
+	loginRes.Body.Close()
+
+	// 1. Page 1 with compact=1 & gzip
+	req1, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/podcasts/"+pod.ID+"/episodes?offset=0&limit=2&order=desc&compact=1", nil)
+	req1.Header.Set("Authorization", "Bearer "+loginPayload.Token)
+	req1.Header.Set("Accept-Encoding", "gzip")
+	res1, err := rawClient.Do(req1)
+	if err != nil {
+		t.Fatalf("page 1 GET failed: %v", err)
+	}
+	defer res1.Body.Close()
+	if res1.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", res1.StatusCode)
+	}
+	if ce := res1.Header.Get("Content-Encoding"); ce != "gzip" {
+		t.Fatalf("expected gzip encoding, got %q", ce)
+	}
+	etag1 := res1.Header.Get("ETag")
+	if etag1 == "" {
+		t.Fatal("expected non-empty ETag")
+	}
+	gz, err := gzip.NewReader(res1.Body)
+	if err != nil {
+		t.Fatalf("gzip.NewReader: %v", err)
+	}
+	var page1 struct {
+		Items []db.PodcastEpisode `json:"items"`
+		Total int                 `json:"total"`
+	}
+	if err := json.NewDecoder(gz).Decode(&page1); err != nil {
+		gz.Close()
+		t.Fatalf("decode page1: %v", err)
+	}
+	gz.Close()
+	if page1.Total != 5 || len(page1.Items) != 2 {
+		t.Fatalf("expected total=5 items=2, got total=%d len=%d", page1.Total, len(page1.Items))
+	}
+	if page1.Items[0].ID != "pep-5" || page1.Items[1].ID != "pep-4" {
+		t.Fatalf("expected desc order [pep-5, pep-4], got [%s, %s]", page1.Items[0].ID, page1.Items[1].ID)
+	}
+	if page1.Items[0].DescriptionHTML != "" || page1.Items[0].Summary != "" {
+		t.Fatalf("expected compact=1 to strip descriptionHtml and summary, got %q / %q", page1.Items[0].DescriptionHTML, page1.Items[0].Summary)
+	}
+
+	// 2. If-None-Match -> 304 Not Modified with empty body
+	req304, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/podcasts/"+pod.ID+"/episodes?offset=0&limit=2&order=desc&compact=1", nil)
+	req304.Header.Set("Authorization", "Bearer "+loginPayload.Token)
+	req304.Header.Set("If-None-Match", etag1)
+	res304, err := rawClient.Do(req304)
+	if err != nil {
+		t.Fatalf("304 GET failed: %v", err)
+	}
+	body304, _ := io.ReadAll(res304.Body)
+	res304.Body.Close()
+	if res304.StatusCode != http.StatusNotModified || len(body304) != 0 {
+		t.Fatalf("expected 304 empty body, got status=%d bytes=%d", res304.StatusCode, len(body304))
+	}
+
+	// 3. Page 2 -> next 2 distinct episodes
+	req2, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/podcasts/"+pod.ID+"/episodes?offset=2&limit=2&order=desc&compact=1", nil)
+	req2.Header.Set("Authorization", "Bearer "+loginPayload.Token)
+	res2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatalf("page 2 GET failed: %v", err)
+	}
+	var page2 struct {
+		Items []db.PodcastEpisode `json:"items"`
+		Total int                 `json:"total"`
+	}
+	_ = json.NewDecoder(res2.Body).Decode(&page2)
+	res2.Body.Close()
+	if page2.Total != 5 || len(page2.Items) != 2 || page2.Items[0].ID != "pep-3" || page2.Items[1].ID != "pep-2" {
+		t.Fatalf("unexpected page2: total=%d items=%+v", page2.Total, page2.Items)
+	}
+
+	// 4. Update episode progress -> ETag invalidated & latest progress returned
+	progReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/podcast-episodes/pep-5/progress",
+		bytes.NewBufferString(`{"positionSec":180,"durationSec":1250,"clientUpdatedAtMs":`+fmt.Sprintf("%d", time.Now().UnixMilli())+`}`))
+	progReq.Header.Set("Authorization", "Bearer "+loginPayload.Token)
+	progRes, err := http.DefaultClient.Do(progReq)
+	if err != nil || progRes.StatusCode != http.StatusOK {
+		t.Fatalf("update progress failed: err=%v status=%d", err, progRes.StatusCode)
+	}
+	progRes.Body.Close()
+
+	reqAfterProg, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/podcasts/"+pod.ID+"/episodes?offset=0&limit=2&order=desc&compact=1", nil)
+	reqAfterProg.Header.Set("Authorization", "Bearer "+loginPayload.Token)
+	reqAfterProg.Header.Set("If-None-Match", etag1)
+	resAfterProg, err := http.DefaultClient.Do(reqAfterProg)
+	if err != nil {
+		t.Fatalf("GET after progress failed: %v", err)
+	}
+	defer resAfterProg.Body.Close()
+	if resAfterProg.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 after progress update, got %d", resAfterProg.StatusCode)
+	}
+	etag2 := resAfterProg.Header.Get("ETag")
+	if etag2 == "" || etag2 == etag1 {
+		t.Fatalf("expected new ETag after progress update, old=%q new=%q", etag1, etag2)
+	}
+	var refreshed struct {
+		Items []db.PodcastEpisode `json:"items"`
+	}
+	_ = json.NewDecoder(resAfterProg.Body).Decode(&refreshed)
+	if refreshed.Items[0].Progress == nil || refreshed.Items[0].Progress.PositionSec != 180 {
+		t.Fatalf("expected updated progress 180s on pep-5, got %+v", refreshed.Items[0].Progress)
+	}
+
+	// 5. Without compact=1 -> preserves descriptionHtml and summary (Web compatibility)
+	reqFull, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/podcasts/"+pod.ID+"/episodes?offset=0&limit=2&order=desc", nil)
+	reqFull.Header.Set("Authorization", "Bearer "+loginPayload.Token)
+	resFull, err := http.DefaultClient.Do(reqFull)
+	if err != nil {
+		t.Fatalf("full GET failed: %v", err)
+	}
+	var fullPage struct {
+		Items []db.PodcastEpisode `json:"items"`
+	}
+	_ = json.NewDecoder(resFull.Body).Decode(&fullPage)
+	resFull.Body.Close()
+	if fullPage.Items[0].DescriptionHTML == "" || fullPage.Items[0].Summary == "" {
+		t.Fatal("expected full response without compact=1 to retain descriptionHtml and summary")
+	}
+
+	// 6. latest?filter=unplayed&compact=1 strips descriptionHtml and summary
+	reqLatest, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/podcast-episodes/latest?filter=unplayed&compact=1", nil)
+	reqLatest.Header.Set("Authorization", "Bearer "+loginPayload.Token)
+	resLatest, err := http.DefaultClient.Do(reqLatest)
+	if err != nil {
+		t.Fatalf("latest GET failed: %v", err)
+	}
+	var latestPage struct {
+		Items []db.PodcastEpisode `json:"items"`
+	}
+	_ = json.NewDecoder(resLatest.Body).Decode(&latestPage)
+	resLatest.Body.Close()
+	if len(latestPage.Items) == 0 {
+		t.Fatal("expected non-empty latest unplayed episodes")
+	}
+	if latestPage.Items[0].DescriptionHTML != "" || latestPage.Items[0].Summary != "" {
+		t.Fatalf("expected latest compact=1 to strip descriptionHtml and summary, got %+v", latestPage.Items[0])
 	}
 }
