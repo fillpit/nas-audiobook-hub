@@ -5,13 +5,12 @@ import (
 	"sync"
 
 	"nas-audiobook-hub/internal/config"
-	"nas-audiobook-hub/internal/db"
 	"nas-audiobook-hub/internal/media"
 )
 
 type Manager struct {
 	Cfg     config.Config
-	Store   *db.Store
+	Store   Store
 	Media   *media.Manager
 	BaseCtx context.Context
 

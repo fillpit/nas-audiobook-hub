@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -31,33 +30,30 @@ const (
 
 type Server struct {
 	Cfg      config.Config
-	DB       *db.Store
+	DB       Store
 	Auth     *auth.Authenticator
 	Media    *media.Manager
 	Podcast  *podcast.Manager
 	Playback *playback.Manager
-
-	playbackOnce     sync.Once
-	fallbackPlayback *playback.Manager
 }
 
 var writeJSON = httpx.WriteJSON
 
-func (s *Server) authenticator() *auth.Authenticator {
-	if s.Auth != nil {
-		return s.Auth
-	}
-	return auth.NewAuthenticator(s.DB, s.DB.SigningKey())
+func (s *Server) AuthMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.Auth == nil {
+			http.Error(w, "Auth unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		mw := s.Auth.Middleware(func(w http.ResponseWriter, _ *http.Request, _ error) {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		})
+		mw(next).ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) playbackManager() *playback.Manager {
-	if s.Playback != nil {
-		return s.Playback
-	}
-	s.playbackOnce.Do(func() {
-		s.fallbackPlayback = playback.NewManager(s.DB)
-	})
-	return s.fallbackPlayback
+	return s.Playback
 }
 
 func NewServer(cfg config.Config, store *db.Store, mm *media.Manager) *Server {
@@ -130,12 +126,6 @@ func (s *Server) CompatMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-func (s *Server) AuthMiddleware(next http.Handler) http.Handler {
-	return s.authenticator().Middleware(func(w http.ResponseWriter, _ *http.Request, _ error) {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
-	})(next)
-}
-
 func (s *Server) handlePing(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"success": true})
 }
@@ -150,6 +140,10 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if s.Auth == nil {
+		http.Error(w, "Auth unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	var req struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
@@ -158,7 +152,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Bad Request", http.StatusBadRequest)
 		return
 	}
-	user, tok, err := s.authenticator().Authenticate(r.Context(), req.Username, req.Password)
+	user, tok, err := s.Auth.Authenticate(r.Context(), req.Username, req.Password)
 	if err != nil {
 		http.Error(w, "Invalid username or password", http.StatusUnauthorized)
 		return

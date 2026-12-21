@@ -36,6 +36,20 @@ func scanPodcast(scanner interface{ Scan(dest ...any) error }) (Podcast, error) 
 	return p, nil
 }
 
+const podcastEpisodeSelectColsCompact = `
+	pe.id, pe.podcast_id, pe.guid, pe.title, pe.subtitle, '', '', pe.link,
+	pe.audio_url, pe.image_url, pe.published_at, pe.duration, pe.season, pe.episode_num, pe.episode_type,
+	pe.explicit, pe.enclosure_type, pe.enclosure_length, pe.download_status, pe.download_error, pe.downloaded_at,
+	pe.file_name, pe.rel_path, pe.size, pe.bit_rate, pe.sample_rate, pe.channels, pe.suffix, pe.content_type,
+	pe.created_at, pe.updated_at`
+
+func episodeSelectCols(compact bool) string {
+	if compact {
+		return podcastEpisodeSelectColsCompact
+	}
+	return podcastEpisodeSelectCols
+}
+
 const podcastEpisodeSelectCols = `
 	pe.id, pe.podcast_id, pe.guid, pe.title, pe.subtitle, pe.summary, pe.description_html, pe.link,
 	pe.audio_url, pe.image_url, pe.published_at, pe.duration, pe.season, pe.episode_num, pe.episode_type,
@@ -140,7 +154,7 @@ func (s *Store) UpsertPodcast(ctx context.Context, p *Podcast) error {
 	}
 	p.UpdatedAt = now
 
-	_, err := s.DB.ExecContext(ctx, `
+	_, err := s.writer.ExecContext(ctx, `
 		INSERT INTO podcasts (
 			id, feed_url, title, author, description, link, language, category, explicit,
 			image_url, cover_art_id, rel_dir, auto_download, auto_download_limit, retention_count,
@@ -421,7 +435,7 @@ func (s *Store) UpdatePodcastSettings(ctx context.Context, id string, autoDownlo
 	if skipOutroSec < 0 {
 		skipOutroSec = 0
 	}
-	_, err := s.DB.ExecContext(ctx, `
+	_, err := s.writer.ExecContext(ctx, `
 		UPDATE podcasts
 		SET auto_download = ?, auto_download_limit = ?, retention_count = ?,
 			skip_intro_sec = ?, skip_outro_sec = ?, updated_at = ?
@@ -433,7 +447,7 @@ func (s *Store) UpdatePodcastSettings(ctx context.Context, id string, autoDownlo
 }
 
 func (s *Store) UpdatePodcastCoverArt(ctx context.Context, id, coverArtID string) error {
-	_, err := s.DB.ExecContext(ctx,
+	_, err := s.writer.ExecContext(ctx,
 		`UPDATE podcasts SET cover_art_id = ?, updated_at = ? WHERE id = ?`,
 		coverArtID, time.Now().Unix(), id,
 	)
@@ -441,7 +455,7 @@ func (s *Store) UpdatePodcastCoverArt(ctx context.Context, id, coverArtID string
 }
 
 func (s *Store) UpdatePodcastFetchState(ctx context.Context, id, etag, lastModified, lastError string, fetchedAt int64) error {
-	_, err := s.DB.ExecContext(ctx, `
+	_, err := s.writer.ExecContext(ctx, `
 		UPDATE podcasts
 		SET etag = ?, last_modified = ?, last_error = ?, last_fetched_at = ?, updated_at = ?
 		WHERE id = ?`,
@@ -451,7 +465,7 @@ func (s *Store) UpdatePodcastFetchState(ctx context.Context, id, etag, lastModif
 }
 
 func (s *Store) RecalcPodcastStats(ctx context.Context, podcastID string) error {
-	_, err := s.DB.ExecContext(ctx, `
+	_, err := s.writer.ExecContext(ctx, `
 		UPDATE podcasts
 		SET (episode_count, downloaded_count, total_size, last_episode_at) = (
 			SELECT
@@ -469,7 +483,7 @@ func (s *Store) RecalcPodcastStats(ctx context.Context, podcastID string) error 
 }
 
 func (s *Store) DeletePodcast(ctx context.Context, id string) error {
-	_, err := s.DB.ExecContext(ctx, `DELETE FROM podcasts WHERE id = ?`, id)
+	_, err := s.writer.ExecContext(ctx, `DELETE FROM podcasts WHERE id = ?`, id)
 	return err
 }
 
@@ -478,7 +492,7 @@ func (s *Store) DeletePodcast(ctx context.Context, id string) error {
 func (s *Store) UpsertPodcastEpisodes(ctx context.Context, podcastID string, eps []PodcastEpisode) ([]string, error) {
 	now := time.Now().Unix()
 
-	tx, err := s.DB.BeginTx(ctx, nil)
+	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -742,7 +756,7 @@ func (s *Store) ListPodcastEpisodes(ctx context.Context, podcastID, username str
 	if innerJoinProgress {
 		listJoinKw = "INNER JOIN"
 	}
-	listSQL := `SELECT ` + podcastEpisodeSelectCols + `,
+	listSQL := `SELECT ` + episodeSelectCols(q.Compact) + `,
 		p.title, p.author, p.cover_art_id,
 		pp.username, pp.podcast_id, pp.episode_id, pp.position_sec, pp.duration_sec,
 		pp.progress_ratio, pp.playback_speed, pp.is_finished, pp.last_played_at, pp.updated_at,
@@ -817,7 +831,7 @@ func (s *Store) ListLatestPodcastEpisodes(ctx context.Context, username string, 
 		offset = 0
 	}
 
-	listSQL := `SELECT ` + podcastEpisodeSelectCols + `,
+	listSQL := `SELECT ` + episodeSelectCols(f.Compact) + `,
 		p.title, p.author, p.cover_art_id,
 		pp.username, pp.podcast_id, pp.episode_id, pp.position_sec, pp.duration_sec,
 		pp.progress_ratio, pp.playback_speed, pp.is_finished, pp.last_played_at, pp.updated_at,
@@ -882,7 +896,7 @@ func (s *Store) ListInProgressPodcastEpisodes(ctx context.Context, username stri
 }
 
 func (s *Store) UpdatePodcastEpisodeDownloadState(ctx context.Context, epID, status, errMsg string) error {
-	_, err := s.DB.ExecContext(ctx, `
+	_, err := s.writer.ExecContext(ctx, `
 		UPDATE podcast_episodes
 		SET download_status = ?, download_error = ?, updated_at = ?
 		WHERE id = ?`,
@@ -896,7 +910,7 @@ func (s *Store) MarkPodcastEpisodeDownloaded(ctx context.Context, epID, fileName
 	if downloadedAt == 0 {
 		downloadedAt = now
 	}
-	_, err := s.DB.ExecContext(ctx, `
+	_, err := s.writer.ExecContext(ctx, `
 		UPDATE podcast_episodes
 		SET download_status = 'downloaded',
 			download_error = '',
@@ -919,7 +933,7 @@ func (s *Store) MarkPodcastEpisodeDownloaded(ctx context.Context, epID, fileName
 }
 
 func (s *Store) ClearPodcastEpisodeLocalFile(ctx context.Context, epID string) error {
-	_, err := s.DB.ExecContext(ctx, `
+	_, err := s.writer.ExecContext(ctx, `
 		UPDATE podcast_episodes
 		SET download_status = 'none',
 			download_error = '',
@@ -999,7 +1013,7 @@ func (s *Store) ListUndownloadedEpisodeIDs(ctx context.Context, podcastID string
 }
 
 func (s *Store) ResetStaleDownloadingEpisodes(ctx context.Context) (int64, error) {
-	res, err := s.DB.ExecContext(ctx,
+	res, err := s.writer.ExecContext(ctx,
 		`UPDATE podcast_episodes SET download_status = 'queued', updated_at = ? WHERE download_status = 'downloading'`,
 		time.Now().Unix(),
 	)
@@ -1133,7 +1147,7 @@ func upsertPodcastProgressRow(ctx context.Context, exec interface {
 
 // SavePodcastProgress writes a PodcastProgress row verbatim without applying transition rules.
 func (s *Store) SavePodcastProgress(ctx context.Context, p PodcastProgress) error {
-	return upsertPodcastProgressRow(ctx, s.DB, p)
+	return upsertPodcastProgressRow(ctx, s.writer, p)
 }
 
 // UpdatePodcastProgressTx runs a caller-supplied transition inside a write transaction and persists changes atomically.
@@ -1142,7 +1156,7 @@ func (s *Store) UpdatePodcastProgressTx(
 	username, episodeID string,
 	fn func(tx PodcastProgressTx) (next PodcastProgress, persist bool, err error),
 ) (PodcastProgress, bool, error) {
-	tx, err := s.DB.BeginTx(ctx, nil)
+	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
 		return PodcastProgress{}, false, err
 	}
@@ -1225,7 +1239,7 @@ func (s *Store) MarkOlderPodcastEpisodesFinished(ctx context.Context, username, 
 		return 0, nil
 	}
 
-	tx, err := s.DB.BeginTx(ctx, nil)
+	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}

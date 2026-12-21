@@ -79,7 +79,7 @@ func (s *Store) UpsertBookWithEpisodes(ctx context.Context, book Book, episodes 
 	book.TotalDuration = totalDur
 	book.TotalSize = totalSize
 
-	tx, err := s.DB.BeginTx(ctx, nil)
+	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -491,7 +491,7 @@ func (s *Store) GetEpisodeByBookAndIndex(ctx context.Context, bookID string, ind
 
 func (s *Store) UpdateBookMetadata(ctx context.Context, b Book) error {
 	now := time.Now().Unix()
-	_, err := s.DB.ExecContext(ctx, `
+	_, err := s.writer.ExecContext(ctx, `
 		UPDATE books SET
 			title = ?, subtitle = ?, author = ?, narrator = ?, series = ?, series_seq = ?,
 			year = ?, genre = ?, description = ?, language = ?,
@@ -515,7 +515,7 @@ func (s *Store) UpdateBookPlaybackPrefs(ctx context.Context, bookID string, skip
 	if skipOutroSec < 0 {
 		skipOutroSec = 0
 	}
-	_, err := s.DB.ExecContext(ctx,
+	_, err := s.writer.ExecContext(ctx,
 		`UPDATE books SET skip_intro_sec = ?, skip_outro_sec = ?, updated_at = ? WHERE id = ?`,
 		skipIntroSec, skipOutroSec, time.Now().Unix(), bookID,
 	)
@@ -524,7 +524,7 @@ func (s *Store) UpdateBookPlaybackPrefs(ctx context.Context, bookID string, skip
 
 // ReorderEpisodes updates index_num and start_offset based on the given ordered episode IDs.
 func (s *Store) ReorderEpisodes(ctx context.Context, bookID string, orderedIDs []string) error {
-	tx, err := s.DB.BeginTx(ctx, nil)
+	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -599,7 +599,7 @@ func (s *Store) ReorderEpisodes(ctx context.Context, bookID string, orderedIDs [
 
 func (s *Store) SetBookTrashed(ctx context.Context, bookID, trashRelDir, originalRelDir string) error {
 	now := time.Now().Unix()
-	_, err := s.DB.ExecContext(ctx,
+	_, err := s.writer.ExecContext(ctx,
 		`UPDATE books SET status = 'trashed', rel_dir = ?, original_rel_dir = ?, trashed_at = ?, updated_at = ? WHERE id = ?`,
 		trashRelDir, originalRelDir, now, now, bookID,
 	)
@@ -608,7 +608,7 @@ func (s *Store) SetBookTrashed(ctx context.Context, bookID, trashRelDir, origina
 
 func (s *Store) RestoreBook(ctx context.Context, bookID, restoredRelDir string, epRelPaths map[string]string) error {
 	now := time.Now().Unix()
-	tx, err := s.DB.BeginTx(ctx, nil)
+	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -636,7 +636,7 @@ func (s *Store) RestoreBook(ctx context.Context, bookID, restoredRelDir string, 
 }
 
 func (s *Store) DeleteBookHard(ctx context.Context, bookID string) error {
-	_, err := s.DB.ExecContext(ctx, `DELETE FROM books WHERE id = ?`, bookID)
+	_, err := s.writer.ExecContext(ctx, `DELETE FROM books WHERE id = ?`, bookID)
 	return err
 }
 
@@ -726,7 +726,7 @@ func (s *Store) AddScrapeLog(ctx context.Context, entry ScrapeLog) error {
 	if entry.CreatedAt == 0 {
 		entry.CreatedAt = time.Now().Unix()
 	}
-	_, err := s.DB.ExecContext(ctx, `
+	_, err := s.writer.ExecContext(ctx, `
 		INSERT INTO scrape_logs (dir_name, status, source, confidence, title, author, narrator, episode_count, src_path, dst_path, message, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		entry.DirName, entry.Status, entry.Source, entry.Confidence, entry.Title, entry.Author,
@@ -765,7 +765,7 @@ func (s *Store) UpsertProcessedDownload(ctx context.Context, pd ProcessedDownloa
 	if pd.ProcessedAt == 0 {
 		pd.ProcessedAt = time.Now().Unix()
 	}
-	_, err := s.DB.ExecContext(ctx, `
+	_, err := s.writer.ExecContext(ctx, `
 		INSERT INTO processed_downloads (src_dir, file_count, total_size, latest_mtime_ns, transfer_mode, book_id, dst_rel_dir, processed_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(src_dir) DO UPDATE SET
@@ -797,7 +797,7 @@ func (s *Store) IsDownloadProcessed(ctx context.Context, srcDir string, fileCoun
 }
 
 func (s *Store) ClearProcessedDownloads(ctx context.Context) (int64, error) {
-	res, err := s.DB.ExecContext(ctx, `DELETE FROM processed_downloads`)
+	res, err := s.writer.ExecContext(ctx, `DELETE FROM processed_downloads`)
 	if err != nil {
 		return 0, err
 	}
@@ -817,7 +817,7 @@ func (s *Store) UpsertDownloadReview(ctx context.Context, r DownloadReview) erro
 	if r.IsSingleFile {
 		isSingle = 1
 	}
-	_, err := s.DB.ExecContext(ctx, `
+	_, err := s.writer.ExecContext(ctx, `
 		INSERT INTO download_reviews (
 			src_dir, dir_name, download_root, file_count, total_size, latest_mtime_ns,
 			status, reason, guess_title, guess_author, guess_narrator, is_single_file,
@@ -903,12 +903,12 @@ func (s *Store) ListDownloadReviews(ctx context.Context, status string) ([]Downl
 }
 
 func (s *Store) DeleteDownloadReview(ctx context.Context, srcDir string) error {
-	_, err := s.DB.ExecContext(ctx, `DELETE FROM download_reviews WHERE src_dir = ?`, srcDir)
+	_, err := s.writer.ExecContext(ctx, `DELETE FROM download_reviews WHERE src_dir = ?`, srcDir)
 	return err
 }
 
 func (s *Store) ClearPendingDownloadReviews(ctx context.Context) (int64, error) {
-	res, err := s.DB.ExecContext(ctx, `DELETE FROM download_reviews WHERE status = 'pending'`)
+	res, err := s.writer.ExecContext(ctx, `DELETE FROM download_reviews WHERE status = 'pending'`)
 	if err != nil {
 		return 0, err
 	}
@@ -918,7 +918,7 @@ func (s *Store) ClearPendingDownloadReviews(ctx context.Context) (int64, error) 
 // RelocateBookPaths atomically updates a book's rel_dir/original_rel_dir and its episodes' rel_path without changing IDs.
 func (s *Store) RelocateBookPaths(ctx context.Context, bookID, newRelDir string, epRelPaths map[string]string) error {
 	now := time.Now().Unix()
-	tx, err := s.DB.BeginTx(ctx, nil)
+	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -989,7 +989,7 @@ func (s *Store) SaveTrashedBookSnapshot(ctx context.Context, book Book, episodes
 	book.TotalDuration = totalDur
 	book.TotalSize = totalSize
 
-	tx, err := s.DB.BeginTx(ctx, nil)
+	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}

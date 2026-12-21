@@ -171,7 +171,7 @@ func (s *Store) SaveAISettings(ctx context.Context, st config.AISettings) error 
 		"ai_summary_language": sumLang,
 	}
 
-	tx, err := s.DB.BeginTx(ctx, nil)
+	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -278,7 +278,7 @@ func (s *Store) GetPodcastEpisodeAI(ctx context.Context, episodeID string) (*Pod
 // UpsertPodcastEpisodeAITranscriptState updates or inserts the transcript job status and stage.
 func (s *Store) UpsertPodcastEpisodeAITranscriptState(ctx context.Context, episodeID, podcastID, status, stage, errMsg string) error {
 	now := time.Now().Unix()
-	_, err := s.DB.ExecContext(ctx, `
+	_, err := s.writer.ExecContext(ctx, `
 		INSERT INTO podcast_episode_ai (
 			episode_id, podcast_id, transcript_status, transcript_stage, transcript_error,
 			summary_status, created_at, updated_at
@@ -313,7 +313,7 @@ func (s *Store) SavePodcastEpisodeAITranscriptResult(
 	}
 
 	now := time.Now().Unix()
-	_, err = s.DB.ExecContext(ctx, `
+	_, err = s.writer.ExecContext(ctx, `
 		INSERT INTO podcast_episode_ai (
 			episode_id, podcast_id, transcript_status, transcript_stage, transcript_error,
 			transcript_provider, transcript_model, transcript_language, transcript_duration_sec,
@@ -355,7 +355,7 @@ func (s *Store) SavePodcastEpisodeAITranscriptResult(
 // UpdatePodcastEpisodeAISummaryState updates the summary status and optional error message.
 func (s *Store) UpdatePodcastEpisodeAISummaryState(ctx context.Context, episodeID, podcastID, status, errMsg string) error {
 	now := time.Now().Unix()
-	_, err := s.DB.ExecContext(ctx, `
+	_, err := s.writer.ExecContext(ctx, `
 		INSERT INTO podcast_episode_ai (
 			episode_id, podcast_id, transcript_status, summary_status, summary_error, created_at, updated_at
 		) VALUES (?, ?, 'none', ?, ?, ?, ?)
@@ -391,7 +391,7 @@ func (s *Store) SavePodcastEpisodeAISummaryResult(
 		return err
 	}
 	now := time.Now().Unix()
-	_, err = s.DB.ExecContext(ctx, `
+	_, err = s.writer.ExecContext(ctx, `
 		INSERT INTO podcast_episode_ai (
 			episode_id, podcast_id, transcript_status, summary_status, summary_error,
 			summary_model, overview, key_points_json, chapters_json, summarized_at,
@@ -415,7 +415,7 @@ func (s *Store) SavePodcastEpisodeAISummaryResult(
 // UpdatePodcastEpisodeAITranslationState updates translation status and optional target language/error.
 func (s *Store) UpdatePodcastEpisodeAITranslationState(ctx context.Context, episodeID, podcastID, status, targetLang, errMsg string) error {
 	now := time.Now().Unix()
-	_, err := s.DB.ExecContext(ctx, `
+	_, err := s.writer.ExecContext(ctx, `
 		INSERT INTO podcast_episode_ai (
 			episode_id, podcast_id, transcript_status, summary_status,
 			translation_status, translation_target_lang, translation_error, created_at, updated_at
@@ -445,7 +445,7 @@ func (s *Store) SavePodcastEpisodeAITranslationResult(
 		return err
 	}
 	now := time.Now().Unix()
-	_, err = s.DB.ExecContext(ctx, `
+	_, err = s.writer.ExecContext(ctx, `
 		INSERT INTO podcast_episode_ai (
 			episode_id, podcast_id, transcript_status, summary_status,
 			translation_status, translation_error, translation_model, translation_target_lang, translations_json, translated_at,
@@ -479,7 +479,7 @@ func (s *Store) UpdatePodcastEpisodeAISpeakerNames(ctx context.Context, episodeI
 	if err != nil {
 		return err
 	}
-	res, err := s.DB.ExecContext(ctx, `
+	res, err := s.writer.ExecContext(ctx, `
 		UPDATE podcast_episode_ai
 		SET speaker_names_json = ?, updated_at = ?
 		WHERE episode_id = ?`,
@@ -497,7 +497,7 @@ func (s *Store) UpdatePodcastEpisodeAISpeakerNames(ctx context.Context, episodeI
 
 // DeletePodcastEpisodeAI removes all persisted AI transcript/summary records for an episode.
 func (s *Store) DeletePodcastEpisodeAI(ctx context.Context, episodeID string) error {
-	_, err := s.DB.ExecContext(ctx, `DELETE FROM podcast_episode_ai WHERE episode_id = ?`, episodeID)
+	_, err := s.writer.ExecContext(ctx, `DELETE FROM podcast_episode_ai WHERE episode_id = ?`, episodeID)
 	return err
 }
 
@@ -505,7 +505,7 @@ func (s *Store) DeletePodcastEpisodeAI(ctx context.Context, episodeID string) er
 func (s *Store) ResetStalePodcastAIJobs(ctx context.Context) error {
 	now := time.Now().Unix()
 	msg := "服务重启，任务已中断，请重新触发"
-	_, err := s.DB.ExecContext(ctx, `
+	_, err := s.writer.ExecContext(ctx, `
 		UPDATE podcast_episode_ai
 		SET
 			transcript_status = CASE WHEN transcript_status IN ('queued', 'processing') THEN 'failed' ELSE transcript_status END,

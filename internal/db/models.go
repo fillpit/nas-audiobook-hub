@@ -318,6 +318,7 @@ type PodcastEpisodeQuery struct {
 	Offset    int
 	Limit     int
 	SkipCount bool
+	Compact   bool
 }
 
 type PodcastLatestFilter struct {
@@ -325,4 +326,5 @@ type PodcastLatestFilter struct {
 	Offset    int
 	Limit     int
 	SkipCount bool
+	Compact   bool
 }

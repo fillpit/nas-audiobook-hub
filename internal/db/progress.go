@@ -163,7 +163,7 @@ func upsertBookProgressRow(ctx context.Context, exec interface {
 
 // SaveBookProgress writes a PlaybackProgress row verbatim without applying transition rules.
 func (s *Store) SaveBookProgress(ctx context.Context, p PlaybackProgress) error {
-	return upsertBookProgressRow(ctx, s.DB, p)
+	return upsertBookProgressRow(ctx, s.writer, p)
 }
 
 // UpdateBookProgressTx runs a caller-supplied transition inside a write transaction and persists changes atomically.
@@ -172,7 +172,7 @@ func (s *Store) UpdateBookProgressTx(
 	username, bookID string,
 	fn func(tx BookProgressTx) (next PlaybackProgress, persist bool, clearPlayed bool, err error),
 ) (PlaybackProgress, int, bool, error) {
-	tx, err := s.DB.BeginTx(ctx, nil)
+	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
 		return PlaybackProgress{}, 0, false, err
 	}
@@ -360,7 +360,7 @@ func (s *Store) SetEpisodesPlayed(ctx context.Context, username, bookID string, 
 		return s.ListPlayedEpisodeIDs(ctx, username, bookID)
 	}
 
-	tx, err := s.DB.BeginTx(ctx, nil)
+	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -402,7 +402,7 @@ func (s *Store) SetEpisodesPlayed(ctx context.Context, username, bookID string, 
 // MarkEpisodesPlayedUpTo marks all episodes before (or up to) targetEpisodeID as played.
 func (s *Store) MarkEpisodesPlayedUpTo(ctx context.Context, username, bookID, targetEpisodeID string, includeTarget bool) ([]string, error) {
 	var targetIdx int
-	err := s.DB.QueryRowContext(ctx, `
+	err := s.writer.QueryRowContext(ctx, `
 		SELECT index_num FROM episodes WHERE id = ? AND book_id = ?`, targetEpisodeID, bookID,
 	).Scan(&targetIdx)
 	if err != nil {
@@ -414,7 +414,7 @@ func (s *Store) MarkEpisodesPlayedUpTo(ctx context.Context, username, bookID, ta
 		op = "<="
 	}
 	now := time.Now().Unix()
-	if _, err := s.DB.ExecContext(ctx, fmt.Sprintf(`
+	if _, err := s.writer.ExecContext(ctx, fmt.Sprintf(`
 		INSERT INTO episode_played (username, book_id, episode_id, played_at)
 		SELECT ?, book_id, id, ?
 		FROM episodes
@@ -429,7 +429,7 @@ func (s *Store) MarkEpisodesPlayedUpTo(ctx context.Context, username, bookID, ta
 
 // ResetPlayedEpisodes clears all played episode records for a user and book.
 func (s *Store) ResetPlayedEpisodes(ctx context.Context, username, bookID string) error {
-	_, err := s.DB.ExecContext(ctx, `DELETE FROM episode_played WHERE username = ? AND book_id = ?`, username, bookID)
+	_, err := s.writer.ExecContext(ctx, `DELETE FROM episode_played WHERE username = ? AND book_id = ?`, username, bookID)
 	return err
 }
 
@@ -564,7 +564,7 @@ func (s *Store) CreateBookmark(ctx context.Context, bm Bookmark) (Bookmark, erro
 	if bm.ID == "" {
 		bm.ID = StableID("bm", bm.Username+"|"+bm.BookID+"|"+bm.EpisodeID+"|"+time.Now().Format(time.RFC3339Nano))
 	}
-	_, err := s.DB.ExecContext(ctx, `
+	_, err := s.writer.ExecContext(ctx, `
 		INSERT INTO bookmarks (id, username, book_id, episode_id, position_sec, total_position_sec, title, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		bm.ID, bm.Username, bm.BookID, bm.EpisodeID, bm.PositionSec, bm.TotalPositionSec, bm.Title, bm.CreatedAt,
@@ -573,12 +573,12 @@ func (s *Store) CreateBookmark(ctx context.Context, bm Bookmark) (Bookmark, erro
 }
 
 func (s *Store) DeleteBookmark(ctx context.Context, username, bookmarkID string) error {
-	_, err := s.DB.ExecContext(ctx, `DELETE FROM bookmarks WHERE id = ? AND username = ?`, bookmarkID, username)
+	_, err := s.writer.ExecContext(ctx, `DELETE FROM bookmarks WHERE id = ? AND username = ?`, bookmarkID, username)
 	return err
 }
 
 func (s *Store) DeleteBookmarkByTime(ctx context.Context, username, bookID string, totalSec float64) error {
-	_, err := s.DB.ExecContext(ctx,
+	_, err := s.writer.ExecContext(ctx,
 		`DELETE FROM bookmarks WHERE username = ? AND book_id = ? AND ABS(total_position_sec - ?) < 1.0`,
 		username, bookID, totalSec,
 	)

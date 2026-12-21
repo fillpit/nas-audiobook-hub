@@ -69,7 +69,7 @@ func jobKey(episodeID, kind string) string {
 
 type Manager struct {
 	Cfg     config.Config
-	Store   *db.Store
+	Store   Store
 	BaseCtx context.Context
 
 	mu         sync.Mutex
@@ -78,7 +78,7 @@ type Manager struct {
 	queueCh    chan aiJob
 }
 
-func NewManager(cfg config.Config, store *db.Store, baseCtx context.Context) *Manager {
+func NewManager(cfg config.Config, store Store, baseCtx context.Context) *Manager {
 	if baseCtx == nil {
 		baseCtx = context.Background()
 	}

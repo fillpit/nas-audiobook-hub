@@ -209,7 +209,7 @@ func TestAISettingsAndPodcastEpisodeAI(t *testing.T) {
 
 	// Verify DB stores encrypted values, not plaintext keys.
 	var rawEnc string
-	if err := st.DB.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = 'ai_asr_api_key_enc'`).Scan(&rawEnc); err != nil {
+	if err := st.writer.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = 'ai_asr_api_key_enc'`).Scan(&rawEnc); err != nil {
 		t.Fatalf("query encrypted key: %v", err)
 	}
 	if rawEnc == "" || rawEnc == "dg-secret-123456" {
@@ -483,12 +483,12 @@ func TestConnectionPoolsPragmasAndReadOnly(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
 
-	if st.readDB == nil || st.readDB == st.DB {
+	if st.readDB == nil || st.readDB == st.writer {
 		t.Fatalf("expected separate readDB pool for file-backed SQLite")
 	}
 
 	var journalMode string
-	if err := st.DB.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&journalMode); err != nil {
+	if err := st.writer.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&journalMode); err != nil {
 		t.Fatalf("query journal_mode: %v", err)
 	}
 	if !strings.EqualFold(journalMode, "wal") {
@@ -496,7 +496,7 @@ func TestConnectionPoolsPragmasAndReadOnly(t *testing.T) {
 	}
 
 	var syncMode int
-	if err := st.DB.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&syncMode); err != nil {
+	if err := st.writer.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&syncMode); err != nil {
 		t.Fatalf("query synchronous: %v", err)
 	}
 	if syncMode != 1 {
@@ -504,7 +504,7 @@ func TestConnectionPoolsPragmasAndReadOnly(t *testing.T) {
 	}
 
 	var fk int
-	if err := st.DB.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&fk); err != nil {
+	if err := st.writer.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&fk); err != nil {
 		t.Fatalf("query foreign_keys: %v", err)
 	}
 	if fk != 1 {
@@ -657,14 +657,14 @@ func TestPodcastBatchAndChangeDetectionAndFilters(t *testing.T) {
 
 	// Change detection: force an old updated_at, re-upsert identical episode -> updated_at unchanged; modify title -> updated_at changes.
 	const oldTS int64 = 1600000000
-	if _, err := st.DB.ExecContext(ctx, `UPDATE podcast_episodes SET updated_at = ? WHERE id = 'b1-e1'`, oldTS); err != nil {
+	if _, err := st.writer.ExecContext(ctx, `UPDATE podcast_episodes SET updated_at = ? WHERE id = 'b1-e1'`, oldTS); err != nil {
 		t.Fatalf("set old updated_at: %v", err)
 	}
 	if _, err := st.UpsertPodcastEpisodes(ctx, "pod-b1", eps1[:1]); err != nil {
 		t.Fatalf("re-upsert identical ep: %v", err)
 	}
 	var tsUnchanged int64
-	if err := st.DB.QueryRowContext(ctx, `SELECT updated_at FROM podcast_episodes WHERE id = 'b1-e1'`).Scan(&tsUnchanged); err != nil {
+	if err := st.writer.QueryRowContext(ctx, `SELECT updated_at FROM podcast_episodes WHERE id = 'b1-e1'`).Scan(&tsUnchanged); err != nil {
 		t.Fatalf("query updated_at unchanged: %v", err)
 	}
 	if tsUnchanged != oldTS {
@@ -677,7 +677,7 @@ func TestPodcastBatchAndChangeDetectionAndFilters(t *testing.T) {
 		t.Fatalf("re-upsert modified ep: %v", err)
 	}
 	var tsChanged int64
-	if err := st.DB.QueryRowContext(ctx, `SELECT updated_at FROM podcast_episodes WHERE id = 'b1-e1'`).Scan(&tsChanged); err != nil {
+	if err := st.writer.QueryRowContext(ctx, `SELECT updated_at FROM podcast_episodes WHERE id = 'b1-e1'`).Scan(&tsChanged); err != nil {
 		t.Fatalf("query updated_at changed: %v", err)
 	}
 	if tsChanged <= oldTS {
@@ -963,5 +963,44 @@ func TestConcurrentReadWriteStress(t *testing.T) {
 	close(errCh)
 	for err := range errCh {
 		t.Fatalf("concurrent read/write error: %v", err)
+	}
+}
+
+func TestPodcastEpisodeCompactSQLProjection(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	pod := &Podcast{ID: "pod-compact", FeedURL: "https://example.com/c.xml", Title: "Compact Pod"}
+	if err := st.UpsertPodcast(ctx, pod); err != nil {
+		t.Fatalf("UpsertPodcast: %v", err)
+	}
+	if _, err := st.UpsertPodcastEpisodes(ctx, pod.ID, []PodcastEpisode{
+		{
+			ID:              "pep-c-1",
+			GUID:            "cg-1",
+			Title:           "Compact Ep 1",
+			Summary:         "long summary payload",
+			DescriptionHTML: "<p>huge html body</p>",
+			AudioURL:        "https://example.com/c1.mp3",
+			PublishedAt:     time.Now().Unix(),
+			Duration:        600,
+		},
+	}); err != nil {
+		t.Fatalf("UpsertPodcastEpisodes: %v", err)
+	}
+
+	fullEps, _, err := st.ListPodcastEpisodes(ctx, pod.ID, "admin", PodcastEpisodeQuery{Compact: false})
+	if err != nil || len(fullEps) != 1 || fullEps[0].Summary != "long summary payload" || fullEps[0].DescriptionHTML != "<p>huge html body</p>" {
+		t.Fatalf("expected full summary/html, got %+v err=%v", fullEps, err)
+	}
+
+	compactEps, _, err := st.ListPodcastEpisodes(ctx, pod.ID, "admin", PodcastEpisodeQuery{Compact: true})
+	if err != nil || len(compactEps) != 1 || compactEps[0].Title != "Compact Ep 1" || compactEps[0].Duration != 600 || compactEps[0].Summary != "" || compactEps[0].DescriptionHTML != "" {
+		t.Fatalf("expected compact ListPodcastEpisodes empty summary/html, got %+v err=%v", compactEps, err)
+	}
+
+	compactLatest, _, err := st.ListLatestPodcastEpisodes(ctx, "admin", PodcastLatestFilter{Compact: true, Limit: 10})
+	if err != nil || len(compactLatest) != 1 || compactLatest[0].Title != "Compact Ep 1" || compactLatest[0].Summary != "" || compactLatest[0].DescriptionHTML != "" {
+		t.Fatalf("expected compact ListLatestPodcastEpisodes empty summary/html, got %+v err=%v", compactLatest, err)
 	}
 }

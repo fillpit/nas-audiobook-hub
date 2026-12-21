@@ -117,13 +117,33 @@ func (s *Server) handlePodcastLibraryPersonalized(w http.ResponseWriter, r *http
 		recentPods = recentPods[:12]
 	}
 
-	getPodcast := func(podcastID string) *db.Podcast {
-		if p, ok := podCache[podcastID]; ok {
-			return p
+	missingIDs := make([]string, 0)
+	seenMissing := make(map[string]struct{})
+	collectMissing := func(eps []db.PodcastEpisode) {
+		for _, ep := range eps {
+			if _, ok := podCache[ep.PodcastID]; ok {
+				continue
+			}
+			if _, seen := seenMissing[ep.PodcastID]; seen {
+				continue
+			}
+			seenMissing[ep.PodcastID] = struct{}{}
+			missingIDs = append(missingIDs, ep.PodcastID)
 		}
-		p, _ := s.DB.GetPodcastByID(r.Context(), podcastID)
-		podCache[podcastID] = p
-		return p
+	}
+	collectMissing(inProgEps)
+	collectMissing(latestEps)
+	if len(missingIDs) > 0 {
+		if fetched, err := s.DB.GetPodcastsByIDs(r.Context(), missingIDs); err == nil {
+			for id, pod := range fetched {
+				pCopy := pod
+				podCache[id] = &pCopy
+			}
+		}
+	}
+
+	getPodcast := func(podcastID string) *db.Podcast {
+		return podCache[podcastID]
 	}
 
 	progEntities := make([]absPodcastLibraryItem, 0, len(inProgEps))

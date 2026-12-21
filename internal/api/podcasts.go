@@ -273,21 +273,16 @@ func (s *Server) handleListPodcastEpisodes(w http.ResponseWriter, r *http.Reques
 	}
 
 	items, total, err := s.DB.ListPodcastEpisodes(r.Context(), id, u.Username, db.PodcastEpisodeQuery{
-		Query:  queryStr,
-		Status: statusStr,
-		Order:  order,
-		Offset: offset,
-		Limit:  limit,
+		Query:   queryStr,
+		Status:  statusStr,
+		Order:   order,
+		Offset:  offset,
+		Limit:   limit,
+		Compact: compact,
 	})
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
-	}
-	if compact {
-		for i := range items {
-			items[i].DescriptionHTML = ""
-			items[i].Summary = ""
-		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items":  items,
@@ -307,19 +302,14 @@ func (s *Server) handleLatestPodcastEpisodes(w http.ResponseWriter, r *http.Requ
 	}
 	compact := q.Get("compact") == "1"
 	items, total, err := s.DB.ListLatestPodcastEpisodes(r.Context(), u.Username, db.PodcastLatestFilter{
-		Filter: q.Get("filter"),
-		Offset: offset,
-		Limit:  limit,
+		Filter:  q.Get("filter"),
+		Offset:  offset,
+		Limit:   limit,
+		Compact: compact,
 	})
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
-	}
-	if compact {
-		for i := range items {
-			items[i].DescriptionHTML = ""
-			items[i].Summary = ""
-		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items":  items,

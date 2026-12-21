@@ -118,7 +118,7 @@ type DownloadStatusSnapshot struct {
 
 type Manager struct {
 	Cfg     config.Config
-	Store   *db.Store
+	Store   Store
 	Media   *media.Manager
 	BaseCtx context.Context
 
@@ -132,7 +132,7 @@ type Manager struct {
 	refreshMu       sync.Mutex
 }
 
-func NewManager(cfg config.Config, store *db.Store, mm *media.Manager, baseCtx context.Context) *Manager {
+func NewManager(cfg config.Config, store Store, mm *media.Manager, baseCtx context.Context) *Manager {
 	if baseCtx == nil {
 		baseCtx = context.Background()
 	}

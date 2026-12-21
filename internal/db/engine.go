@@ -21,9 +21,10 @@ import (
 )
 
 // Store wraps SQLite persistence and helper operations.
+// writer is the single writer connection; readDB is a concurrent read-only pool in WAL mode.
 // DB is the single writer connection; readDB is a concurrent read-only pool in WAL mode.
 type Store struct {
-	DB                  *sql.DB
+	writer              *sql.DB
 	readDB              *sql.DB
 	key                 []byte
 	defaultDownloadDirs []string
@@ -44,7 +45,7 @@ func (s *Store) reader() *sql.DB {
 	if s.readDB != nil {
 		return s.readDB
 	}
-	return s.DB
+	return s.writer
 }
 
 func isMemoryDB(dbPath string) bool {
@@ -78,19 +79,6 @@ func buildSQLiteDSN(dbPath string, readOnly bool) string {
 		"&_pragma=wal_autocheckpoint(1000)"
 }
 
-func cloneRuntimeSettings(st config.RuntimeSettings) config.RuntimeSettings {
-	out := st
-	if st.DownloadDirs != nil {
-		out.DownloadDirs = append([]string(nil), st.DownloadDirs...)
-	}
-	if st.ScraperSources != nil {
-		out.ScraperSources = append([]string(nil), st.ScraperSources...)
-	}
-	return out
-}
-
-// Open initializes SQLite with WAL mode, runs migrations, opens a concurrent read-only pool,
-// and ensures default admin & runtime settings exist.
 func Open(dbPath string, secretKey []byte, cfg config.Config) (*Store, error) {
 	writerDSN := buildSQLiteDSN(dbPath, false)
 	sqlDB, err := sql.Open("sqlite", writerDSN)
@@ -103,7 +91,7 @@ func Open(dbPath string, secretKey []byte, cfg config.Config) (*Store, error) {
 	sqlDB.SetConnMaxLifetime(0)
 
 	s := &Store{
-		DB:                  sqlDB,
+		writer:              sqlDB,
 		key:                 bytes.Clone(secretKey),
 		defaultDownloadDirs: cfg.DefaultDownloadDirs(),
 		defaultTransferMode: cfg.DefaultTransferMode(),
@@ -148,15 +136,15 @@ func Open(dbPath string, secretKey []byte, cfg config.Config) (*Store, error) {
 }
 
 func (s *Store) Close() error {
-	if s.DB != nil {
-		_, _ = s.DB.Exec(`PRAGMA optimize`)
+	if s.writer != nil {
+		_, _ = s.writer.Exec(`PRAGMA optimize`)
 	}
 	var readErr, writeErr error
-	if s.readDB != nil && s.readDB != s.DB {
+	if s.readDB != nil && s.readDB != s.writer {
 		readErr = s.readDB.Close()
 	}
-	if s.DB != nil {
-		writeErr = s.DB.Close()
+	if s.writer != nil {
+		writeErr = s.writer.Close()
 	}
 	return errors.Join(readErr, writeErr)
 }
@@ -449,7 +437,7 @@ func (s *Store) migrate(ctx context.Context) error {
 	}
 
 	for _, stmt := range stmts {
-		if _, err := s.DB.ExecContext(ctx, stmt); err != nil {
+		if _, err := s.writer.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("migrate stmt failed: %w", err)
 		}
 	}
@@ -460,10 +448,10 @@ func (s *Store) migrate(ctx context.Context) error {
 		return err
 	}
 	// Create partial index referencing finish_count after ensureProgressSyncColumns ensures the column exists.
-	if _, err := s.DB.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_progress_user_inprog ON playback_progress(username, last_played_at DESC) WHERE is_finished = 0 AND (total_position_sec > 0 OR finish_count > 0)`); err != nil {
+	if _, err := s.writer.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_progress_user_inprog ON playback_progress(username, last_played_at DESC) WHERE is_finished = 0 AND (total_position_sec > 0 OR finish_count > 0)`); err != nil {
 		return fmt.Errorf("create idx_progress_user_inprog failed: %w", err)
 	}
-	_, _ = s.DB.ExecContext(ctx, `PRAGMA optimize`)
+	_, _ = s.writer.ExecContext(ctx, `PRAGMA optimize`)
 	return nil
 }
 
@@ -471,7 +459,7 @@ func (s *Store) ensureTableColumns(ctx context.Context, table string, addCols []
 	name string
 	ddl  string
 }) error {
-	rows, err := s.DB.QueryContext(ctx, fmt.Sprintf(`PRAGMA table_info(%s)`, table))
+	rows, err := s.writer.QueryContext(ctx, fmt.Sprintf(`PRAGMA table_info(%s)`, table))
 	if err != nil {
 		return fmt.Errorf("inspect %s columns: %w", table, err)
 	}
@@ -496,7 +484,7 @@ func (s *Store) ensureTableColumns(ctx context.Context, table string, addCols []
 
 	for _, col := range addCols {
 		if !existing[col.name] {
-			if _, err := s.DB.ExecContext(ctx, col.ddl); err != nil {
+			if _, err := s.writer.ExecContext(ctx, col.ddl); err != nil {
 				return fmt.Errorf("alter %s add %s: %w", table, col.name, err)
 			}
 		}
@@ -527,7 +515,7 @@ func (s *Store) ensureProgressSyncColumns(ctx context.Context) error {
 	if err := s.ensureTableColumns(ctx, "playback_progress", bookProgressCols); err != nil {
 		return err
 	}
-	if _, err := s.DB.ExecContext(ctx, `UPDATE playback_progress SET finish_count = 1 WHERE is_finished = 1 AND finish_count = 0`); err != nil {
+	if _, err := s.writer.ExecContext(ctx, `UPDATE playback_progress SET finish_count = 1 WHERE is_finished = 1 AND finish_count = 0`); err != nil {
 		return fmt.Errorf("backfill playback_progress finish_count: %w", err)
 	}
 	return nil
@@ -552,7 +540,7 @@ func (s *Store) ensureDefaults(ctx context.Context, cfg config.Config) error {
 	now := time.Now().Unix()
 
 	var userCount int
-	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&userCount); err != nil {
+	if err := s.writer.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&userCount); err != nil {
 		return err
 	}
 	if userCount == 0 {
@@ -560,7 +548,7 @@ func (s *Store) ensureDefaults(ctx context.Context, cfg config.Config) error {
 		if err != nil {
 			return err
 		}
-		_, err = s.DB.ExecContext(ctx,
+		_, err = s.writer.ExecContext(ctx,
 			`INSERT INTO users (id, username, password_enc, is_admin, created_at) VALUES (?, ?, ?, 1, ?)`,
 			StableID("user", cfg.AdminUser), cfg.AdminUser, encPass, now,
 		)
@@ -594,7 +582,7 @@ func (s *Store) ensureDefaults(ctx context.Context, cfg config.Config) error {
 		"podcast_max_concurrent_downloads": fmt.Sprintf("%d", defaults.PodcastMaxConcurrentDownloads),
 		"podcast_proxy_url":                defaults.PodcastProxyURL,
 	}
-	tx, err := s.DB.BeginTx(ctx, nil)
+	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -620,229 +608,3 @@ func StableID(prefix, key string) string {
 	return prefix + "-" + hex.EncodeToString(h[:8])
 }
 
-func (s *Store) GetRuntimeSettings(ctx context.Context) (config.RuntimeSettings, error) {
-	s.cacheMu.RLock()
-	if s.rtSettings != nil {
-		cached := cloneRuntimeSettings(*s.rtSettings)
-		s.cacheMu.RUnlock()
-		return cached, nil
-	}
-	s.cacheMu.RUnlock()
-
-	res := config.DefaultRuntimeSettings()
-	rows, err := s.reader().QueryContext(ctx, `SELECT key, value FROM settings`)
-	if err != nil {
-		return res, err
-	}
-	defer rows.Close()
-
-	foundDownloadDirs := false
-	foundTransferMode := false
-	foundScraperSources := false
-	for rows.Next() {
-		var k, v string
-		if err := rows.Scan(&k, &v); err != nil {
-			return res, err
-		}
-		switch k {
-		case "auto_scrape_enabled":
-			res.AutoScrapeEnabled = config.ParseBool(v, res.AutoScrapeEnabled)
-		case "auto_scrape_interval_sec":
-			if n := config.ParseInt(v, res.AutoScrapeIntervalSec); n >= 5 {
-				res.AutoScrapeIntervalSec = n
-			}
-		case "dir_settle_sec":
-			if n := config.ParseInt(v, res.DirSettleSec); n >= 0 {
-				res.DirSettleSec = n
-			}
-		case "trash_retention_days":
-			if n := config.ParseInt(v, res.TrashRetentionDays); n >= 0 {
-				res.TrashRetentionDays = n
-			}
-		case "abs_compat_enabled":
-			res.AbsCompatEnabled = config.ParseBool(v, res.AbsCompatEnabled)
-		case "pause_unmatched_scrape":
-			res.PauseUnmatchedScrape = config.ParseBool(v, res.PauseUnmatchedScrape)
-		case "download_dirs":
-			var dirs []string
-			if uErr := json.Unmarshal([]byte(v), &dirs); uErr == nil {
-				foundDownloadDirs = true
-				if dirs == nil {
-					dirs = []string{}
-				}
-				res.DownloadDirs = dirs
-			}
-		case "transfer_mode":
-			if mode, ok := config.NormalizeTransferMode(v); ok {
-				res.TransferMode = mode
-				foundTransferMode = true
-			}
-		case "scraper_sources":
-			var sources []string
-			if uErr := json.Unmarshal([]byte(v), &sources); uErr == nil {
-				foundScraperSources = true
-				if sources == nil {
-					sources = []string{}
-				}
-				res.ScraperSources = config.NormalizeScraperSources(sources)
-			}
-		case "podcast_auto_refresh_enabled":
-			res.PodcastAutoRefreshEnabled = config.ParseBool(v, res.PodcastAutoRefreshEnabled)
-		case "podcast_refresh_interval_min":
-			if n := config.ParseInt(v, res.PodcastRefreshIntervalMin); n >= 10 {
-				res.PodcastRefreshIntervalMin = n
-			}
-		case "podcast_auto_download":
-			res.PodcastAutoDownload = config.ParseBool(v, res.PodcastAutoDownload)
-		case "podcast_max_concurrent_downloads":
-			if n := config.ParseInt(v, res.PodcastMaxConcurrentDownloads); n >= 1 && n <= 5 {
-				res.PodcastMaxConcurrentDownloads = n
-			}
-		case "podcast_proxy_url":
-			res.PodcastProxyURL = strings.TrimSpace(v)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return res, err
-	}
-	if !foundDownloadDirs {
-		res.DownloadDirs = append([]string{}, s.defaultDownloadDirs...)
-	}
-	if !foundTransferMode {
-		if mode, ok := config.NormalizeTransferMode(s.defaultTransferMode); ok {
-			res.TransferMode = mode
-		} else {
-			res.TransferMode = config.TransferModeMove
-		}
-	}
-	if !foundScraperSources {
-		res.ScraperSources = config.DefaultScraperSources()
-	}
-	stored := cloneRuntimeSettings(res)
-	s.cacheMu.Lock()
-	s.rtSettings = &stored
-	s.cacheMu.Unlock()
-	return res, nil
-}
-
-func (s *Store) SaveRuntimeSettings(ctx context.Context, st config.RuntimeSettings) error {
-	refreshMin := maxInt(10, st.PodcastRefreshIntervalMin)
-	conc := st.PodcastMaxConcurrentDownloads
-	if conc < 1 {
-		conc = 1
-	} else if conc > 5 {
-		conc = 5
-	}
-	pairs := map[string]string{
-		"auto_scrape_enabled":              fmt.Sprintf("%v", st.AutoScrapeEnabled),
-		"auto_scrape_interval_sec":         fmt.Sprintf("%d", maxInt(5, st.AutoScrapeIntervalSec)),
-		"dir_settle_sec":                   fmt.Sprintf("%d", maxInt(0, st.DirSettleSec)),
-		"trash_retention_days":             fmt.Sprintf("%d", maxInt(0, st.TrashRetentionDays)),
-		"abs_compat_enabled":               fmt.Sprintf("%v", st.AbsCompatEnabled),
-		"pause_unmatched_scrape":           fmt.Sprintf("%v", st.PauseUnmatchedScrape),
-		"podcast_auto_refresh_enabled":     fmt.Sprintf("%v", st.PodcastAutoRefreshEnabled),
-		"podcast_refresh_interval_min":     fmt.Sprintf("%d", refreshMin),
-		"podcast_auto_download":            fmt.Sprintf("%v", st.PodcastAutoDownload),
-		"podcast_max_concurrent_downloads": fmt.Sprintf("%d", conc),
-		"podcast_proxy_url":                strings.TrimSpace(st.PodcastProxyURL),
-	}
-	if st.DownloadDirs != nil {
-		b, err := json.Marshal(st.DownloadDirs)
-		if err != nil {
-			return err
-		}
-		pairs["download_dirs"] = string(b)
-	}
-	if st.TransferMode != "" {
-		if mode, ok := config.NormalizeTransferMode(st.TransferMode); ok {
-			pairs["transfer_mode"] = mode
-		}
-	}
-	if st.ScraperSources != nil {
-		b, err := json.Marshal(config.NormalizeScraperSources(st.ScraperSources))
-		if err != nil {
-			return err
-		}
-		pairs["scraper_sources"] = string(b)
-	}
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	stmt, err := tx.PrepareContext(ctx, `INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`)
-	if err != nil {
-		return err
-	}
-	defer stmt.Close()
-
-	for k, v := range pairs {
-		if _, err := stmt.ExecContext(ctx, k, v); err != nil {
-			return err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	s.cacheMu.Lock()
-	s.rtSettings = nil
-	s.cacheMu.Unlock()
-	return nil
-}
-
-func (s *Store) GetUserByUsername(ctx context.Context, username string) (*User, error) {
-	s.cacheMu.RLock()
-	if u, ok := s.userCache[username]; ok {
-		s.cacheMu.RUnlock()
-		uCopy := u
-		return &uCopy, nil
-	}
-	s.cacheMu.RUnlock()
-
-	var u User
-	var isAdmin int
-	err := s.reader().QueryRowContext(ctx,
-		`SELECT id, username, password_enc, is_admin, created_at FROM users WHERE username = ?`, username,
-	).Scan(&u.ID, &u.Username, &u.PasswordEnc, &isAdmin, &u.CreatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	u.IsAdmin = isAdmin == 1
-	s.cacheMu.Lock()
-	if s.userCache == nil {
-		s.userCache = make(map[string]User)
-	}
-	s.userCache[username] = u
-	s.cacheMu.Unlock()
-	uCopy := u
-	return &uCopy, nil
-}
-
-func (s *Store) DecryptUserPassword(u *User) (string, error) {
-	return crypto.Decrypt(s.key, u.PasswordEnc)
-}
-
-func (s *Store) UpdateUserPassword(ctx context.Context, username, newPassword string) error {
-	enc, err := crypto.Encrypt(s.key, newPassword)
-	if err != nil {
-		return err
-	}
-	if _, err := s.DB.ExecContext(ctx, `UPDATE users SET password_enc = ? WHERE username = ?`, enc, username); err != nil {
-		return err
-	}
-	s.cacheMu.Lock()
-	delete(s.userCache, username)
-	s.cacheMu.Unlock()
-	return nil
-}
-
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
-}
