@@ -1,4 +1,4 @@
-import type { Book, Episode, PlaybackProgress, Podcast, PodcastEpisode } from '../api/client'
+import type { Book, Episode, PlaybackProgress, Podcast, PodcastEpisode, PodcastProgress } from '../api/client'
 import {
   activeMediaKey,
   bookProgressToEvent,
@@ -6,6 +6,7 @@ import {
   dedupePodcastEpisodes,
   evaluateTimeUpdate,
   IDLE_REMOTE_CHECK_MS,
+  nextSyncInvalidation,
   normalizeSpeed,
   podcastProgressToEvent,
   reconcileRemoteProgressEvent,
@@ -22,6 +23,7 @@ import type {
   PlaybackSnapshot,
   PlaybackSpeed,
   ProgressSyncEvent,
+  SyncInvalidationTarget,
   TimerHandle,
 } from './types'
 
@@ -42,6 +44,7 @@ function createInitialSnapshot(): PlaybackSnapshot {
     buffering: false,
     pendingSeekSec: null,
     progressSyncVersion: 0,
+    lastSyncInvalidation: null,
     syncConflict: null,
     lastLocalActivityAt: 0,
   }
@@ -66,6 +69,7 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps) {
 
   // Private mutable runtime state (no module-level globals)
   const podcastCache = new Map<string, Podcast>()
+  const pendingFinishKeys = new Set<string>()
   let podcastQueueReqSeq = 0
   let seekSyncTimer: TimerHandle | null = null
   let lastSyncAtMs = 0
@@ -108,8 +112,8 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps) {
     }, SEEK_SYNC_DEBOUNCE_MS)
   }
 
-  const bumpProgressSyncVersion = () => {
-    patch({ progressSyncVersion: snapshot.progressSyncVersion + 1 })
+  const bumpProgressSyncVersion = (target?: SyncInvalidationTarget) => {
+    patch(nextSyncInvalidation(snapshot.progressSyncVersion, target))
   }
 
   const applyRemoteProgressEvent = (evt: ProgressSyncEvent) => {
@@ -317,7 +321,11 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps) {
               ...snapshot.active,
               book: { ...snapshot.active.book, progress: res.progress },
             },
-            progressSyncVersion: snapshot.progressSyncVersion + 1,
+            ...nextSyncInvalidation(snapshot.progressSyncVersion, {
+              scope: 'book',
+              bookId: book.id,
+              episodeId: episode.id,
+            }),
           })
         }
       } catch {
@@ -354,7 +362,7 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps) {
     const bookWithRelisten: Book = { ...book, progress: relistenProg }
     const startPos = book.skipIntroSec || 0
     await playBookEpisode(bookWithRelisten, eps[0], startPos, eps, startPos <= 0)
-    bumpProgressSyncVersion()
+    bumpProgressSyncVersion({ scope: 'book', bookId: book.id })
   }
 
   const resumeBook = async (book: Book) => {
@@ -392,7 +400,11 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps) {
         action: 'mark',
         episodeId: snapshot.active.currentEpisode.id,
       })
-      bumpProgressSyncVersion()
+      bumpProgressSyncVersion({
+        scope: 'book',
+        bookId: snapshot.active.book.id,
+        episodeId: snapshot.active.currentEpisode.id,
+      })
     } catch {
       // ignore transient error
     }
@@ -574,6 +586,7 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps) {
   const reset = () => {
     podcastQueueReqSeq += 1
     podcastCache.clear()
+    pendingFinishKeys.clear()
     clearSeekTimer()
     lastSyncAtMs = 0
     outroTriggeredKey = ''
@@ -712,7 +725,11 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps) {
             ...snapshot.active,
             book: { ...snapshot.active.book, progress: res.progress },
           },
-          progressSyncVersion: snapshot.progressSyncVersion + 1,
+          ...nextSyncInvalidation(snapshot.progressSyncVersion, {
+            scope: 'book',
+            bookId: active.book.id,
+            episodeId: active.currentEpisode.id,
+          }),
         })
       }
     } catch {
@@ -790,7 +807,11 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps) {
             ? nextEpisodes.find((ep) => ep.id === finishedEp.id) ?? snapshot.active.currentEpisode
             : snapshot.active.currentEpisode
         patch({
-          progressSyncVersion: snapshot.progressSyncVersion + 1,
+          ...nextSyncInvalidation(snapshot.progressSyncVersion, {
+            scope: 'podcast',
+            podcastId: finishedEp.podcastId,
+            episodeId: finishedEp.id,
+          }),
           active: {
             ...snapshot.active,
             episodes: nextEpisodes,
@@ -900,6 +921,119 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps) {
     })
   }
 
+  const setPodcastEpisodeFinished = async (
+    episode: PodcastEpisode,
+    finished: boolean,
+  ): Promise<{ progress: PodcastProgress | null; skipped?: boolean }> => {
+    const key = `podcast:${episode.id}`
+    if (pendingFinishKeys.has(key)) {
+      return { progress: episode.progress ?? null, skipped: true }
+    }
+    pendingFinishKeys.add(key)
+    try {
+      const dur = episode.duration || 0
+      const positionSec = finished ? dur || episode.progress?.positionSec || 0 : 0
+      const res = await api.updatePodcastEpisodeProgress(episode.id, {
+        positionSec,
+        durationSec: dur,
+        isFinished: finished,
+        force: true,
+      })
+      const nowMs = clock.now()
+      const nowSec = Math.floor(nowMs / 1000)
+      const updatedProg: PodcastProgress =
+        res.progress ?? {
+          username: episode.progress?.username || '',
+          podcastId: episode.podcastId,
+          episodeId: episode.id,
+          positionSec,
+          durationSec: dur,
+          progressRatio: finished ? 1 : 0,
+          playbackSpeed: episode.progress?.playbackSpeed ?? snapshot.speed,
+          isFinished: finished,
+          lastPlayedAt: nowSec,
+          updatedAt: nowSec,
+          updatedAtMs: nowMs,
+        }
+
+      if (snapshot.active?.kind === 'podcast') {
+        const active = snapshot.active
+        const idx = active.episodes.findIndex((e) => e.id === episode.id)
+        if (finished && active.currentEpisode.id === episode.id) {
+          const nextList = active.episodes.filter((e) => e.id !== episode.id)
+          if (idx >= 0 && idx < nextList.length) {
+            const nextTarget = nextList[idx]
+            patch({ active: { ...active, episodes: nextList } })
+            const nextPod = active.podcast.id === nextTarget.podcastId ? active.podcast : null
+            await playPodcastEpisode(nextPod, nextTarget, undefined, nextList, active.queueTitle)
+          } else {
+            stop()
+          }
+        } else if (idx >= 0 || active.currentEpisode.id === episode.id) {
+          const nextEpisodes = active.episodes.map((ep) =>
+            ep.id === episode.id ? { ...ep, progress: updatedProg } : ep,
+          )
+          const nextCurrent =
+            active.currentEpisode.id === episode.id
+              ? { ...active.currentEpisode, progress: updatedProg }
+              : active.currentEpisode
+          patch({
+            active: {
+              ...active,
+              episodes: nextEpisodes,
+              currentEpisode: nextCurrent,
+            },
+          })
+        }
+      }
+
+      bumpProgressSyncVersion({
+        scope: 'podcast',
+        podcastId: episode.podcastId,
+        episodeId: episode.id,
+      })
+      return { progress: updatedProg }
+    } finally {
+      pendingFinishKeys.delete(key)
+    }
+  }
+
+  const setBookFinished = async (
+    book: Book,
+    finished: boolean,
+  ): Promise<{ progress: PlaybackProgress | null; skipped?: boolean }> => {
+    const key = `book:${book.id}`
+    if (pendingFinishKeys.has(key)) {
+      return { progress: book.progress ?? null, skipped: true }
+    }
+    pendingFinishKeys.add(key)
+    try {
+      const wasFinished = Boolean(book.progress?.isFinished)
+      const res = await api.updateProgress(book.id, {
+        isFinished: finished,
+        undoFinish: wasFinished && !finished,
+        force: true,
+      })
+      const updatedProg = res.progress ?? null
+      if (updatedProg && snapshot.active?.kind === 'book' && snapshot.active.book.id === book.id) {
+        patch({
+          ...(finished ? { playing: false } : {}),
+          active: {
+            ...snapshot.active,
+            book: { ...snapshot.active.book, progress: updatedProg },
+          },
+        })
+      }
+      bumpProgressSyncVersion({
+        scope: 'book',
+        bookId: book.id,
+      })
+      return { progress: updatedProg }
+    } finally {
+      pendingFinishKeys.delete(key)
+    }
+  }
+
   return {
     getSnapshot: () => snapshot,
     subscribe: (listener: (snap: PlaybackSnapshot) => void) => {
@@ -912,6 +1046,8 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps) {
     resumeBook,
     relistenBook,
     markCurrentBookEpisodePlayed,
+    setBookFinished,
+    setPodcastEpisodeFinished,
     playPodcastEpisode,
     playPodcastEpisodeWithAllUnplayed,
     playFromPodcastQueue,

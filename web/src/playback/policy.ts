@@ -5,6 +5,9 @@ import type {
   PlaybackSpeed,
   PlayerBarView,
   ProgressSyncEvent,
+  SyncInvalidation,
+  SyncInvalidationScope,
+  SyncInvalidationTarget,
 } from './types'
 
 export const PLAYBACK_SPEEDS: PlaybackSpeed[] = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.5]
@@ -202,6 +205,47 @@ export function shouldApplyFetchedRemoteProgress(params: {
   return !params.playing && (params.crossEpisode || params.positionDiffSec > CONFLICT_DIFF_THRESHOLD_SEC)
 }
 
+export function nextSyncInvalidation(
+  prevVersion: number,
+  target?: SyncInvalidationTarget,
+): { progressSyncVersion: number; lastSyncInvalidation: SyncInvalidation } {
+  const seq = prevVersion + 1
+  return {
+    progressSyncVersion: seq,
+    lastSyncInvalidation: {
+      seq,
+      ...(target ?? { scope: 'all' }),
+    },
+  }
+}
+
+export function matchesSyncInvalidation(
+  inv: SyncInvalidation | null,
+  filter: {
+    scope: SyncInvalidationScope
+    bookId?: string
+    podcastId?: string
+    episodeId?: string
+  },
+): boolean {
+  if (!inv || inv.seq === 0) return false
+  if (inv.scope === 'all' || filter.scope === 'all') return true
+  if (inv.scope !== filter.scope) return false
+  if (filter.scope === 'book') {
+    if (inv.bookId && filter.bookId && inv.bookId !== filter.bookId) {
+      return false
+    }
+    return true
+  }
+  if (inv.episodeId && filter.episodeId && inv.episodeId !== filter.episodeId) {
+    return false
+  }
+  if (inv.podcastId && filter.podcastId && inv.podcastId !== filter.podcastId) {
+    return false
+  }
+  return true
+}
+
 export function reconcileRemoteProgressEvent(
   snapshot: PlaybackSnapshot,
   evt: ProgressSyncEvent,
@@ -211,14 +255,18 @@ export function reconcileRemoteProgressEvent(
     return snapshot
   }
 
-  const nextVersion = snapshot.progressSyncVersion + 1
+  const target: SyncInvalidationTarget =
+    evt.mediaType === 'podcast'
+      ? { scope: 'podcast', podcastId: evt.podcastId, episodeId: evt.episodeId }
+      : { scope: 'book', bookId: evt.bookId, episodeId: evt.episodeId }
+  const invPatch = nextSyncInvalidation(snapshot.progressSyncVersion, target)
   if (evt.mediaType === 'book_chapters' || !snapshot.active) {
-    return { ...snapshot, progressSyncVersion: nextVersion }
+    return { ...snapshot, ...invPatch }
   }
 
   if (evt.mediaType === 'podcast') {
     if (snapshot.active.kind !== 'podcast' || snapshot.active.currentEpisode.id !== evt.episodeId) {
-      return { ...snapshot, progressSyncVersion: nextVersion }
+      return { ...snapshot, ...invPatch }
     }
     const curEp = snapshot.active.currentEpisode
     const remotePos = evt.positionSec ?? 0
@@ -242,7 +290,7 @@ export function reconcileRemoteProgressEvent(
     )
     const base: PlaybackSnapshot = {
       ...snapshot,
-      progressSyncVersion: nextVersion,
+      ...invPatch,
       active: {
         ...snapshot.active,
         currentEpisode: updatedEp,
@@ -281,7 +329,7 @@ export function reconcileRemoteProgressEvent(
 
   // Book event
   if (snapshot.active.kind !== 'book' || snapshot.active.book.id !== evt.bookId) {
-    return { ...snapshot, progressSyncVersion: nextVersion }
+    return { ...snapshot, ...invPatch }
   }
 
   const curBook = snapshot.active.book
@@ -310,7 +358,7 @@ export function reconcileRemoteProgressEvent(
 
   const base: PlaybackSnapshot = {
     ...snapshot,
-    progressSyncVersion: nextVersion,
+    ...invPatch,
     active: {
       ...snapshot.active,
       book: { ...curBook, progress: updatedProgress },

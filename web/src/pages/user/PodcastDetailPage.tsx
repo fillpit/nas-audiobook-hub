@@ -25,6 +25,8 @@ import {
 } from '../../api/client'
 import { PodcastCover } from '../../components/PodcastCover'
 import { PodcastSettingsModal } from '../../components/PodcastSettingsModal'
+import { useConditionalPoller } from '../../hooks/useConditionalPoller'
+import { useSyncInvalidation } from '../../hooks/useSyncInvalidation'
 import { usePlayerStore } from '../../stores/usePlayerStore'
 
 function renderSafeShowNotes(text: string) {
@@ -71,6 +73,7 @@ export function PodcastDetailPage({
   const [showSettings, setShowSettings] = useState(false)
   const [expandedNotes, setExpandedNotes] = useState<Record<string, boolean>>({})
   const [dlStatus, setDlStatus] = useState<PodcastDownloadStatus | null>(null)
+  const [busyEpisodeId, setBusyEpisodeId] = useState<string | null>(null)
   const [msg, setMsg] = useState('')
   const [err, setErr] = useState('')
 
@@ -79,9 +82,8 @@ export function PodcastDetailPage({
   const playing = usePlayerStore((s) => s.playing)
   const playPodcastEpisode = usePlayerStore((s) => s.playPodcastEpisode)
   const togglePlay = usePlayerStore((s) => s.togglePlay)
-  const stop = usePlayerStore((s) => s.stop)
+  const setPodcastEpisodeFinished = usePlayerStore((s) => s.setPodcastEpisodeFinished)
   const updatePodcastPrefsLocally = usePlayerStore((s) => s.updatePodcastPrefsLocally)
-  const progressSyncVersion = usePlayerStore((s) => s.progressSyncVersion)
 
   const loadPodcast = async () => {
     const res = await api.getPodcast(podcastId)
@@ -124,29 +126,19 @@ export function PodcastDetailPage({
     void loadEpisodes(page)
   }, [page, statusFilter, order])
 
-  useEffect(() => {
-    if (progressSyncVersion === 0 || !podcast) return
+  useSyncInvalidation({ scope: 'podcast', podcastId, enabled: Boolean(podcast) }, () => {
     void loadEpisodes(page)
-  }, [progressSyncVersion])
+  })
 
-  useEffect(() => {
-    const hasPending =
-      episodes.some((ep) => ep.downloadStatus === 'queued' || ep.downloadStatus === 'downloading') ||
-      (dlStatus && (dlStatus.activeDownloads.length > 0 || dlStatus.queuedCount > 0))
-    if (!hasPending) return
-    const timer = setInterval(() => {
-      void api.podcastDownloadStatus().then((st) => {
-        setDlStatus(st)
-        void Promise.all([loadPodcast(), loadEpisodes(page)])
-      })
-    }, 2000)
-    return () => clearInterval(timer)
-  }, [
-    episodes.map((e) => e.downloadStatus).join(','),
-    dlStatus?.activeDownloads.length,
-    dlStatus?.queuedCount,
-    page,
-  ])
+  const hasPendingDownloads =
+    episodes.some((ep) => ep.downloadStatus === 'queued' || ep.downloadStatus === 'downloading') ||
+    Boolean(dlStatus && (dlStatus.activeDownloads.length > 0 || dlStatus.queuedCount > 0))
+
+  useConditionalPoller(hasPendingDownloads, 2000, async () => {
+    const st = await api.podcastDownloadStatus()
+    setDlStatus(st)
+    await Promise.all([loadPodcast(), loadEpisodes(page)])
+  })
 
   const handleRefresh = async () => {
     setRefreshing(true)
@@ -205,20 +197,15 @@ export function PodcastDetailPage({
   }
 
   const handleToggleFinished = async (ep: PodcastEpisode) => {
+    if (busyEpisodeId === ep.id) return
     const nextFin = !(ep.progress?.isFinished ?? false)
+    setBusyEpisodeId(ep.id)
     try {
-      if (nextFin && mode === 'podcast' && currentPodcastEpisode?.id === ep.id) {
-        stop()
-      }
-      await api.updatePodcastEpisodeProgress(ep.id, {
-        positionSec: nextFin ? ep.duration || ep.progress?.positionSec || 0 : 0,
-        durationSec: ep.duration || 0,
-        isFinished: nextFin,
-        force: true,
-      })
-      await loadEpisodes(page)
+      await setPodcastEpisodeFinished(ep, nextFin)
     } catch (e) {
       setErr(e instanceof Error ? e.message : '更新收听状态失败')
+    } finally {
+      setBusyEpisodeId((cur) => (cur === ep.id ? null : cur))
     }
   }
 
@@ -591,9 +578,10 @@ export function PodcastDetailPage({
 
                     <button
                       type="button"
+                      disabled={busyEpisodeId === ep.id}
                       onClick={() => void handleToggleFinished(ep)}
                       title={ep.progress?.isFinished ? '标记为未听' : '标记为已听完'}
-                      className={`flex cursor-pointer items-center gap-1 rounded-xl border px-2.5 py-1.5 ${
+                      className={`flex cursor-pointer items-center gap-1 rounded-xl border px-2.5 py-1.5 disabled:opacity-50 ${
                         ep.progress?.isFinished
                           ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
                           : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'

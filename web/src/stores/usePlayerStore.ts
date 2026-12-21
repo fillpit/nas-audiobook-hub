@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { Book, Episode, Podcast, PodcastEpisode } from '../api/client'
+import type { Book, Episode, PlaybackProgress, Podcast, PodcastEpisode, PodcastProgress } from '../api/client'
 import {
   playbackEngine,
   type PlaybackSnapshot,
@@ -7,9 +7,18 @@ import {
   type PlayerMode,
   type ProgressSyncEvent,
   type SyncConflictNotice,
+  type SyncInvalidation,
+  type SyncInvalidationTarget,
 } from '../playback'
 
-export type { PlaybackSpeed, PlayerMode, ProgressSyncEvent, SyncConflictNotice }
+export type {
+  PlaybackSpeed,
+  PlayerMode,
+  ProgressSyncEvent,
+  SyncConflictNotice,
+  SyncInvalidation,
+  SyncInvalidationTarget,
+}
 
 interface PlayerProjectedFields {
   mode: PlayerMode
@@ -28,6 +37,7 @@ interface PlayerProjectedFields {
   buffering: boolean
   pendingSeekSec: number | null
   progressSyncVersion: number
+  lastSyncInvalidation: SyncInvalidation | null
   syncConflict: SyncConflictNotice | null
   lastLocalActivityAt: number
 }
@@ -43,6 +53,11 @@ export interface PlayerState extends PlayerProjectedFields {
   resumeBook: (book: Book) => Promise<void>
   relistenBook: (book: Book) => Promise<void>
   markCurrentBookEpisodePlayed: () => Promise<void>
+  setBookFinished: (book: Book, finished: boolean) => Promise<{ progress: PlaybackProgress | null; skipped?: boolean }>
+  setPodcastEpisodeFinished: (
+    episode: PodcastEpisode,
+    finished: boolean,
+  ) => Promise<{ progress: PodcastProgress | null; skipped?: boolean }>
   playPodcastEpisode: (
     podcast: Podcast | null,
     episode: PodcastEpisode,
@@ -71,7 +86,7 @@ export interface PlayerState extends PlayerProjectedFields {
   prevEpisode: () => Promise<void>
   onAudioEnded: () => Promise<void>
   syncProgressNow: (opts?: { force?: boolean; keepalive?: boolean }) => Promise<void>
-  bumpProgressSyncVersion: () => void
+  bumpProgressSyncVersion: (target?: SyncInvalidationTarget) => void
   applyRemoteProgressEvent: (evt: ProgressSyncEvent) => void
   resolveSyncConflict: (action: 'acceptRemote' | 'keepLocal') => Promise<void>
   dismissSyncConflict: () => void
@@ -102,6 +117,7 @@ function projectSnapshotToState(snap: PlaybackSnapshot): PlayerProjectedFields {
       buffering: snap.buffering,
       pendingSeekSec: snap.pendingSeekSec,
       progressSyncVersion: snap.progressSyncVersion,
+      lastSyncInvalidation: snap.lastSyncInvalidation,
       syncConflict: snap.syncConflict,
       lastLocalActivityAt: snap.lastLocalActivityAt,
     }
@@ -124,6 +140,7 @@ function projectSnapshotToState(snap: PlaybackSnapshot): PlayerProjectedFields {
       buffering: snap.buffering,
       pendingSeekSec: snap.pendingSeekSec,
       progressSyncVersion: snap.progressSyncVersion,
+      lastSyncInvalidation: snap.lastSyncInvalidation,
       syncConflict: snap.syncConflict,
       lastLocalActivityAt: snap.lastLocalActivityAt,
     }
@@ -145,6 +162,7 @@ function projectSnapshotToState(snap: PlaybackSnapshot): PlayerProjectedFields {
     buffering: snap.buffering,
     pendingSeekSec: snap.pendingSeekSec,
     progressSyncVersion: snap.progressSyncVersion,
+    lastSyncInvalidation: snap.lastSyncInvalidation,
     syncConflict: snap.syncConflict,
     lastLocalActivityAt: snap.lastLocalActivityAt,
   }
@@ -156,6 +174,8 @@ export const usePlayerStore = create<PlayerState>(() => ({
   resumeBook: playbackEngine.resumeBook,
   relistenBook: playbackEngine.relistenBook,
   markCurrentBookEpisodePlayed: playbackEngine.markCurrentBookEpisodePlayed,
+  setBookFinished: playbackEngine.setBookFinished,
+  setPodcastEpisodeFinished: playbackEngine.setPodcastEpisodeFinished,
   playPodcastEpisode: playbackEngine.playPodcastEpisode,
   playPodcastEpisodeWithAllUnplayed: playbackEngine.playPodcastEpisodeWithAllUnplayed,
   playFromPodcastQueue: playbackEngine.playFromPodcastQueue,

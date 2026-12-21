@@ -23,6 +23,7 @@ import {
 import { BookCover } from '../../components/BookCover'
 import { BookEditModal } from '../../components/BookEditModal'
 import { BookScrapeModal } from '../../components/BookScrapeModal'
+import { useSyncInvalidation } from '../../hooks/useSyncInvalidation'
 import { usePlayerStore } from '../../stores/usePlayerStore'
 
 const CHUNK_SIZE = 50
@@ -37,6 +38,7 @@ export function BookDetailPage({
   const playBookEpisode = usePlayerStore((s) => s.playBookEpisode)
   const resumeBook = usePlayerStore((s) => s.resumeBook)
   const relistenBook = usePlayerStore((s) => s.relistenBook)
+  const setBookFinished = usePlayerStore((s) => s.setBookFinished)
   const bumpProgressSyncVersion = usePlayerStore((s) => s.bumpProgressSyncVersion)
   const playerMode = usePlayerStore((s) => s.mode)
   const playerBook = usePlayerStore((s) => s.book)
@@ -44,7 +46,6 @@ export function BookDetailPage({
   const playing = usePlayerStore((s) => s.playing)
   const updateBookLocally = usePlayerStore((s) => s.updateBookLocally)
   const updateBookPrefsLocally = usePlayerStore((s) => s.updateBookPrefsLocally)
-  const progressSyncVersion = usePlayerStore((s) => s.progressSyncVersion)
 
   const [book, setBook] = useState<Book | null>(null)
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([])
@@ -85,10 +86,9 @@ export function BookDetailPage({
     setChunkIdx(0)
   }, [bookId])
 
-  useEffect(() => {
-    if (progressSyncVersion === 0) return
+  useSyncInvalidation({ scope: 'book', bookId }, () => {
     void loadBook(true)
-  }, [progressSyncVersion, bookId])
+  })
 
   useEffect(() => {
     void loadEpisodeChunk(chunkIdx, order)
@@ -120,14 +120,10 @@ export function BookDetailPage({
   const toggleFinished = async () => {
     if (!book) return
     const wasFinished = Boolean(book.progress?.isFinished)
-    const next = !wasFinished
-    const res = await api.updateProgress(book.id, {
-      isFinished: next,
-      undoFinish: wasFinished && !next,
-      force: true,
-    })
-    setBook({ ...book, progress: res.progress })
-    bumpProgressSyncVersion()
+    const res = await setBookFinished(book, !wasFinished)
+    if (res.progress) {
+      setBook((prev) => (prev ? { ...prev, progress: res.progress! } : prev))
+    }
   }
 
   const toggleEpisodePlayed = async (ep: Episode) => {
@@ -138,7 +134,7 @@ export function BookDetailPage({
       episodeId: ep.id,
     })
     setPlayedEpisodeIds(res.playedEpisodeIds || [])
-    bumpProgressSyncVersion()
+    bumpProgressSyncVersion({ scope: 'book', bookId: book.id })
   }
 
   const markUpToEpisodePlayed = async (ep: Episode) => {
@@ -149,14 +145,14 @@ export function BookDetailPage({
       includeTarget: false,
     })
     setPlayedEpisodeIds(res.playedEpisodeIds || [])
-    bumpProgressSyncVersion()
+    bumpProgressSyncVersion({ scope: 'book', bookId: book.id })
   }
 
   const resetPlayedEpisodes = async () => {
     if (!book) return
     const res = await api.updatePlayedEpisodes(book.id, { action: 'reset' })
     setPlayedEpisodeIds(res.playedEpisodeIds || [])
-    bumpProgressSyncVersion()
+    bumpProgressSyncVersion({ scope: 'book', bookId: book.id })
   }
 
   const removeBookmark = async (bmId: string) => {

@@ -3,6 +3,7 @@ import { CheckCircle2, ChevronRight, Clock, HardDrive, Headphones, Pause, Play, 
 import { api, formatDuration, type Book, type PodcastEpisode } from '../../api/client'
 import { BookCard } from '../../components/BookCard'
 import { PodcastCover } from '../../components/PodcastCover'
+import { useSyncInvalidation } from '../../hooks/useSyncInvalidation'
 import { usePlayerStore } from '../../stores/usePlayerStore'
 
 function formatEpisodeDate(unixSec: number): string {
@@ -39,8 +40,7 @@ export function DiscoverPage({
   const playPodcastEpisode = usePlayerStore((s) => s.playPodcastEpisode)
   const playPodcastEpisodeWithAllUnplayed = usePlayerStore((s) => s.playPodcastEpisodeWithAllUnplayed)
   const togglePlay = usePlayerStore((s) => s.togglePlay)
-  const stop = usePlayerStore((s) => s.stop)
-  const progressSyncVersion = usePlayerStore((s) => s.progressSyncVersion)
+  const setPodcastEpisodeFinished = usePlayerStore((s) => s.setPodcastEpisodeFinished)
   const [inProgress, setInProgress] = useState<Book[]>([])
   const [inProgressPodcasts, setInProgressPodcasts] = useState<PodcastEpisode[]>([])
   const [latestPodcasts, setLatestPodcasts] = useState<PodcastEpisode[]>([])
@@ -48,55 +48,56 @@ export function DiscoverPage({
   const [loading, setLoading] = useState(true)
   const [busyEpisodeId, setBusyEpisodeId] = useState<string | null>(null)
 
-  const loadDiscover = (silent: boolean) => {
-    if (!silent) setLoading(true)
-    return Promise.all([
-      api.inProgressBooks(8),
-      api.listBooks({ limit: 12, sort: 'recent' }),
+  const loadDiscoverBooks = () =>
+    Promise.all([api.inProgressBooks(8), api.listBooks({ limit: 12, sort: 'recent' })]).then(([pRes, rRes]) => {
+      setInProgress(pRes.items || [])
+      setRecent(rRes.items || [])
+    })
+
+  const loadDiscoverPodcasts = () =>
+    Promise.all([
       api.inProgressPodcastEpisodes(8).catch(() => ({ items: [] as PodcastEpisode[] })),
       api.latestPodcastEpisodes('unplayed', 0, 16).catch(() => ({ items: [] as PodcastEpisode[], total: 0 })),
-    ])
-      .then(([pRes, rRes, podRes, latestRes]) => {
-        const podItems = podRes.items || []
-        const inProgressIds = new Set(podItems.map((ep) => ep.id))
-        const filteredLatest = (latestRes.items || [])
-          .filter((ep) => !inProgressIds.has(ep.id))
-          .slice(0, 8)
-        setInProgress(pRes.items || [])
-        setRecent(rRes.items || [])
-        setInProgressPodcasts(podItems)
-        setLatestPodcasts(filteredLatest)
-      })
-      .finally(() => {
-        if (!silent) setLoading(false)
-      })
+    ]).then(([podRes, latestRes]) => {
+      const podItems = podRes.items || []
+      const inProgressIds = new Set(podItems.map((ep) => ep.id))
+      const filteredLatest = (latestRes.items || [])
+        .filter((ep) => !inProgressIds.has(ep.id))
+        .slice(0, 8)
+      setInProgressPodcasts(podItems)
+      setLatestPodcasts(filteredLatest)
+    })
+
+  const loadDiscover = (silent: boolean) => {
+    if (!silent) setLoading(true)
+    return Promise.all([loadDiscoverBooks(), loadDiscoverPodcasts()]).finally(() => {
+      if (!silent) setLoading(false)
+    })
   }
 
   useEffect(() => {
     void loadDiscover(false)
   }, [])
 
-  useEffect(() => {
-    if (progressSyncVersion === 0) return
-    void loadDiscover(true)
-  }, [progressSyncVersion])
+  useSyncInvalidation({ scope: 'all' }, (inv) => {
+    if (inv.scope === 'book') {
+      void loadDiscoverBooks()
+    } else if (inv.scope === 'podcast') {
+      void loadDiscoverPodcasts()
+    } else {
+      void loadDiscover(true)
+    }
+  })
 
   const handleMarkPodcastFinished = async (ep: PodcastEpisode) => {
     if (busyEpisodeId === ep.id) return
     setBusyEpisodeId(ep.id)
     try {
-      if (mode === 'podcast' && currentPodcastEpisode?.id === ep.id) {
-        stop()
+      const res = await setPodcastEpisodeFinished(ep, true)
+      if (!res.skipped) {
+        setInProgressPodcasts((prev) => prev.filter((item) => item.id !== ep.id))
+        setLatestPodcasts((prev) => prev.filter((item) => item.id !== ep.id))
       }
-      await api.updatePodcastEpisodeProgress(ep.id, {
-        positionSec: ep.duration || ep.progress?.positionSec || 0,
-        durationSec: ep.duration || 0,
-        isFinished: true,
-        force: true,
-      })
-      setInProgressPodcasts((prev) => prev.filter((item) => item.id !== ep.id))
-      setLatestPodcasts((prev) => prev.filter((item) => item.id !== ep.id))
-      void loadDiscover(true)
     } finally {
       setBusyEpisodeId((cur) => (cur === ep.id ? null : cur))
     }

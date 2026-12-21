@@ -14,6 +14,8 @@ export {
   FOREGROUND_REFRESH_THROTTLE_MS,
   IDLE_REMOTE_CHECK_MS,
   KEEPALIVE_ACTIVITY_WINDOW_MS,
+  matchesSyncInvalidation,
+  nextSyncInvalidation,
   PERIODIC_SYNC_INTERVAL_MS,
   PLAYBACK_SPEEDS,
   reconcileRemoteProgressEvent,
@@ -44,4 +46,7 @@ export type {
   PlayerMode,
   ProgressSyncEvent,
   SyncConflictNotice,
+  SyncInvalidation,
+  SyncInvalidationScope,
+  SyncInvalidationTarget,
 } from './types'

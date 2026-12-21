@@ -1,3 +1,5 @@
+import type { PlaybackProgress } from '../api/types'
+
 export function formatDuration(sec: number): string {
   if (!sec || sec <= 0 || !Number.isFinite(sec)) return '00:00'
   const s = Math.floor(sec)
@@ -11,14 +13,16 @@ export function formatDuration(sec: number): string {
 }
 
 export function formatTotalHours(sec: number): string {
-  if (!sec || sec <= 0) return '0 分钟'
-  if (sec < 3600) return `${Math.max(1, Math.round(sec / 60))} 分钟`
-  const h = (sec / 3600).toFixed(1)
-  return `${h} 小时`
+  if (!sec || sec <= 0 || !Number.isFinite(sec)) return '0 分钟'
+  const mins = Math.max(1, Math.round(sec / 60))
+  if (mins < 60) return `${mins} 分钟`
+  const h = Math.floor(mins / 60)
+  const m = mins % 60
+  return m > 0 ? `${h} 小时 ${m} 分` : `${h} 小时`
 }
 
 export function formatBytes(bytes: number): string {
-  if (!bytes || bytes <= 0) return '0 B'
+  if (!bytes || bytes <= 0 || !Number.isFinite(bytes)) return '0 B'
   const units = ['B', 'KB', 'MB', 'GB', 'TB']
   let v = bytes
   let idx = 0
@@ -29,13 +33,19 @@ export function formatBytes(bytes: number): string {
   return `${v.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`
 }
 
-export function formatTimeAgo(unixSec: number): string {
-  if (!unixSec) return '-'
-  const d = new Date(unixSec * 1000)
-  return d.toLocaleString('zh-CN', {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  })
+export function formatBookListenBadge(
+  progress?: PlaybackProgress | null,
+): { text: string; variant: 'finished' | 'relistening' } | null {
+  if (!progress) return null
+  if (progress.isFinished) {
+    const count = Math.max(1, progress.finishCount || 1)
+    return { text: `已听完 ${count} 遍`, variant: 'finished' }
+  }
+  const count = progress.finishCount || 0
+  if (count >= 1) {
+    const round = count + 1
+    const label = round === 2 ? '二刷中' : round === 3 ? '三刷中' : `第 ${round} 刷中`
+    return { text: label, variant: 'relistening' }
+  }
+  return null
 }

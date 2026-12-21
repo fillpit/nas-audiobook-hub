@@ -24,7 +24,7 @@ export function BookCard({
         >
           {book.coverArtId ? (
             <img
-              src={`${coverUrl(book.id, 300)}&v=${encodeURIComponent(String(book.coverArtId || book.updatedAt))}`}
+              src={coverUrl(book.id, 300, book.coverArtId || book.updatedAt)}
               alt={book.title}
               loading="lazy"
               className="h-full w-full object-cover transition duration-300 group-hover:scale-105"

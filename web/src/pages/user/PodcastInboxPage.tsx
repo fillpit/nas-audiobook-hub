@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { CheckCircle2, Download, HardDrive, Loader2, Pause, Play, Radio, RefreshCw, Sparkles } from 'lucide-react'
 import { api, formatBytes, formatDuration, type PodcastEpisode } from '../../api/client'
 import { PodcastCover } from '../../components/PodcastCover'
+import { useSyncInvalidation } from '../../hooks/useSyncInvalidation'
 import { usePlayerStore } from '../../stores/usePlayerStore'
 
 export function PodcastInboxPage({
@@ -24,8 +25,7 @@ export function PodcastInboxPage({
   const playPodcastEpisode = usePlayerStore((s) => s.playPodcastEpisode)
   const playPodcastEpisodeWithAllUnplayed = usePlayerStore((s) => s.playPodcastEpisodeWithAllUnplayed)
   const togglePlay = usePlayerStore((s) => s.togglePlay)
-  const stop = usePlayerStore((s) => s.stop)
-  const progressSyncVersion = usePlayerStore((s) => s.progressSyncVersion)
+  const setPodcastEpisodeFinished = usePlayerStore((s) => s.setPodcastEpisodeFinished)
 
   const load = async (f = filter, silent = false) => {
     if (!silent) setLoading(true)
@@ -42,10 +42,9 @@ export function PodcastInboxPage({
     void load(filter)
   }, [filter])
 
-  useEffect(() => {
-    if (progressSyncVersion === 0) return
+  useSyncInvalidation({ scope: 'podcast' }, () => {
     void load(filter, true)
-  }, [progressSyncVersion])
+  })
 
   const handleRefreshAll = async () => {
     setRefreshing(true)
@@ -67,16 +66,7 @@ export function PodcastInboxPage({
     const nextFin = !(ep.progress?.isFinished ?? false)
     setBusyId(ep.id)
     try {
-      if (nextFin && mode === 'podcast' && currentPodcastEpisode?.id === ep.id) {
-        stop()
-      }
-      await api.updatePodcastEpisodeProgress(ep.id, {
-        positionSec: nextFin ? ep.duration || ep.progress?.positionSec || 0 : 0,
-        durationSec: ep.duration || 0,
-        isFinished: nextFin,
-        force: true,
-      })
-      await load(filter, true)
+      await setPodcastEpisodeFinished(ep, nextFin)
     } finally {
       setBusyId((cur) => (cur === ep.id ? null : cur))
     }

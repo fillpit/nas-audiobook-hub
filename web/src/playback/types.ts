@@ -31,6 +31,18 @@ export interface ProgressSyncEvent {
   deviceId?: string
 }
 
+export type SyncInvalidationScope = 'all' | 'book' | 'podcast'
+
+export interface SyncInvalidation {
+  seq: number
+  scope: SyncInvalidationScope
+  bookId?: string
+  podcastId?: string
+  episodeId?: string
+}
+
+export type SyncInvalidationTarget = Omit<SyncInvalidation, 'seq'>
+
 export interface SyncConflictNotice {
   mediaType: 'book' | 'podcast'
   bookId?: string
@@ -71,6 +83,7 @@ export interface PlaybackSnapshot {
   buffering: boolean
   pendingSeekSec: number | null
   progressSyncVersion: number
+  lastSyncInvalidation: SyncInvalidation | null
   syncConflict: SyncConflictNotice | null
   lastLocalActivityAt: number
 }

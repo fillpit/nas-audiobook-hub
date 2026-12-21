@@ -9,6 +9,7 @@ import {
   type ScrapeLog,
 } from '../../api/client'
 import { DownloadResolveModal, type DownloadResolveTarget } from '../../components/DownloadResolveModal'
+import { useConditionalPoller } from '../../hooks/useConditionalPoller'
 
 export function AdminScraperPage() {
   const [preview, setPreview] = useState<DownloadPreviewResult | null>(null)
@@ -35,18 +36,13 @@ export function AdminScraperPage() {
     void loadAll()
   }, [])
 
-  useEffect(() => {
-    if (!progress?.running) return
-    const timer = setInterval(() => {
-      void api.scraperStatus().then((st) => {
-        setProgress(st)
-        if (!st.running) {
-          void loadAll()
-        }
-      })
-    }, 1200)
-    return () => clearInterval(timer)
-  }, [progress?.running])
+  useConditionalPoller(Boolean(progress?.running), 1200, async () => {
+    const st = await api.scraperStatus()
+    setProgress(st)
+    if (!st.running) {
+      await loadAll()
+    }
+  })
 
   const triggerOrganize = async () => {
     setMsg('')

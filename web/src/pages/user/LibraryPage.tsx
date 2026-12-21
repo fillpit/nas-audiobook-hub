@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Search, X } from 'lucide-react'
 import { api, type Book } from '../../api/client'
 import { BookCard } from '../../components/BookCard'
+import { useSyncInvalidation } from '../../hooks/useSyncInvalidation'
 import { usePlayerStore } from '../../stores/usePlayerStore'
 
 export function LibraryPage({
@@ -22,6 +23,26 @@ export function LibraryPage({
   const [books, setBooks] = useState<Book[]>([])
   const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(true)
+
+  const loadBooks = (silent = false) => {
+    if (!silent) setLoading(true)
+    return api
+      .listBooks({
+        q: query.trim(),
+        author: initialAuthor,
+        narrator: initialNarrator,
+        progress: progressFilter,
+        sort,
+        limit: 120,
+      })
+      .then((res) => {
+        setBooks(res.items || [])
+        setTotal(res.total || 0)
+      })
+      .finally(() => {
+        if (!silent) setLoading(false)
+      })
+  }
 
   useEffect(() => {
     let alive = true
@@ -50,6 +71,10 @@ export function LibraryPage({
       clearTimeout(timer)
     }
   }, [query, progressFilter, sort, initialAuthor, initialNarrator])
+
+  useSyncInvalidation({ scope: 'book' }, () => {
+    void loadBooks(true)
+  })
 
   return (
     <div className="space-y-5">

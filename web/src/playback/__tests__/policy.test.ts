@@ -4,6 +4,7 @@ import {
   derivePlayerBarView,
   evaluateTimeUpdate,
   KEEPALIVE_ACTIVITY_WINDOW_MS,
+  matchesSyncInvalidation,
   PERIODIC_SYNC_INTERVAL_MS,
   reconcileRemoteProgressEvent,
   resolveSyncConflictTransition,
@@ -133,6 +134,7 @@ function bookSnapshot(overrides: Partial<PlaybackSnapshot> = {}): PlaybackSnapsh
     buffering: false,
     pendingSeekSec: null,
     progressSyncVersion: 0,
+    lastSyncInvalidation: null,
     syncConflict: null,
     lastLocalActivityAt: 1000,
     ...overrides,
@@ -156,6 +158,7 @@ function podcastSnapshot(overrides: Partial<PlaybackSnapshot> = {}): PlaybackSna
     buffering: false,
     pendingSeekSec: null,
     progressSyncVersion: 0,
+    lastSyncInvalidation: null,
     syncConflict: null,
     lastLocalActivityAt: 1000,
     ...overrides,
@@ -375,6 +378,52 @@ describe('reconcileRemoteProgressEvent', () => {
     expect(next.syncConflict).toBeNull()
     expect(next.pendingSeekSec).toBeNull()
     expect(next.progressSyncVersion).toBe(1)
+    expect(next.lastSyncInvalidation).toEqual({
+      seq: 1,
+      scope: 'book',
+      bookId: 'book-1',
+      episodeId: 'ep-1',
+    })
+  })
+})
+
+describe('matchesSyncInvalidation', () => {
+  it('filters scoped invalidation signals accurately', () => {
+    expect(matchesSyncInvalidation(null, { scope: 'all' })).toBe(false)
+    expect(matchesSyncInvalidation({ seq: 0, scope: 'all' }, { scope: 'book' })).toBe(false)
+    expect(matchesSyncInvalidation({ seq: 1, scope: 'all' }, { scope: 'podcast', episodeId: 'pep-1' })).toBe(true)
+    expect(matchesSyncInvalidation({ seq: 1, scope: 'book', bookId: 'b1' }, { scope: 'all' })).toBe(true)
+
+    expect(matchesSyncInvalidation({ seq: 1, scope: 'book', bookId: 'b1' }, { scope: 'podcast' })).toBe(false)
+    expect(matchesSyncInvalidation({ seq: 1, scope: 'book', bookId: 'b1' }, { scope: 'book', bookId: 'b1' })).toBe(true)
+    expect(matchesSyncInvalidation({ seq: 1, scope: 'book', bookId: 'b1' }, { scope: 'book', bookId: 'b2' })).toBe(false)
+    expect(matchesSyncInvalidation({ seq: 1, scope: 'book', bookId: 'b1' }, { scope: 'book' })).toBe(true)
+
+    expect(
+      matchesSyncInvalidation(
+        { seq: 2, scope: 'podcast', podcastId: 'p1', episodeId: 'e1' },
+        { scope: 'podcast', episodeId: 'e1' },
+      ),
+    ).toBe(true)
+    expect(
+      matchesSyncInvalidation(
+        { seq: 2, scope: 'podcast', podcastId: 'p1', episodeId: 'e1' },
+        { scope: 'podcast', episodeId: 'e2' },
+      ),
+    ).toBe(false)
+    expect(
+      matchesSyncInvalidation(
+        { seq: 2, scope: 'podcast', podcastId: 'p1', episodeId: 'e1' },
+        { scope: 'podcast', podcastId: 'p2' },
+      ),
+    ).toBe(false)
+    expect(
+      matchesSyncInvalidation(
+        { seq: 2, scope: 'podcast', podcastId: 'p1', episodeId: 'e1' },
+        { scope: 'podcast', podcastId: 'p1' },
+      ),
+    ).toBe(true)
+    expect(matchesSyncInvalidation({ seq: 2, scope: 'podcast', podcastId: 'p1' }, { scope: 'podcast' })).toBe(true)
   })
 })
 

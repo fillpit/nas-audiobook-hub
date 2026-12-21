@@ -348,4 +348,136 @@ describe('createPlaybackEngine', () => {
     await engine.syncProgressNow()
     expect(engine.getSnapshot().syncConflict?.remotePositionSec).toBe(250)
   })
+
+  it('setPodcastEpisodeFinished advances to next queued episode and emits scoped invalidation', async () => {
+    const api = makeFakeApi()
+    const engine = createPlaybackEngine({ api, getDeviceId: () => 'web-1', clock: { now: () => 50000 } })
+    const pep1 = makePodEp('pep-1', 'pod-1')
+    const pep2 = makePodEp('pep-2', 'pod-1')
+    await engine.playPodcastEpisode(makePodcast('pod-1'), pep1, 30, [pep1, pep2], '待听队列')
+
+    await engine.setPodcastEpisodeFinished(pep1, true)
+    const snap = engine.getSnapshot()
+    expect(snap.active?.kind).toBe('podcast')
+    if (snap.active?.kind === 'podcast') {
+      expect(snap.active.episodes.map((e) => e.id)).toEqual(['pep-2'])
+      expect(snap.active.currentEpisode.id).toBe('pep-2')
+    }
+    expect(snap.lastSyncInvalidation).toEqual({
+      seq: 1,
+      scope: 'podcast',
+      podcastId: 'pod-1',
+      episodeId: 'pep-1',
+    })
+  })
+
+  it('setPodcastEpisodeFinished stops only when finishing the final queued episode', async () => {
+    const api = makeFakeApi()
+    const engine = createPlaybackEngine({ api, getDeviceId: () => 'web-1', clock: { now: () => 50000 } })
+    const pep1 = makePodEp('pep-1', 'pod-1')
+    const pep2 = makePodEp('pep-2', 'pod-1')
+    await engine.playPodcastEpisode(makePodcast('pod-1'), pep2, 30, [pep1, pep2], '待听队列')
+
+    await engine.setPodcastEpisodeFinished(pep2, true)
+    const snap = engine.getSnapshot()
+    expect(snap.active).toBeNull()
+    expect(snap.playing).toBe(false)
+    expect(snap.lastSyncInvalidation).toEqual({
+      seq: 1,
+      scope: 'podcast',
+      podcastId: 'pod-1',
+      episodeId: 'pep-2',
+    })
+  })
+
+  it('setPodcastEpisodeFinished updates non-current queued item in place without interrupting playback', async () => {
+    const api = makeFakeApi()
+    const engine = createPlaybackEngine({ api, getDeviceId: () => 'web-1', clock: { now: () => 50000 } })
+    const pep1 = makePodEp('pep-1', 'pod-1')
+    const pep2 = makePodEp('pep-2', 'pod-1')
+    await engine.playPodcastEpisode(makePodcast('pod-1'), pep1, 30, [pep1, pep2], '待听队列')
+
+    await engine.setPodcastEpisodeFinished(pep2, true)
+    const snap = engine.getSnapshot()
+    expect(snap.playing).toBe(true)
+    expect(snap.active?.kind).toBe('podcast')
+    if (snap.active?.kind === 'podcast') {
+      expect(snap.active.currentEpisode.id).toBe('pep-1')
+      expect(snap.active.episodes.find((e) => e.id === 'pep-2')?.progress?.isFinished).toBe(true)
+    }
+
+    await engine.setPodcastEpisodeFinished(pep2, false)
+    const snap2 = engine.getSnapshot()
+    if (snap2.active?.kind === 'podcast') {
+      expect(snap2.active.episodes.find((e) => e.id === 'pep-2')?.progress?.isFinished).toBe(false)
+    }
+  })
+
+  it('setPodcastEpisodeFinished guards against concurrent duplicate calls for the same episode', async () => {
+    let resolveReq!: (v: { progress: PodcastProgress; applied: boolean; stale: boolean }) => void
+    const api = makeFakeApi()
+    api.updatePodcastEpisodeProgress = vi.fn(
+      () =>
+        new Promise<{ progress: PodcastProgress; applied: boolean; stale: boolean }>((resolve) => {
+          resolveReq = resolve
+        }),
+    )
+    const engine = createPlaybackEngine({ api, getDeviceId: () => 'web-1' })
+    const pep1 = makePodEp('pep-1', 'pod-1')
+
+    const p1 = engine.setPodcastEpisodeFinished(pep1, true)
+    const p2 = engine.setPodcastEpisodeFinished(pep1, true)
+    expect(await p2).toEqual({ progress: null, skipped: true })
+    expect(api.updatePodcastEpisodeProgress).toHaveBeenCalledTimes(1)
+
+    resolveReq({
+      progress: {
+        username: 'alice',
+        podcastId: 'pod-1',
+        episodeId: 'pep-1',
+        positionSec: 300,
+        durationSec: 300,
+        progressRatio: 1,
+        playbackSpeed: 1,
+        isFinished: true,
+        lastPlayedAt: 100,
+        updatedAt: 100,
+        updatedAtMs: 100000,
+      },
+      applied: true,
+      stale: false,
+    })
+    const res1 = await p1
+    expect(res1.skipped).toBeUndefined()
+    expect(res1.progress?.isFinished).toBe(true)
+  })
+
+  it('setBookFinished pauses active book, updates progress, and sends undoFinish when unmarking', async () => {
+    const api = makeFakeApi()
+    const engine = createPlaybackEngine({ api, getDeviceId: () => 'web-1' })
+    const book = makeBook()
+    const eps = [makeEp('ep-1', 1, 0), makeEp('ep-2', 2, 300)]
+    await engine.playBookEpisode(book, eps[0], 20, eps, true)
+
+    const markRes = await engine.setBookFinished(book, true)
+    expect(markRes.progress?.isFinished).toBe(true)
+    expect(engine.getSnapshot().playing).toBe(false)
+    const markActive = engine.getSnapshot().active
+    expect(markActive?.kind === 'book' && markActive.book.progress?.isFinished).toBe(true)
+    expect(engine.getSnapshot().lastSyncInvalidation).toEqual({
+      seq: 1,
+      scope: 'book',
+      bookId: 'book-1',
+    })
+
+    const finishedBook = makeBook({ progress: markRes.progress! })
+    await engine.setBookFinished(finishedBook, false)
+    expect(api.updateProgress).toHaveBeenLastCalledWith('book-1', {
+      isFinished: false,
+      undoFinish: true,
+      force: true,
+    })
+    const unmarkActive = engine.getSnapshot().active
+    expect(unmarkActive?.kind === 'book' && unmarkActive.book.progress?.isFinished).toBe(false)
+  })
 })

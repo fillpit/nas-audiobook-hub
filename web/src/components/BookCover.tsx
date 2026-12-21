@@ -13,9 +13,7 @@ interface BookCoverProps {
 export function BookCover({ bookId, title, coverArtId, size = 320, className = '' }: BookCoverProps) {
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
 
-  const src = bookId
-    ? `${coverUrl(bookId, size)}${coverArtId ? `&cid=${encodeURIComponent(coverArtId)}` : ''}`
-    : ''
+  const src = bookId ? coverUrl(bookId, size, coverArtId) : ''
   const failed = !bookId || failedSrc === src
 
   if (failed) {

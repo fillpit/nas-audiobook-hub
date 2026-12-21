@@ -10,6 +10,7 @@ import {
 } from '../../api/client'
 import { AddPodcastModal } from '../../components/AddPodcastModal'
 import { PodcastCover } from '../../components/PodcastCover'
+import { useConditionalPoller } from '../../hooks/useConditionalPoller'
 
 export function PodcastsPage({
   onOpenPodcast,
@@ -65,6 +66,11 @@ export function PodcastsPage({
 
   const hasPodcastPending = podcasts.some((p) => (p.downloadingCount ?? 0) > 0 || (p.queuedCount ?? 0) > 0)
 
+  const hasActiveDownloads =
+    Boolean(
+      dlStatus && (dlStatus.refreshing || dlStatus.queuedCount > 0 || dlStatus.activeDownloads.length > 0),
+    ) || hasPodcastPending
+
   useEffect(() => {
     const sig = dlStatus
       ? `${dlStatus.refreshing ? 1 : 0}:${dlStatus.queuedCount}:${dlStatus.activeDownloads
@@ -78,21 +84,14 @@ export function PodcastsPage({
     if (sig !== null) {
       prevDlSigRef.current = sig
     }
+  }, [dlStatus])
 
-    const active =
-      Boolean(
-        dlStatus && (dlStatus.refreshing || dlStatus.queuedCount > 0 || dlStatus.activeDownloads.length > 0),
-      ) || hasPodcastPending
-    if (!active) return
-    const timer = setInterval(() => {
-      void fetchDownloadStatus().then((st) => {
-        if (st && !st.refreshing && st.queuedCount === 0 && st.activeDownloads.length === 0) {
-          void loadList(true)
-        }
-      })
-    }, 2000)
-    return () => clearInterval(timer)
-  }, [dlStatus, hasPodcastPending])
+  useConditionalPoller(hasActiveDownloads, 2000, async () => {
+    const st = await fetchDownloadStatus()
+    if (st && !st.refreshing && st.queuedCount === 0 && st.activeDownloads.length === 0) {
+      await loadList(true)
+    }
+  })
 
   const onRefreshAll = async () => {
     setRefreshingAll(true)

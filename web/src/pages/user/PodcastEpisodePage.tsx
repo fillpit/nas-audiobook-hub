@@ -26,6 +26,8 @@ import {
   type PodcastEpisodeAI,
 } from '../../api/client'
 import { PodcastCover } from '../../components/PodcastCover'
+import { useConditionalPoller } from '../../hooks/useConditionalPoller'
+import { useSyncInvalidation } from '../../hooks/useSyncInvalidation'
 import { useAuthStore } from '../../stores/useAuthStore'
 import { usePlayerStore } from '../../stores/usePlayerStore'
 
@@ -113,9 +115,8 @@ export function PodcastEpisodePage({
   const currentTime = usePlayerStore((s) => s.currentTime)
   const playPodcastEpisode = usePlayerStore((s) => s.playPodcastEpisode)
   const togglePlay = usePlayerStore((s) => s.togglePlay)
-  const stop = usePlayerStore((s) => s.stop)
+  const setPodcastEpisodeFinished = usePlayerStore((s) => s.setPodcastEpisodeFinished)
   const seekTo = usePlayerStore((s) => s.seekTo)
-  const progressSyncVersion = usePlayerStore((s) => s.progressSyncVersion)
 
   const activeSegRef = useRef<HTMLDivElement | null>(null)
   const lastScrolledSegIdRef = useRef<number>(-1)
@@ -160,10 +161,9 @@ export function PodcastEpisodePage({
     void loadData(false)
   }, [episodeId])
 
-  useEffect(() => {
-    if (progressSyncVersion === 0) return
+  useSyncInvalidation({ scope: 'podcast', episodeId }, () => {
     void loadData(true)
-  }, [progressSyncVersion, episodeId])
+  })
 
   const isJobRunning =
     ai?.transcriptStatus === 'queued' ||
@@ -173,13 +173,7 @@ export function PodcastEpisodePage({
     ai?.translationStatus === 'queued' ||
     ai?.translationStatus === 'processing'
 
-  useEffect(() => {
-    if (!isJobRunning) return
-    const timer = setInterval(() => {
-      void loadData(true)
-    }, 2000)
-    return () => clearInterval(timer)
-  }, [isJobRunning, episodeId])
+  useConditionalPoller(Boolean(isJobRunning), 2000, () => loadData(true))
 
   const speakersList = useMemo(() => {
     const seen = new Set<string>()
@@ -272,17 +266,11 @@ export function PodcastEpisodePage({
     setErr('')
     setMsg('')
     try {
-      if (nextFin && isCurrent) {
-        stop()
+      const res = await setPodcastEpisodeFinished(episode, nextFin)
+      if (!res.skipped) {
+        setEpisode((prev) => (prev ? { ...prev, progress: res.progress ?? prev.progress } : prev))
+        setMsg(nextFin ? '已标记为已听完' : '已标记为未听')
       }
-      const res = await api.updatePodcastEpisodeProgress(episode.id, {
-        positionSec: nextFin ? episode.duration || episode.progress?.positionSec || 0 : 0,
-        durationSec: episode.duration || 0,
-        isFinished: nextFin,
-        force: true,
-      })
-      setEpisode((prev) => (prev ? { ...prev, progress: res.progress ?? prev.progress } : prev))
-      setMsg(nextFin ? '已标记为已听完' : '已标记为未听')
     } catch (e) {
       setErr(e instanceof Error ? e.message : '更新收听状态失败')
     } finally {
