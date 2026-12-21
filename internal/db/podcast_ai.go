@@ -47,7 +47,7 @@ func (s *Store) GetAISettings(ctx context.Context) (config.AISettings, error) {
 			res.ASRBaseURL = strings.TrimSpace(v)
 		case "ai_asr_api_key_enc":
 			if strings.TrimSpace(v) != "" {
-				if plain, decErr := crypto.Decrypt(s.Key, v); decErr == nil {
+				if plain, decErr := crypto.Decrypt(s.key, v); decErr == nil {
 					res.ASRAPIKey = strings.TrimSpace(plain)
 				}
 			}
@@ -67,7 +67,7 @@ func (s *Store) GetAISettings(ctx context.Context) (config.AISettings, error) {
 			}
 		case "ai_llm_api_key_enc":
 			if strings.TrimSpace(v) != "" {
-				if plain, decErr := crypto.Decrypt(s.Key, v); decErr == nil {
+				if plain, decErr := crypto.Decrypt(s.key, v); decErr == nil {
 					res.LLMAPIKey = strings.TrimSpace(plain)
 				}
 			}
@@ -142,7 +142,7 @@ func (s *Store) SaveAISettings(ctx context.Context, st config.AISettings) error 
 	asrKeyEnc := ""
 	if trimmed := strings.TrimSpace(st.ASRAPIKey); trimmed != "" {
 		var err error
-		asrKeyEnc, err = crypto.Encrypt(s.Key, trimmed)
+		asrKeyEnc, err = crypto.Encrypt(s.key, trimmed)
 		if err != nil {
 			return fmt.Errorf("encrypt asr key: %w", err)
 		}
@@ -150,7 +150,7 @@ func (s *Store) SaveAISettings(ctx context.Context, st config.AISettings) error 
 	llmKeyEnc := ""
 	if trimmed := strings.TrimSpace(st.LLMAPIKey); trimmed != "" {
 		var err error
-		llmKeyEnc, err = crypto.Encrypt(s.Key, trimmed)
+		llmKeyEnc, err = crypto.Encrypt(s.key, trimmed)
 		if err != nil {
 			return fmt.Errorf("encrypt llm key: %w", err)
 		}

@@ -1,0 +1,221 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"nas-audiobook-hub/internal/auth"
+	"nas-audiobook-hub/internal/config"
+	"nas-audiobook-hub/internal/crypto"
+	"nas-audiobook-hub/internal/db"
+	"nas-audiobook-hub/internal/playback"
+)
+
+func newTestAPIServer(t *testing.T) (*Server, *db.Store, http.Handler) {
+	t.Helper()
+	tmp := t.TempDir()
+	cfg := config.Config{
+		DownloadDir:  filepath.Join(tmp, "dl"),
+		DownloadDirs: []string{filepath.Join(tmp, "dl")},
+		TransferMode: config.TransferModeMove,
+		BookDir:      filepath.Join(tmp, "books"),
+		PodcastDir:   filepath.Join(tmp, "podcasts"),
+		DataDir:      filepath.Join(tmp, "data"),
+		AdminUser:    "admin",
+		AdminPass:    "admin123",
+	}
+	if err := cfg.EnsureDirs(); err != nil {
+		t.Fatalf("EnsureDirs: %v", err)
+	}
+	key, err := crypto.LoadOrCreateKey(cfg.SecretKeyPath())
+	if err != nil {
+		t.Fatalf("LoadOrCreateKey: %v", err)
+	}
+	store, err := db.Open(cfg.DBPath(), key, cfg)
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	srv := &Server{
+		Cfg:      cfg,
+		DB:       store,
+		Auth:     auth.NewAuthenticator(store, store.SigningKey()),
+		Playback: playback.NewManager(store),
+	}
+	return srv, store, srv.Routes()
+}
+
+func loginAPI(t *testing.T, handler http.Handler, username, password string) (int, string) {
+	t.Helper()
+	body, _ := json.Marshal(map[string]string{"username": username, "password": password})
+	req := httptest.NewRequest(http.MethodPost, "/auth/login", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		return rec.Code, ""
+	}
+	var payload struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode login response: %v", err)
+	}
+	return rec.Code, payload.Token
+}
+
+func TestAuthLoginMeAndChangePassword(t *testing.T) {
+	_, _, h := newTestAPIServer(t)
+
+	// Invalid JSON -> 400
+	badReq := httptest.NewRequest(http.MethodPost, "/auth/login", bytes.NewBufferString("{bad"))
+	badRec := httptest.NewRecorder()
+	h.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for malformed login JSON, got %d", badRec.Code)
+	}
+
+	// Wrong password -> 401
+	if code, _ := loginAPI(t, h, "admin", "wrong"); code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for wrong password, got %d", code)
+	}
+
+	// Valid login -> 200 + token
+	code, tok := loginAPI(t, h, "admin", "admin123")
+	if code != http.StatusOK || tok == "" {
+		t.Fatalf("expected login success, code=%d tok=%q", code, tok)
+	}
+
+	// Unauthenticated /auth/me -> 401
+	meNoAuth := httptest.NewRecorder()
+	h.ServeHTTP(meNoAuth, httptest.NewRequest(http.MethodGet, "/auth/me", nil))
+	if meNoAuth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated /auth/me, got %d", meNoAuth.Code)
+	}
+
+	// Bearer & query token both succeed
+	rBearer := httptest.NewRequest(http.MethodGet, "/auth/me", nil)
+	rBearer.Header.Set("Authorization", "Bearer "+tok)
+	recBearer := httptest.NewRecorder()
+	h.ServeHTTP(recBearer, rBearer)
+	if recBearer.Code != http.StatusOK {
+		t.Fatalf("expected 200 via Bearer, got %d", recBearer.Code)
+	}
+	recQuery := httptest.NewRecorder()
+	h.ServeHTTP(recQuery, httptest.NewRequest(http.MethodGet, "/auth/me?token="+tok, nil))
+	if recQuery.Code != http.StatusOK {
+		t.Fatalf("expected 200 via ?token=, got %d", recQuery.Code)
+	}
+
+	// ChangePassword: too short -> 400, wrong old -> 401, valid -> 200
+	doChange := func(oldP, newP string) int {
+		b, _ := json.Marshal(map[string]string{"oldPassword": oldP, "newPassword": newP})
+		req := httptest.NewRequest(http.MethodPost, "/auth/password", bytes.NewReader(b))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if got := doChange("admin123", "12"); got != http.StatusBadRequest {
+		t.Fatalf("expected 400 for short password, got %d", got)
+	}
+	if got := doChange("wrongold", "newpass9"); got != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for wrong old password, got %d", got)
+	}
+	if got := doChange("admin123", "newpass9"); got != http.StatusOK {
+		t.Fatalf("expected 200 for valid password change, got %d", got)
+	}
+	if code, _ := loginAPI(t, h, "admin", "newpass9"); code != http.StatusOK {
+		t.Fatalf("expected login with new password, got %d", code)
+	}
+}
+
+func TestUnwiredOptionalSubsystemsReturn503(t *testing.T) {
+	_, _, h := newTestAPIServer(t)
+	_, tok := loginAPI(t, h, "admin", "admin123")
+
+	cases := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/podcasts/search?q=test"},
+		{http.MethodPost, "/podcasts"},
+		{http.MethodPost, "/ai/settings/test"},
+		{http.MethodGet, "/books/b1/cover"},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(tc.method, tc.path, bytes.NewBufferString(`{}`))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%s %s: expected 503 when unwired, got %d body=%s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestPodcastEpisodesETagInvalidatedByProgress(t *testing.T) {
+	srv, store, h := newTestAPIServer(t)
+	ctx := context.Background()
+	_, tok := loginAPI(t, h, "admin", "admin123")
+
+	pod := &db.Podcast{ID: "pod-etag", FeedURL: "https://example.com/e.xml", Title: "ETag Pod"}
+	if err := store.UpsertPodcast(ctx, pod); err != nil {
+		t.Fatalf("UpsertPodcast: %v", err)
+	}
+	if _, err := store.UpsertPodcastEpisodes(ctx, pod.ID, []db.PodcastEpisode{
+		{ID: "pep-etag-1", GUID: "g1", Title: "Ep 1", AudioURL: "https://example.com/1.mp3", PublishedAt: time.Now().Unix(), Duration: 300},
+	}); err != nil {
+		t.Fatalf("UpsertPodcastEpisodes: %v", err)
+	}
+
+	// First request returns 200 + ETag
+	r1 := httptest.NewRequest(http.MethodGet, "/podcasts/pod-etag/episodes", nil)
+	r1.Header.Set("Authorization", "Bearer "+tok)
+	rec1 := httptest.NewRecorder()
+	h.ServeHTTP(rec1, r1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec1.Code)
+	}
+	etag1 := rec1.Header().Get("ETag")
+	if etag1 == "" {
+		t.Fatal("expected non-empty ETag")
+	}
+
+	// Same ETag -> 304 empty body
+	r304 := httptest.NewRequest(http.MethodGet, "/podcasts/pod-etag/episodes", nil)
+	r304.Header.Set("Authorization", "Bearer "+tok)
+	r304.Header.Set("If-None-Match", etag1)
+	rec304 := httptest.NewRecorder()
+	h.ServeHTTP(rec304, r304)
+	if rec304.Code != http.StatusNotModified || rec304.Body.Len() != 0 {
+		t.Fatalf("expected 304 empty body, got %d len=%d", rec304.Code, rec304.Body.Len())
+	}
+
+	// Updating podcast progress invalidates the ETag
+	if _, err := srv.Playback.RecordPodcastProgress(ctx, playback.PodcastProgressInput{
+		Username:    "admin",
+		EpisodeID:   "pep-etag-1",
+		PositionSec: 120,
+		DurationSec: 300,
+	}); err != nil {
+		t.Fatalf("RecordPodcastProgress: %v", err)
+	}
+	r2 := httptest.NewRequest(http.MethodGet, "/podcasts/pod-etag/episodes", nil)
+	r2.Header.Set("Authorization", "Bearer "+tok)
+	r2.Header.Set("If-None-Match", etag1)
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, r2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("expected 200 after progress update, got %d", rec2.Code)
+	}
+	if etag2 := rec2.Header().Get("ETag"); etag2 == "" || etag2 == etag1 {
+		t.Fatalf("expected new ETag after progress update, old=%q new=%q", etag1, etag2)
+	}
+}

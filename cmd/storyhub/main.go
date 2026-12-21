@@ -16,6 +16,7 @@ import (
 	"nas-audiobook-hub/internal/abs"
 	"nas-audiobook-hub/internal/ai"
 	"nas-audiobook-hub/internal/api"
+	"nas-audiobook-hub/internal/auth"
 	"nas-audiobook-hub/internal/config"
 	"nas-audiobook-hub/internal/crypto"
 	"nas-audiobook-hub/internal/db"
@@ -141,9 +142,11 @@ func NewRouterWithAll(cfg config.Config, store *db.Store, libMgr *library.Manage
 	if aiMgr == nil {
 		aiMgr = ai.NewManager(cfg, store, context.Background())
 	}
+	authMgr := auth.NewAuthenticator(store, store.SigningKey())
 	pbMgr := playback.NewManager(store)
-	apiSrv := &api.Server{Cfg: cfg, DB: store, Lib: libMgr, Scraper: sc, Media: mediaMgr, Podcast: podMgr, AI: aiMgr, Playback: pbMgr}
+	apiSrv := &api.Server{Cfg: cfg, DB: store, Auth: authMgr, Lib: libMgr, Scraper: sc, Media: mediaMgr, Podcast: podMgr, AI: aiMgr, Playback: pbMgr}
 	absSrv := abs.NewServerWithPodcast(cfg, store, mediaMgr, podMgr)
+	absSrv.Auth = authMgr
 	absSrv.Playback = pbMgr
 
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {

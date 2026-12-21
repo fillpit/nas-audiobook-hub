@@ -3,7 +3,6 @@ package abs
 import (
 	"encoding/json"
 	"net/http"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -85,7 +84,7 @@ func (s *Server) handlePodcastLibraryItems(w http.ResponseWriter, r *http.Reques
 		end = total
 	}
 
-	results := make([]map[string]any, 0, end-start)
+	results := make([]absPodcastLibraryItem, 0, end-start)
 	for _, p := range pods[start:end] {
 		results = append(results, s.buildABSPodcastLibraryItem(p, nil, false))
 	}
@@ -127,29 +126,31 @@ func (s *Server) handlePodcastLibraryPersonalized(w http.ResponseWriter, r *http
 		return p
 	}
 
-	progEntities := make([]map[string]any, 0, len(inProgEps))
+	progEntities := make([]absPodcastLibraryItem, 0, len(inProgEps))
 	for _, ep := range inProgEps {
 		pod := getPodcast(ep.PodcastID)
 		if pod == nil {
 			continue
 		}
 		item := s.buildABSPodcastLibraryItem(*pod, nil, false)
-		item["recentEpisode"] = s.buildABSPodcastEpisode(ep, 0)
+		recent := s.buildABSPodcastEpisode(ep, 0)
+		item.RecentEpisode = &recent
 		progEntities = append(progEntities, item)
 	}
 
-	newestEntities := make([]map[string]any, 0, len(latestEps))
+	newestEntities := make([]absPodcastLibraryItem, 0, len(latestEps))
 	for i, ep := range latestEps {
 		pod := getPodcast(ep.PodcastID)
 		if pod == nil {
 			continue
 		}
 		item := s.buildABSPodcastLibraryItem(*pod, nil, false)
-		item["recentEpisode"] = s.buildABSPodcastEpisode(ep, i)
+		recent := s.buildABSPodcastEpisode(ep, i)
+		item.RecentEpisode = &recent
 		newestEntities = append(newestEntities, item)
 	}
 
-	recentEntities := make([]map[string]any, 0, len(recentPods))
+	recentEntities := make([]absPodcastLibraryItem, 0, len(recentPods))
 	for _, p := range recentPods {
 		recentEntities = append(recentEntities, s.buildABSPodcastLibraryItem(p, nil, false))
 	}
@@ -216,7 +217,7 @@ func (s *Server) handleLibraryRecentEpisodes(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	episodes := make([]map[string]any, 0, len(eps))
+	episodes := make([]absPodcastEpisode, 0, len(eps))
 	for i, ep := range eps {
 		episodes = append(episodes, s.buildABSPodcastEpisode(ep, page*limit+i))
 	}
@@ -285,9 +286,9 @@ func (s *Server) handlePlayPodcastEpisode(w http.ResponseWriter, r *http.Request
 	sessID := sess.ID
 
 	epObj := s.buildABSPodcastEpisode(*ep, 0)
-	audioTracks := []map[string]any{}
-	if track, ok := epObj["audioTrack"].(map[string]any); ok {
-		audioTracks = append(audioTracks, track)
+	audioTracks := []absAudioTrack{}
+	if epObj.AudioTrack != nil {
+		audioTracks = append(audioTracks, *epObj.AudioTrack)
 	}
 
 	dur := float64(ep.Duration)
@@ -295,21 +296,21 @@ func (s *Server) handlePlayPodcastEpisode(w http.ResponseWriter, r *http.Request
 		dur = pr.DurationSec
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"id":            sessID,
-		"userId":        u.ID,
-		"libraryId":     PodcastLibraryID,
-		"libraryItemId": podID,
-		"episodeId":     epID,
-		"mediaType":     "podcast",
-		"displayTitle":  ep.Title,
-		"displayAuthor": pod.Author,
-		"duration":      dur,
-		"currentTime":   currentTime,
-		"playMethod":    0,
-		"audioTracks":   audioTracks,
-		"chapters":      []any{},
-		"libraryItem":   s.buildABSPodcastLibraryItem(*pod, []db.PodcastEpisode{*ep}, true),
+	writeJSON(w, http.StatusOK, absPlaySessionResponse{
+		ID:            sessID,
+		UserID:        u.ID,
+		LibraryID:     PodcastLibraryID,
+		LibraryItemID: podID,
+		EpisodeID:     epID,
+		MediaType:     "podcast",
+		DisplayTitle:  ep.Title,
+		DisplayAuthor: pod.Author,
+		Duration:      dur,
+		CurrentTime:   currentTime,
+		PlayMethod:    0,
+		AudioTracks:   audioTracks,
+		Chapters:      []absChapter{},
+		LibraryItem:   s.buildABSPodcastLibraryItem(*pod, []db.PodcastEpisode{*ep}, true),
 	})
 }
 
@@ -377,10 +378,11 @@ func (s *Server) handlePatchPodcastProgress(w http.ResponseWriter, r *http.Reque
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	payload := buildABSPodcastProgress(*res.Progress)
-	payload["applied"] = res.Applied
-	payload["stale"] = res.Stale
-	writeJSON(w, http.StatusOK, payload)
+	writeJSON(w, http.StatusOK, absProgressPatchResponse{
+		absProgress: buildABSPodcastProgress(*res.Progress),
+		Applied:     res.Applied,
+		Stale:       res.Stale,
+	})
 }
 
 func (s *Server) handleBatchUpdateProgress(w http.ResponseWriter, r *http.Request) {
@@ -417,202 +419,4 @@ func (s *Server) handleBatchUpdateProgress(w http.ResponseWriter, r *http.Reques
 	}
 	s.playbackManager().RecordBatchProgress(r.Context(), u.Username, batch)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-func (s *Server) buildABSPodcastLibraryItem(p db.Podcast, eps []db.PodcastEpisode, expanded bool) map[string]any {
-	genres := []string{}
-	for _, part := range strings.Split(p.Category, ",") {
-		g := strings.TrimSpace(part)
-		if g != "" {
-			genres = append(genres, g)
-		}
-	}
-
-	metadata := map[string]any{
-		"title":       p.Title,
-		"author":      nilIfEmpty(p.Author),
-		"description": nilIfEmpty(p.Description),
-		"releaseDate": nil,
-		"genres":      genres,
-		"feedUrl":     nilIfEmpty(p.FeedURL),
-		"imageUrl":    nilIfEmpty(p.ImageURL),
-		"itunesPageUrl": nil,
-		"itunesId":      nil,
-		"itunesArtistId": nil,
-		"explicit":    p.Explicit,
-		"language":    nilIfEmpty(p.Language),
-		"type":        "episodic",
-	}
-
-	mediaObj := map[string]any{
-		"id":                   "media-" + p.ID,
-		"libraryItemId":        p.ID,
-		"metadata":             metadata,
-		"numEpisodes":          p.EpisodeCount,
-		"size":                 p.TotalSize,
-		"autoDownloadEpisodes": p.AutoDownload,
-		"tags":                 []string{},
-	}
-	if p.CoverArtID != "" {
-		mediaObj["coverPath"] = "/api/items/" + p.ID + "/cover"
-	}
-
-	if expanded {
-		epList := make([]map[string]any, 0, len(eps))
-		for i, ep := range eps {
-			epList = append(epList, s.buildABSPodcastEpisode(ep, i))
-		}
-		mediaObj["episodes"] = epList
-	}
-
-	relPath := p.RelDir
-	fullPath := ""
-	if relPath != "" {
-		fullPath = filepath.Join(s.Cfg.EffectivePodcastDir(), filepath.FromSlash(relPath))
-	}
-
-	return map[string]any{
-		"id":        p.ID,
-		"ino":       p.ID,
-		"libraryId": PodcastLibraryID,
-		"folderId":  "folder-podcasts",
-		"path":      fullPath,
-		"relPath":   relPath,
-		"isFile":    false,
-		"mediaType": "podcast",
-		"media":     mediaObj,
-		"numFiles":  p.DownloadedCount,
-		"size":      p.TotalSize,
-		"addedAt":   p.CreatedAt * 1000,
-		"updatedAt": p.UpdatedAt * 1000,
-	}
-}
-
-func (s *Server) buildABSPodcastEpisode(ep db.PodcastEpisode, idx int) map[string]any {
-	season := ""
-	if ep.Season > 0 {
-		season = strconv.Itoa(ep.Season)
-	}
-	episodeNum := ""
-	if ep.EpisodeNum > 0 {
-		episodeNum = strconv.Itoa(ep.EpisodeNum)
-	}
-	episodeType := ep.EpisodeType
-	if episodeType == "" {
-		episodeType = "full"
-	}
-	desc := ep.DescriptionHTML
-	if strings.TrimSpace(desc) == "" {
-		desc = ep.Summary
-	}
-	pubDate := ""
-	if ep.PublishedAt > 0 {
-		pubDate = time.Unix(ep.PublishedAt, 0).UTC().Format(time.RFC1123Z)
-	}
-	size := ep.Size
-	if size <= 0 {
-		size = ep.EnclosureLength
-	}
-
-	epObj := map[string]any{
-		"libraryItemId": ep.PodcastID,
-		"podcastId":     "media-" + ep.PodcastID,
-		"id":            ep.ID,
-		"index":         idx,
-		"season":        season,
-		"episode":       episodeNum,
-		"episodeType":   episodeType,
-		"title":         ep.Title,
-		"subtitle":      ep.Subtitle,
-		"description":   desc,
-		"enclosure": map[string]any{
-			"url":    ep.AudioURL,
-			"type":   ep.EnclosureType,
-			"length": strconv.FormatInt(ep.EnclosureLength, 10),
-		},
-		"guid":        ep.GUID,
-		"pubDate":     pubDate,
-		"chapters":    []any{},
-		"publishedAt": ep.PublishedAt * 1000,
-		"addedAt":     ep.CreatedAt * 1000,
-		"updatedAt":   ep.UpdatedAt * 1000,
-		"size":        size,
-		"duration":    float64(ep.Duration),
-	}
-
-	if (ep.DownloadStatus == "downloaded" && ep.RelPath != "") || ep.AudioURL != "" {
-		mimeType := ep.ContentType
-		if mimeType == "" {
-			mimeType = ep.EnclosureType
-		}
-		if mimeType == "" {
-			mimeType = "audio/mpeg"
-		}
-		ext := ".mp3"
-		if ep.Suffix != "" {
-			ext = "." + strings.TrimPrefix(ep.Suffix, ".")
-		}
-		filename := ep.FileName
-		if filename == "" {
-			filename = ep.ID + ext
-		}
-		contentURL := "/api/items/" + ep.PodcastID + "/file/" + ep.ID
-
-		fileMeta := map[string]any{
-			"filename": filename,
-			"ext":      ext,
-			"size":     size,
-		}
-		if ep.RelPath != "" {
-			fileMeta["path"] = filepath.Join(s.Cfg.EffectivePodcastDir(), filepath.FromSlash(ep.RelPath))
-			fileMeta["relPath"] = ep.RelPath
-		}
-
-		epObj["audioFile"] = map[string]any{
-			"index":      idx,
-			"ino":        ep.ID,
-			"duration":   float64(ep.Duration),
-			"mimeType":   mimeType,
-			"bitRate":    ep.BitRate * 1000,
-			"channels":   ep.Channels,
-			"sampleRate": ep.SampleRate,
-			"metadata":   fileMeta,
-		}
-		epObj["audioTrack"] = map[string]any{
-			"index":       0,
-			"startOffset": 0.0,
-			"duration":    float64(ep.Duration),
-			"title":       ep.Title,
-			"contentUrl":  contentURL,
-			"mimeType":    mimeType,
-			"metadata": map[string]any{
-				"filename": filename,
-				"ext":      ext,
-				"size":     size,
-			},
-		}
-	}
-
-	return epObj
-}
-
-func buildABSPodcastProgress(p db.PodcastProgress) map[string]any {
-	lastUpdateMs := p.UpdatedAtMs
-	if lastUpdateMs <= 0 {
-		lastUpdateMs = p.UpdatedAt * 1000
-	}
-	return map[string]any{
-		"id":                        p.PodcastID + "-" + p.EpisodeID,
-		"libraryItemId":             p.PodcastID,
-		"episodeId":                 p.EpisodeID,
-		"mediaItemId":               "media-" + p.PodcastID,
-		"mediaItemType":             "podcast",
-		"duration":                  p.DurationSec,
-		"progress":                  p.ProgressRatio,
-		"currentTime":               p.PositionSec,
-		"isFinished":                p.IsFinished,
-		"hideFromContinueListening": false,
-		"lastUpdate":                lastUpdateMs,
-		"startedAt":                 p.LastPlayedAt * 1000,
-	}
 }

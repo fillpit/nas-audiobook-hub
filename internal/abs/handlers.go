@@ -18,6 +18,7 @@ import (
 	"nas-audiobook-hub/internal/auth"
 	"nas-audiobook-hub/internal/config"
 	"nas-audiobook-hub/internal/db"
+	"nas-audiobook-hub/internal/httpx"
 	"nas-audiobook-hub/internal/media"
 	"nas-audiobook-hub/internal/playback"
 	"nas-audiobook-hub/internal/podcast"
@@ -31,12 +32,22 @@ const (
 type Server struct {
 	Cfg      config.Config
 	DB       *db.Store
+	Auth     *auth.Authenticator
 	Media    *media.Manager
 	Podcast  *podcast.Manager
 	Playback *playback.Manager
 
 	playbackOnce     sync.Once
 	fallbackPlayback *playback.Manager
+}
+
+var writeJSON = httpx.WriteJSON
+
+func (s *Server) authenticator() *auth.Authenticator {
+	if s.Auth != nil {
+		return s.Auth
+	}
+	return auth.NewAuthenticator(s.DB, s.DB.SigningKey())
 }
 
 func (s *Server) playbackManager() *playback.Manager {
@@ -57,6 +68,7 @@ func NewServerWithPodcast(cfg config.Config, store *db.Store, mm *media.Manager,
 	return &Server{
 		Cfg:      cfg,
 		DB:       store,
+		Auth:     auth.NewAuthenticator(store, store.SigningKey()),
 		Media:    mm,
 		Podcast:  pm,
 		Playback: playback.NewManager(store),
@@ -119,20 +131,9 @@ func (s *Server) CompatMiddleware(next http.Handler) http.Handler {
 }
 
 func (s *Server) AuthMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		tok := auth.ExtractBearerOrQueryToken(r)
-		username, ok := auth.VerifyToken(s.DB.Key, tok)
-		if !ok {
-			http.Error(w, "Unauthorized", http.StatusUnauthorized)
-			return
-		}
-		user, err := s.DB.GetUserByUsername(r.Context(), username)
-		if err != nil || user == nil {
-			http.Error(w, "Unauthorized", http.StatusUnauthorized)
-			return
-		}
-		next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), user)))
-	})
+	return s.authenticator().Middleware(func(w http.ResponseWriter, _ *http.Request, _ error) {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+	})(next)
 }
 
 func (s *Server) handlePing(w http.ResponseWriter, r *http.Request) {
@@ -157,17 +158,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Bad Request", http.StatusBadRequest)
 		return
 	}
-	user, err := s.DB.GetUserByUsername(r.Context(), strings.TrimSpace(req.Username))
-	if err != nil || user == nil {
+	user, tok, err := s.authenticator().Authenticate(r.Context(), req.Username, req.Password)
+	if err != nil {
 		http.Error(w, "Invalid username or password", http.StatusUnauthorized)
 		return
 	}
-	plainPass, err := s.DB.DecryptUserPassword(user)
-	if err != nil || plainPass != req.Password {
-		http.Error(w, "Invalid username or password", http.StatusUnauthorized)
-		return
-	}
-	tok := auth.SignToken(s.DB.Key, user.Username)
 	writeJSON(w, http.StatusOK, s.buildLoginPayload(r.Context(), user, tok))
 }
 
@@ -204,14 +199,14 @@ func (s *Server) buildLoginPayload(ctx context.Context, u *db.User, tok string) 
 }
 
 func (s *Server) buildABSUser(ctx context.Context, u *db.User, tok string) map[string]any {
-	mediaProgress := make([]map[string]any, 0)
+	mediaProgress := make([]absProgress, 0)
 	if bookProgs, err := s.DB.ListBookProgressByUser(ctx, u.Username); err == nil {
 		for _, item := range bookProgs {
 			b := db.Book{ID: item.BookID, TotalDuration: item.TotalDuration}
 			mediaProgress = append(mediaProgress, buildABSProgress(b, item.Progress))
 		}
 	}
-	bookmarks := make([]map[string]any, 0)
+	bookmarks := make([]absBookmark, 0)
 	if bms, err := s.DB.ListAllBookmarksByUser(ctx, u.Username); err == nil {
 		for _, bm := range bms {
 			bookmarks = append(bookmarks, buildABSBookmark(bm))
@@ -394,7 +389,7 @@ func (s *Server) handleLibraryItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	results := make([]map[string]any, 0, len(books))
+	results := make([]absBookLibraryItem, 0, len(books))
 	for _, b := range books {
 		results = append(results, s.buildABSLibraryItem(b, nil, false))
 	}
@@ -417,11 +412,11 @@ func (s *Server) handleLibraryPersonalized(w http.ResponseWriter, r *http.Reques
 	inProg, _ := s.DB.ListInProgressBooks(r.Context(), u.Username, 12)
 	recent, _, _ := s.DB.ListBooks(r.Context(), db.BookFilter{Limit: 12, Sort: "recent", Username: u.Username, SkipCount: true})
 
-	progEntities := make([]map[string]any, 0, len(inProg))
+	progEntities := make([]absBookLibraryItem, 0, len(inProg))
 	for _, b := range inProg {
 		progEntities = append(progEntities, s.buildABSLibraryItem(b, nil, false))
 	}
-	recentEntities := make([]map[string]any, 0, len(recent))
+	recentEntities := make([]absBookLibraryItem, 0, len(recent))
 	for _, b := range recent {
 		recentEntities = append(recentEntities, s.buildABSLibraryItem(b, nil, false))
 	}
@@ -510,14 +505,12 @@ func (s *Server) handleGetItem(w http.ResponseWriter, r *http.Request) {
 	book, err := s.DB.GetBookByID(r.Context(), id)
 	if err == nil && book != nil {
 		compact := r.URL.Query().Get("compact") == "1"
-		etag := buildBookItemETag(*book, compact)
-		w.Header().Set("ETag", etag)
-		w.Header().Set("Cache-Control", "private, no-cache")
-		if etagMatches(r.Header.Get("If-None-Match"), etag) {
-			w.WriteHeader(http.StatusNotModified)
+		pr, _ := s.DB.GetProgress(r.Context(), u.Username, id)
+		etag := buildBookItemETag(*book, pr, compact)
+		if httpx.CheckNotModified(w, r, etag) {
 			return
 		}
-		if pr, _ := s.DB.GetProgress(r.Context(), u.Username, id); pr != nil {
+		if pr != nil {
 			book.Progress = pr
 		}
 		eps, _, _ := s.DB.ListEpisodes(r.Context(), id, db.EpisodeQuery{Order: "asc"})
@@ -624,45 +617,22 @@ func (s *Server) handlePlayItem(w http.ResponseWriter, r *http.Request) {
 	sess := s.playbackManager().OpenBookSession(u.Username, id, playReq.DeviceInfo.DeviceID)
 	sessID := sess.ID
 
-	audioTracks := make([]map[string]any, 0, len(eps))
-	chapters := make([]map[string]any, 0, len(eps))
-	for i, ep := range eps {
-		audioTracks = append(audioTracks, map[string]any{
-			"index":       i,
-			"startOffset": float64(ep.StartOffset),
-			"duration":    float64(ep.Duration),
-			"title":       ep.Title,
-			"contentUrl":  "/api/items/" + id + "/file/" + ep.ID,
-			"mimeType":    ep.ContentType,
-			"metadata": map[string]any{
-				"filename": ep.FileName,
-				"ext":      "." + ep.Suffix,
-				"size":     ep.Size,
-			},
-		})
-		chapters = append(chapters, map[string]any{
-			"id":        i,
-			"episodeId": ep.ID,
-			"start":     float64(ep.StartOffset),
-			"end":       float64(ep.StartOffset + ep.Duration),
-			"title":     ep.Title,
-		})
-	}
+	audioTracks, chapters := buildBookTracksAndChapters(id, eps, true)
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"id":            sessID,
-		"userId":        u.ID,
-		"libraryId":     DefaultLibraryID,
-		"libraryItemId": id,
-		"mediaType":     "book",
-		"displayTitle":  book.Title,
-		"displayAuthor": book.Author,
-		"duration":      float64(book.TotalDuration),
-		"currentTime":   currentTime,
-		"playMethod":    0,
-		"audioTracks":   audioTracks,
-		"chapters":      chapters,
-		"libraryItem":   s.buildABSLibraryItem(*book, nil, false),
+	writeJSON(w, http.StatusOK, absPlaySessionResponse{
+		ID:            sessID,
+		UserID:        u.ID,
+		LibraryID:     DefaultLibraryID,
+		LibraryItemID: id,
+		MediaType:     "book",
+		DisplayTitle:  book.Title,
+		DisplayAuthor: book.Author,
+		Duration:      float64(book.TotalDuration),
+		CurrentTime:   currentTime,
+		PlayMethod:    0,
+		AudioTracks:   audioTracks,
+		Chapters:      chapters,
+		LibraryItem:   s.buildABSLibraryItem(*book, nil, false),
 	})
 }
 
@@ -717,7 +687,7 @@ func (s *Server) handleCloseSession(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleMeItemsInProgress(w http.ResponseWriter, r *http.Request) {
 	u := auth.UserFromContext(r.Context())
 	books, _ := s.DB.ListInProgressBooks(r.Context(), u.Username, 25)
-	items := make([]map[string]any, 0, len(books))
+	items := make([]any, 0, len(books))
 	for _, b := range books {
 		items = append(items, s.buildABSLibraryItem(b, nil, false))
 	}
@@ -733,7 +703,8 @@ func (s *Server) handleMeItemsInProgress(w http.ResponseWriter, r *http.Request)
 				continue
 			}
 			item := s.buildABSPodcastLibraryItem(pod, nil, false)
-			item["recentEpisode"] = s.buildABSPodcastEpisode(ep, 0)
+			recent := s.buildABSPodcastEpisode(ep, 0)
+			item.RecentEpisode = &recent
 			items = append(items, item)
 		}
 	}
@@ -786,10 +757,11 @@ func (s *Server) handlePatchProgress(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	payload := buildABSProgress(db.Book{ID: id, TotalDuration: res.BookTotalDuration}, res.Progress)
-	payload["applied"] = res.Applied
-	payload["stale"] = res.Stale
-	writeJSON(w, http.StatusOK, payload)
+	writeJSON(w, http.StatusOK, absProgressPatchResponse{
+		absProgress: buildABSProgress(db.Book{ID: id, TotalDuration: res.BookTotalDuration}, res.Progress),
+		Applied:     res.Applied,
+		Stale:       res.Stale,
+	})
 }
 
 func (s *Server) handleCreateBookmark(w http.ResponseWriter, r *http.Request) {
@@ -827,209 +799,15 @@ func (s *Server) handleDeleteBookmark(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-func (s *Server) buildABSLibraryItem(b db.Book, eps []db.Episode, expanded bool) map[string]any {
-	return s.buildABSLibraryItemWithOptions(b, eps, expanded, false)
-}
-
-func (s *Server) buildABSLibraryItemWithOptions(b db.Book, eps []db.Episode, expanded bool, compact bool) map[string]any {
-	authors := []map[string]any{}
-	if strings.TrimSpace(b.Author) != "" {
-		authors = append(authors, map[string]any{
-			"id":   db.StableID("author", b.Author),
-			"name": b.Author,
-		})
+func buildBookItemETag(b db.Book, pr *db.PlaybackProgress, compact bool) string {
+	var progStamp string
+	if pr != nil {
+		progStamp = fmt.Sprintf("%d|%d|%.3f|%t|%d", pr.UpdatedAtMs, pr.UpdatedAt, pr.TotalPositionSec, pr.IsFinished, pr.FinishCount)
 	}
-	narrators := []string{}
-	if strings.TrimSpace(b.Narrator) != "" {
-		narrators = append(narrators, b.Narrator)
-	}
-	genres := []string{}
-	if strings.TrimSpace(b.Genre) != "" {
-		genres = append(genres, b.Genre)
-	}
-	series := []map[string]any{}
-	if strings.TrimSpace(b.Series) != "" {
-		series = append(series, map[string]any{
-			"id":       db.StableID("series", b.Series),
-			"name":     b.Series,
-			"sequence": b.SeriesSeq,
-		})
-	}
-	pubYear := ""
-	if b.Year > 0 {
-		pubYear = strconv.Itoa(b.Year)
-	}
-
-	metadata := map[string]any{
-		"title":          b.Title,
-		"subtitle":       nilIfEmpty(b.Subtitle),
-		"authors":        authors,
-		"narrators":      narrators,
-		"series":         series,
-		"genres":         genres,
-		"publishedYear":  nilIfEmpty(pubYear),
-		"description":    nilIfEmpty(b.Description),
-		"language":       b.Language,
-		"authorName":     b.Author,
-		"narratorName":   b.Narrator,
-		"seriesName":     b.Series,
-	}
-
-	mediaObj := map[string]any{
-		"id":            "media-" + b.ID,
-		"libraryItemId": b.ID,
-		"metadata":      metadata,
-		"duration":      float64(b.TotalDuration),
-		"size":          b.TotalSize,
-		"numTracks":     b.EpisodeCount,
-		"numAudioFiles": b.EpisodeCount,
-		"numChapters":   b.EpisodeCount,
-	}
-	if b.CoverArtID != "" {
-		mediaObj["coverPath"] = "/api/items/" + b.ID + "/cover"
-	}
-
-	if expanded && len(eps) > 0 {
-		var audioFiles []map[string]any
-		if !compact {
-			audioFiles = make([]map[string]any, 0, len(eps))
-		}
-		tracks := make([]map[string]any, 0, len(eps))
-		chapters := make([]map[string]any, 0, len(eps))
-		for i, ep := range eps {
-			if !compact {
-				audioFiles = append(audioFiles, map[string]any{
-					"index":      ep.IndexNum,
-					"ino":        ep.ID,
-					"duration":   float64(ep.Duration),
-					"mimeType":   ep.ContentType,
-					"bitRate":    ep.BitRate * 1000,
-					"channels":   ep.Channels,
-					"sampleRate": ep.SampleRate,
-					"metadata": map[string]any{
-						"filename": ep.FileName,
-						"ext":      "." + ep.Suffix,
-						"path":     filepath.Join(s.Cfg.BookDir, filepath.FromSlash(ep.RelPath)),
-						"relPath":  ep.FileName,
-						"size":     ep.Size,
-					},
-				})
-			}
-			tracks = append(tracks, map[string]any{
-				"index":       i,
-				"startOffset": float64(ep.StartOffset),
-				"duration":    float64(ep.Duration),
-				"title":       ep.Title,
-				"contentUrl":  "/api/items/" + b.ID + "/file/" + ep.ID,
-				"mimeType":    ep.ContentType,
-			})
-			chapters = append(chapters, map[string]any{
-				"id":        i,
-				"episodeId": ep.ID,
-				"start":     float64(ep.StartOffset),
-				"end":       float64(ep.StartOffset + ep.Duration),
-				"title":     ep.Title,
-			})
-		}
-		if !compact {
-			mediaObj["audioFiles"] = audioFiles
-		}
-		mediaObj["tracks"] = tracks
-		mediaObj["chapters"] = chapters
-	}
-
-	item := map[string]any{
-		"id":         b.ID,
-		"ino":        b.ID,
-		"libraryId":  DefaultLibraryID,
-		"folderId":   "folder-audiobooks",
-		"path":       filepath.Join(s.Cfg.BookDir, filepath.FromSlash(b.RelDir)),
-		"relPath":    b.RelDir,
-		"isFile":     false,
-		"mediaType":  "book",
-		"media":      mediaObj,
-		"numFiles":   b.EpisodeCount,
-		"size":       b.TotalSize,
-		"addedAt":    b.CreatedAt * 1000,
-		"updatedAt":  b.UpdatedAt * 1000,
-	}
-	if b.Progress != nil {
-		item["userMediaProgress"] = buildABSProgress(b, *b.Progress)
-	}
-	return item
-}
-
-func buildABSProgress(b db.Book, p db.PlaybackProgress) map[string]any {
-	lastUpdateMs := p.UpdatedAtMs
-	if lastUpdateMs <= 0 {
-		lastUpdateMs = p.UpdatedAt * 1000
-	}
-	return map[string]any{
-		"id":                        "prog-" + b.ID,
-		"libraryItemId":             b.ID,
-		"episodeId":                 nil,
-		"mediaItemId":               "media-" + b.ID,
-		"mediaItemType":             "book",
-		"duration":                  float64(b.TotalDuration),
-		"progress":                  p.ProgressRatio,
-		"currentTime":               p.TotalPositionSec,
-		"isFinished":                p.IsFinished,
-		"finishCount":               p.FinishCount,
-		"hideFromContinueListening": false,
-		"lastUpdate":                lastUpdateMs,
-		"startedAt":                 p.LastPlayedAt * 1000,
-	}
-}
-
-func buildABSBookmark(bm db.Bookmark) map[string]any {
-	return map[string]any{
-		"libraryItemId": bm.BookID,
-		"title":         bm.Title,
-		"time":          bm.TotalPositionSec,
-		"createdAt":     bm.CreatedAt * 1000,
-	}
-}
-
-func nilIfEmpty(s string) any {
-	if strings.TrimSpace(s) == "" {
-		return nil
-	}
-	return s
-}
-
-func buildBookItemETag(b db.Book, compact bool) string {
-	raw := fmt.Sprintf("%s|%d|%d|%d|%d|%s|%s|%s|%s|%s|%t",
+	raw := fmt.Sprintf("%s|%d|%d|%d|%d|%s|%s|%s|%s|%s|%t|%s",
 		b.ID, b.UpdatedAt, b.EpisodeCount, b.TotalDuration, b.TotalSize,
-		b.Title, b.Author, b.Narrator, b.Description, b.CoverArtID, compact,
+		b.Title, b.Author, b.Narrator, b.Description, b.CoverArtID, compact, progStamp,
 	)
 	sum := sha256.Sum256([]byte(raw))
 	return `W/"book-` + hex.EncodeToString(sum[:8]) + `"`
-}
-
-func etagMatches(ifNoneMatchHeader, etag string) bool {
-	if ifNoneMatchHeader == "" || etag == "" {
-		return false
-	}
-	normalize := func(s string) string {
-		trimmed := strings.TrimSpace(s)
-		trimmed = strings.TrimPrefix(trimmed, "W/")
-		return trimmed
-	}
-	target := normalize(etag)
-	for _, part := range strings.Split(ifNoneMatchHeader, ",") {
-		candidate := strings.TrimSpace(part)
-		if candidate == "*" {
-			return true
-		}
-		if normalize(candidate) == target {
-			return true
-		}
-	}
-	return false
-}
-
-func writeJSON(w http.ResponseWriter, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
 }

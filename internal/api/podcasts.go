@@ -14,20 +14,11 @@ import (
 	"github.com/go-chi/chi/v5"
 	"nas-audiobook-hub/internal/auth"
 	"nas-audiobook-hub/internal/db"
+	"nas-audiobook-hub/internal/httpx"
 	"nas-audiobook-hub/internal/media"
 	"nas-audiobook-hub/internal/playback"
 	"nas-audiobook-hub/internal/podcast"
 )
-
-func (s *Server) podcastManager() *podcast.Manager {
-	if s.Podcast != nil {
-		return s.Podcast
-	}
-	s.podcastOnce.Do(func() {
-		s.fallbackPodcast = podcast.NewManager(s.Cfg, s.DB, s.mediaManager(), nil)
-	})
-	return s.fallbackPodcast
-}
 
 func (s *Server) handlePodcastCapabilities(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, podcast.GetCapabilities())
@@ -44,7 +35,10 @@ func (s *Server) handlePodcastSearch(w http.ResponseWriter, r *http.Request) {
 		country = "cn"
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	items, err := s.podcastManager().Search(r.Context(), q, country, limit)
+	if !s.requirePodcast(w) {
+		return
+	}
+	items, err := s.Podcast.Search(r.Context(), q, country, limit)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
@@ -60,7 +54,10 @@ func (s *Server) handlePodcastPreview(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
 		return
 	}
-	preview, err := s.podcastManager().PreviewFeed(r.Context(), req.URL)
+	if !s.requirePodcast(w) {
+		return
+	}
+	preview, err := s.Podcast.PreviewFeed(r.Context(), req.URL)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
@@ -97,7 +94,10 @@ func (s *Server) handleSubscribePodcast(w http.ResponseWriter, r *http.Request) 
 		defaultKeep := defaultInitialUnplayedCount
 		req.InitialUnplayedCount = &defaultKeep
 	}
-	pod, already, err := s.podcastManager().Subscribe(r.Context(), req)
+	if !s.requirePodcast(w) {
+		return
+	}
+	pod, already, err := s.Podcast.Subscribe(r.Context(), req)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
@@ -175,7 +175,10 @@ func (s *Server) handleUpdatePodcast(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeletePodcast(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	deleteFiles := r.URL.Query().Get("deleteFiles") == "true" || r.URL.Query().Get("deleteFiles") == "1"
-	if err := s.podcastManager().Unsubscribe(r.Context(), id, deleteFiles); err != nil {
+	if !s.requirePodcast(w) {
+		return
+	}
+	if err := s.Podcast.Unsubscribe(r.Context(), id, deleteFiles); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
@@ -184,7 +187,10 @@ func (s *Server) handleDeletePodcast(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRefreshPodcast(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	res, err := s.podcastManager().RefreshPodcast(r.Context(), id)
+	if !s.requirePodcast(w) {
+		return
+	}
+	res, err := s.Podcast.RefreshPodcast(r.Context(), id)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "result": res})
 		return
@@ -194,7 +200,10 @@ func (s *Server) handleRefreshPodcast(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRefreshAllPodcasts(w http.ResponseWriter, r *http.Request) {
-	res, err := s.podcastManager().RefreshAll(r.Context())
+	if !s.requirePodcast(w) {
+		return
+	}
+	res, err := s.Podcast.RefreshAll(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "result": res})
 		return
@@ -204,7 +213,10 @@ func (s *Server) handleRefreshAllPodcasts(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handleDownloadAllPodcastEpisodes(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	queued, err := s.podcastManager().EnqueueAllUndownloaded(r.Context(), id)
+	if !s.requirePodcast(w) {
+		return
+	}
+	queued, err := s.Podcast.EnqueueAllUndownloaded(r.Context(), id)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -227,24 +239,6 @@ func buildPodcastEpisodesETag(
 	)
 	sum := sha256.Sum256([]byte(raw))
 	return `W/"pod-eps-` + hex.EncodeToString(sum[:8]) + `"`
-}
-
-func etagMatchesAPI(ifNoneMatchHeader, etag string) bool {
-	if ifNoneMatchHeader == "" || etag == "" {
-		return false
-	}
-	normalize := func(s string) string {
-		trimmed := strings.TrimSpace(s)
-		return strings.TrimPrefix(trimmed, "W/")
-	}
-	target := normalize(etag)
-	for _, part := range strings.Split(ifNoneMatchHeader, ",") {
-		candidate := strings.TrimSpace(part)
-		if candidate == "*" || normalize(candidate) == target {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *Server) handleListPodcastEpisodes(w http.ResponseWriter, r *http.Request) {
@@ -273,10 +267,7 @@ func (s *Server) handleListPodcastEpisodes(w http.ResponseWriter, r *http.Reques
 	if pod, _ := s.DB.GetPodcastByID(r.Context(), id); pod != nil {
 		progCnt, maxProgMs, maxProgSec, _ := s.DB.GetPodcastProgressStamp(r.Context(), u.Username, id)
 		etag := buildPodcastEpisodesETag(pod, progCnt, maxProgMs, maxProgSec, offset, limit, order, queryStr, statusStr, compact)
-		w.Header().Set("ETag", etag)
-		w.Header().Set("Cache-Control", "private, no-cache")
-		if etagMatchesAPI(r.Header.Get("If-None-Match"), etag) {
-			w.WriteHeader(http.StatusNotModified)
+		if httpx.CheckNotModified(w, r, etag) {
 			return
 		}
 	}
@@ -369,7 +360,10 @@ func (s *Server) handleGetPodcastEpisode(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleDownloadPodcastEpisode(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	if err := s.podcastManager().EnqueueEpisode(r.Context(), id); err != nil {
+	if !s.requirePodcast(w) {
+		return
+	}
+	if err := s.Podcast.EnqueueEpisode(r.Context(), id); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
@@ -378,7 +372,10 @@ func (s *Server) handleDownloadPodcastEpisode(w http.ResponseWriter, r *http.Req
 
 func (s *Server) handleDeletePodcastEpisodeFile(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	if err := s.podcastManager().DeleteEpisodeFile(r.Context(), id); err != nil {
+	if !s.requirePodcast(w) {
+		return
+	}
+	if err := s.Podcast.DeleteEpisodeFile(r.Context(), id); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
@@ -412,7 +409,10 @@ func (s *Server) handleUpsertPodcastProgress(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
 		return
 	}
-	res, err := s.playbackManager().RecordPodcastProgress(r.Context(), playback.PodcastProgressInput{
+	if !s.requirePlayback(w) {
+		return
+	}
+	res, err := s.Playback.RecordPodcastProgress(r.Context(), playback.PodcastProgressInput{
 		Username:          u.Username,
 		EpisodeID:         id,
 		PositionSec:       req.PositionSec,
@@ -435,13 +435,16 @@ func (s *Server) handleUpsertPodcastProgress(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) handlePodcastCover(w http.ResponseWriter, r *http.Request) {
+	if !s.requireMedia(w) {
+		return
+	}
 	id := chi.URLParam(r, "id")
 	pod, err := s.DB.GetPodcastByID(r.Context(), id)
 	if err != nil || pod == nil {
 		http.NotFound(w, r)
 		return
 	}
-	s.mediaManager().ServeCover(w, r, media.CoverRequest{
+	s.Media.ServeCover(w, r, media.CoverRequest{
 		Kind:       media.CoverKindPodcast,
 		EntityID:   pod.ID,
 		CoverArtID: pod.CoverArtID,
@@ -450,6 +453,9 @@ func (s *Server) handlePodcastCover(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePodcastEpisodeStream(w http.ResponseWriter, r *http.Request) {
+	if !s.requireMedia(w) {
+		return
+	}
 	id := chi.URLParam(r, "id")
 	ep, err := s.DB.GetPodcastEpisodeByID(r.Context(), id, "")
 	if err != nil || ep == nil {
@@ -458,9 +464,11 @@ func (s *Server) handlePodcastEpisodeStream(w http.ResponseWriter, r *http.Reque
 	}
 	req := media.AudioRequest{
 		Options: media.ParseStreamOptions(r, "mp3"),
-		RemoteFallback: func(w http.ResponseWriter, r *http.Request) {
-			s.podcastManager().ProxyRemoteAudio(w, r, ep)
-		},
+	}
+	if s.Podcast != nil {
+		req.RemoteFallback = func(w http.ResponseWriter, r *http.Request) {
+			s.Podcast.ProxyRemoteAudio(w, r, ep)
+		}
 	}
 	if ep.DownloadStatus == "downloaded" && ep.RelPath != "" {
 		req.Local = media.AudioDescriptor{
@@ -471,11 +479,14 @@ func (s *Server) handlePodcastEpisodeStream(w http.ResponseWriter, r *http.Reque
 			ContentType: ep.ContentType,
 		}
 	}
-	s.mediaManager().ServeAudio(w, r, req)
+	s.Media.ServeAudio(w, r, req)
 }
 
 func (s *Server) handlePodcastDownloadStatus(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.podcastManager().GetDownloadStatus(r.Context()))
+	if !s.requirePodcast(w) {
+		return
+	}
+	writeJSON(w, http.StatusOK, s.Podcast.GetDownloadStatus(r.Context()))
 }
 
 func (s *Server) handleImportOPML(w http.ResponseWriter, r *http.Request) {
@@ -546,7 +557,10 @@ func (s *Server) handleImportOPML(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	res, err := s.podcastManager().ImportOPML(r.Context(), reader, autoDownload, initialCount, username, &initialUnplayed)
+	if !s.requirePodcast(w) {
+		return
+	}
+	res, err := s.Podcast.ImportOPML(r.Context(), reader, autoDownload, initialCount, username, &initialUnplayed)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return

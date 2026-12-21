@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -13,16 +12,6 @@ import (
 	"nas-audiobook-hub/internal/auth"
 	"nas-audiobook-hub/internal/config"
 )
-
-func (s *Server) aiManager() *ai.Manager {
-	if s.AI != nil {
-		return s.AI
-	}
-	s.aiOnce.Do(func() {
-		s.fallbackAI = ai.NewManager(s.Cfg, s.DB, context.Background())
-	})
-	return s.fallbackAI
-}
 
 type AISettingsView struct {
 	Enabled         bool   `json:"enabled"`
@@ -201,7 +190,10 @@ func (s *Server) handleTestAISettings(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
 		return
 	}
-	res := s.aiManager().TestConnection(r.Context(), req.Target, &ai.TestOverride{
+	if !s.requireAI(w) {
+		return
+	}
+	res := s.AI.TestConnection(r.Context(), req.Target, &ai.TestOverride{
 		UseProxy:       req.UseProxy,
 		ASRProvider:    req.ASRProvider,
 		ASRBaseURL:     req.ASRBaseURL,
@@ -233,10 +225,13 @@ func (s *Server) handleGetPodcastEpisodeAI(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	if !s.requireAI(w) {
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"episode":      ep,
 		"ai":           aiRec,
-		"capabilities": s.aiManager().Capabilities(r.Context()),
+		"capabilities": s.AI.Capabilities(r.Context()),
 	})
 }
 
@@ -258,7 +253,10 @@ func (s *Server) handleTranscribePodcastEpisode(w http.ResponseWriter, r *http.R
 	if req.AutoTranslate != nil {
 		autoTrans = *req.AutoTranslate
 	}
-	rec, started, err := s.aiManager().EnqueueTranscribe(r.Context(), id, autoSum, autoTrans, req.Force)
+	if !s.requireAI(w) {
+		return
+	}
+	rec, started, err := s.AI.EnqueueTranscribe(r.Context(), id, autoSum, autoTrans, req.Force)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
@@ -278,7 +276,10 @@ func (s *Server) handleTranslatePodcastEpisode(w http.ResponseWriter, r *http.Re
 	if r.Body != nil {
 		_ = json.NewDecoder(r.Body).Decode(&req)
 	}
-	rec, started, err := s.aiManager().EnqueueTranslate(r.Context(), id, req.TargetLang, req.Force)
+	if !s.requireAI(w) {
+		return
+	}
+	rec, started, err := s.AI.EnqueueTranslate(r.Context(), id, req.TargetLang, req.Force)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
@@ -297,7 +298,10 @@ func (s *Server) handleSummarizePodcastEpisode(w http.ResponseWriter, r *http.Re
 	if r.Body != nil {
 		_ = json.NewDecoder(r.Body).Decode(&req)
 	}
-	rec, started, err := s.aiManager().EnqueueSummarize(r.Context(), id, req.Force)
+	if !s.requireAI(w) {
+		return
+	}
+	rec, started, err := s.AI.EnqueueSummarize(r.Context(), id, req.Force)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
@@ -335,7 +339,10 @@ func (s *Server) handleUpdatePodcastEpisodeSpeakers(w http.ResponseWriter, r *ht
 
 func (s *Server) handleDeletePodcastEpisodeAI(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	if err := s.aiManager().CancelAndDelete(r.Context(), id); err != nil {
+	if !s.requireAI(w) {
+		return
+	}
+	if err := s.AI.CancelAndDelete(r.Context(), id); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}

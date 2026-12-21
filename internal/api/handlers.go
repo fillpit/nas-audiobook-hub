@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -17,6 +16,7 @@ import (
 	"nas-audiobook-hub/internal/auth"
 	"nas-audiobook-hub/internal/config"
 	"nas-audiobook-hub/internal/db"
+	"nas-audiobook-hub/internal/httpx"
 	"nas-audiobook-hub/internal/library"
 	"nas-audiobook-hub/internal/media"
 	"nas-audiobook-hub/internal/playback"
@@ -27,41 +27,55 @@ import (
 type Server struct {
 	Cfg      config.Config
 	DB       *db.Store
+	Auth     *auth.Authenticator
 	Lib      *library.Manager
 	Scraper  *scraper.Coordinator
 	Media    *media.Manager
 	Podcast  *podcast.Manager
 	AI       *ai.Manager
 	Playback *playback.Manager
-
-	mediaOnce        sync.Once
-	fallbackMedia    *media.Manager
-	podcastOnce      sync.Once
-	fallbackPodcast  *podcast.Manager
-	aiOnce           sync.Once
-	fallbackAI       *ai.Manager
-	playbackOnce     sync.Once
-	fallbackPlayback *playback.Manager
 }
 
-func (s *Server) playbackManager() *playback.Manager {
-	if s.Playback != nil {
-		return s.Playback
+var writeJSON = httpx.WriteJSON
+
+func (s *Server) requireAuth(w http.ResponseWriter) bool {
+	if s.Auth == nil {
+		httpx.WriteError(w, http.StatusServiceUnavailable, "认证模块未配置")
+		return false
 	}
-	s.playbackOnce.Do(func() {
-		s.fallbackPlayback = playback.NewManager(s.DB)
-	})
-	return s.fallbackPlayback
+	return true
 }
 
-func (s *Server) mediaManager() *media.Manager {
-	if s.Media != nil {
-		return s.Media
+func (s *Server) requireMedia(w http.ResponseWriter) bool {
+	if s.Media == nil {
+		httpx.WriteError(w, http.StatusServiceUnavailable, "媒体模块未配置")
+		return false
 	}
-	s.mediaOnce.Do(func() {
-		s.fallbackMedia = media.NewManager(s.Cfg)
-	})
-	return s.fallbackMedia
+	return true
+}
+
+func (s *Server) requirePlayback(w http.ResponseWriter) bool {
+	if s.Playback == nil {
+		httpx.WriteError(w, http.StatusServiceUnavailable, "播放同步模块未配置")
+		return false
+	}
+	return true
+}
+
+func (s *Server) requirePodcast(w http.ResponseWriter) bool {
+	if s.Podcast == nil {
+		httpx.WriteError(w, http.StatusServiceUnavailable, "播客模块未配置")
+		return false
+	}
+	return true
+}
+
+func (s *Server) requireAI(w http.ResponseWriter) bool {
+	if s.AI == nil {
+		httpx.WriteError(w, http.StatusServiceUnavailable, "AI 模块未配置")
+		return false
+	}
+	return true
 }
 
 func (s *Server) Routes() http.Handler {
@@ -169,41 +183,33 @@ func (s *Server) Routes() http.Handler {
 
 func (s *Server) AuthMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		tok := auth.ExtractBearerOrQueryToken(r)
-		username, ok := auth.VerifyToken(s.DB.Key, tok)
-		if !ok {
-			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "未登录或登录已过期"})
+		if !s.requireAuth(w) {
 			return
 		}
-		user, err := s.DB.GetUserByUsername(r.Context(), username)
-		if err != nil || user == nil {
-			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "用户不存在"})
-			return
-		}
-		next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), user)))
+		mw := s.Auth.Middleware(func(w http.ResponseWriter, _ *http.Request, err error) {
+			httpx.WriteError(w, http.StatusUnauthorized, err.Error())
+		})
+		mw(next).ServeHTTP(w, r)
 	})
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w) {
+		return
+	}
 	var req struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
+		httpx.WriteError(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	user, err := s.DB.GetUserByUsername(r.Context(), strings.TrimSpace(req.Username))
-	if err != nil || user == nil {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "用户名或密码错误"})
+	user, tok, err := s.Auth.Authenticate(r.Context(), req.Username, req.Password)
+	if err != nil {
+		httpx.WriteError(w, http.StatusUnauthorized, err.Error())
 		return
 	}
-	plainPass, err := s.DB.DecryptUserPassword(user)
-	if err != nil || plainPass != req.Password {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "用户名或密码错误"})
-		return
-	}
-	tok := auth.SignToken(s.DB.Key, user.Username)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"token": tok,
 		"user":  user,
@@ -215,26 +221,27 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w) {
+		return
+	}
 	u := auth.UserFromContext(r.Context())
 	var req struct {
 		OldPassword string `json:"oldPassword"`
 		NewPassword string `json:"newPassword"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
+		httpx.WriteError(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	if len(strings.TrimSpace(req.NewPassword)) < 4 {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "新密码长度至少 4 位"})
-		return
-	}
-	cur, err := s.DB.DecryptUserPassword(u)
-	if err != nil || cur != req.OldPassword {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "原密码错误"})
-		return
-	}
-	if err := s.DB.UpdateUserPassword(r.Context(), u.Username, req.NewPassword); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+	if err := s.Auth.ChangePassword(r.Context(), u, req.OldPassword, req.NewPassword); err != nil {
+		switch {
+		case errors.Is(err, auth.ErrPasswordTooShort):
+			httpx.WriteError(w, http.StatusBadRequest, err.Error())
+		case errors.Is(err, auth.ErrWrongOldPassword), errors.Is(err, auth.ErrUserNotFound):
+			httpx.WriteError(w, http.StatusUnauthorized, err.Error())
+		default:
+			httpx.WriteError(w, http.StatusInternalServerError, err.Error())
+		}
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -366,13 +373,16 @@ func (s *Server) handleListEpisodes(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleBookCover(w http.ResponseWriter, r *http.Request) {
+	if !s.requireMedia(w) {
+		return
+	}
 	id := chi.URLParam(r, "id")
 	book, err := s.DB.GetBookByID(r.Context(), id)
 	if err != nil || book == nil {
 		http.NotFound(w, r)
 		return
 	}
-	s.mediaManager().ServeCover(w, r, media.CoverRequest{
+	s.Media.ServeCover(w, r, media.CoverRequest{
 		Kind:       media.CoverKindBook,
 		EntityID:   book.ID,
 		CoverArtID: book.CoverArtID,
@@ -381,13 +391,16 @@ func (s *Server) handleBookCover(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleEpisodeStream(w http.ResponseWriter, r *http.Request) {
+	if !s.requireMedia(w) {
+		return
+	}
 	id := chi.URLParam(r, "id")
 	ep, err := s.DB.GetEpisodeByID(r.Context(), id)
 	if err != nil || ep == nil {
 		http.NotFound(w, r)
 		return
 	}
-	s.mediaManager().ServeAudio(w, r, media.AudioRequest{
+	s.Media.ServeAudio(w, r, media.AudioRequest{
 		Local: media.AudioDescriptor{
 			AbsPath:     filepath.Join(s.Cfg.BookDir, filepath.FromSlash(ep.RelPath)),
 			Duration:    ep.Duration,
@@ -435,7 +448,10 @@ func (s *Server) handleUpsertProgress(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
 		return
 	}
-	res, err := s.playbackManager().RecordBookProgress(r.Context(), playback.BookProgressInput{
+	if !s.requirePlayback(w) {
+		return
+	}
+	res, err := s.Playback.RecordBookProgress(r.Context(), playback.BookProgressInput{
 		Username:           u.Username,
 		BookID:             id,
 		EpisodeID:          req.EpisodeID,
@@ -469,7 +485,10 @@ func (s *Server) handleRelistenBook(w http.ResponseWriter, r *http.Request) {
 	if r.Body != nil {
 		_ = json.NewDecoder(r.Body).Decode(&req)
 	}
-	pr, err := s.playbackManager().RelistenBook(r.Context(), playback.RelistenInput{
+	if !s.requirePlayback(w) {
+		return
+	}
+	pr, err := s.Playback.RelistenBook(r.Context(), playback.RelistenInput{
 		Username:          u.Username,
 		BookID:            id,
 		DeviceID:          strings.TrimSpace(req.DeviceID),
@@ -510,7 +529,10 @@ func (s *Server) handleUpdatePlayedEpisodes(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
 		return
 	}
-	ids, err := s.playbackManager().UpdatePlayedEpisodes(r.Context(), playback.PlayedEpisodesInput{
+	if !s.requirePlayback(w) {
+		return
+	}
+	ids, err := s.Playback.UpdatePlayedEpisodes(r.Context(), playback.PlayedEpisodesInput{
 		Username:      u.Username,
 		BookID:        id,
 		Action:        req.Action,
@@ -536,15 +558,17 @@ func (s *Server) handleProgressEvents(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Streaming unsupported", http.StatusInternalServerError)
 		return
 	}
+	if !s.requirePlayback(w) {
+		return
+	}
 	u := auth.UserFromContext(r.Context())
-	pb := s.playbackManager()
 
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 
-	ch, cancel := pb.Subscribe(u.Username)
+	ch, cancel := s.Playback.Subscribe(u.Username)
 	defer cancel()
 
 	_, _ = w.Write([]byte(": connected\n\n"))
@@ -1144,10 +1168,4 @@ func (s *Server) handleBrowseDirs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
-}
-
-func writeJSON(w http.ResponseWriter, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
 }

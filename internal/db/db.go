@@ -1,6 +1,7 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha1"
 	"database/sql"
@@ -24,7 +25,7 @@ import (
 type Store struct {
 	DB                  *sql.DB
 	readDB              *sql.DB
-	Key                 []byte
+	key                 []byte
 	defaultDownloadDirs []string
 	defaultTransferMode string
 
@@ -32,6 +33,11 @@ type Store struct {
 	rtSettings *config.RuntimeSettings
 	aiSettings *config.AISettings
 	userCache  map[string]User
+}
+
+// SigningKey returns a defensive copy of the store's secret key for constructing auth.Authenticator.
+func (s *Store) SigningKey() []byte {
+	return bytes.Clone(s.key)
 }
 
 func (s *Store) reader() *sql.DB {
@@ -98,7 +104,7 @@ func Open(dbPath string, secretKey []byte, cfg config.Config) (*Store, error) {
 
 	s := &Store{
 		DB:                  sqlDB,
-		Key:                 secretKey,
+		key:                 bytes.Clone(secretKey),
 		defaultDownloadDirs: cfg.DefaultDownloadDirs(),
 		defaultTransferMode: cfg.DefaultTransferMode(),
 		userCache:           make(map[string]User),
@@ -550,7 +556,7 @@ func (s *Store) ensureDefaults(ctx context.Context, cfg config.Config) error {
 		return err
 	}
 	if userCount == 0 {
-		encPass, err := crypto.Encrypt(s.Key, cfg.AdminPass)
+		encPass, err := crypto.Encrypt(s.key, cfg.AdminPass)
 		if err != nil {
 			return err
 		}
@@ -817,11 +823,11 @@ func (s *Store) GetUserByUsername(ctx context.Context, username string) (*User, 
 }
 
 func (s *Store) DecryptUserPassword(u *User) (string, error) {
-	return crypto.Decrypt(s.Key, u.PasswordEnc)
+	return crypto.Decrypt(s.key, u.PasswordEnc)
 }
 
 func (s *Store) UpdateUserPassword(ctx context.Context, username, newPassword string) error {
-	enc, err := crypto.Encrypt(s.Key, newPassword)
+	enc, err := crypto.Encrypt(s.key, newPassword)
 	if err != nil {
 		return err
 	}

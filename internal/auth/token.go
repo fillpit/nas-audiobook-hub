@@ -17,9 +17,11 @@ type ctxKey string
 
 const ctxUserKey ctxKey = "auth_user"
 
-// SignToken creates an HMAC-SHA256 signed token valid for 30 days.
-func SignToken(secretKey []byte, username string) string {
-	exp := time.Now().Add(30 * 24 * time.Hour).Unix()
+// DefaultTokenTTL is the default lifetime for signed bearer tokens.
+const DefaultTokenTTL = 30 * 24 * time.Hour
+
+func signTokenAt(secretKey []byte, username string, now time.Time, ttl time.Duration) string {
+	exp := now.Add(ttl).Unix()
 	payload := username + "|" + strconv.FormatInt(exp, 10)
 	mac := hmac.New(sha256.New, secretKey)
 	mac.Write([]byte(payload))
@@ -27,8 +29,7 @@ func SignToken(secretKey []byte, username string) string {
 	return base64.RawURLEncoding.EncodeToString([]byte(payload)) + "." + sig
 }
 
-// VerifyToken validates a signed token and returns the username.
-func VerifyToken(secretKey []byte, tok string) (string, bool) {
+func verifyTokenAt(secretKey []byte, tok string, now time.Time) (string, bool) {
 	parts := strings.Split(strings.TrimSpace(tok), ".")
 	if len(parts) != 2 {
 		return "", false
@@ -48,7 +49,7 @@ func VerifyToken(secretKey []byte, tok string) (string, bool) {
 		return "", false
 	}
 	exp, err := strconv.ParseInt(fields[1], 10, 64)
-	if err != nil || time.Now().Unix() > exp {
+	if err != nil || now.Unix() > exp {
 		return "", false
 	}
 	return fields[0], true
