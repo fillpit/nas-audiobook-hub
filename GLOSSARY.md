@@ -13,3 +13,4 @@
 - **Progress Event（跨设备同步事件）**：仅在 `Playback Progress` 实际生效（`applied=true`）或 `Played Episodes` / `Relisten` 变更时，按用户非阻塞扇出给 SSE 订阅端的实时更新事件。
 - **Active Media（当前播放媒体）**：前端播放引擎内部的统一判别联合状态（`book` 或 `podcast`），统一承载当前分集/单集、队列与片头片尾配置。
 - **Sync Conflict（跨设备同步冲突）**：本地处于播放中（`playing=true`）且收到其他设备偏移超过 5s、跨集或完播变更的 `Progress Event` 时产生的冲突提示；暂停态下则静默对齐。
+- **Cover Art（封面图）**：按内容哈希 `coverArtId` 缓存于 `DATA_DIR/covers` 并支持目录回退探测的作品封面；双协议统一仅在命中 `coverArtId` 且请求携带版本参数（`cid` / `v` / `ts` / `updatedAt`）时返回 `immutable` 缓存头，否则返回 `private, no-cache`。

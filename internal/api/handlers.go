@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -368,29 +367,17 @@ func (s *Server) handleListEpisodes(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleBookCover(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	size, _ := strconv.Atoi(r.URL.Query().Get("size"))
 	book, err := s.DB.GetBookByID(r.Context(), id)
 	if err != nil || book == nil {
 		http.NotFound(w, r)
 		return
 	}
-	mm := s.mediaManager()
-	versioned := r.URL.Query().Get("cid") != "" || r.URL.Query().Get("v") != ""
-	if book.CoverArtID != "" {
-		if cp := mm.FindCoverFile(book.CoverArtID); cp != "" {
-			mm.ServeCoverFile(w, r, cp, book.CoverArtID, size, versioned)
-			return
-		}
-	}
-	bookDir := filepath.Join(s.Cfg.BookDir, filepath.FromSlash(book.RelDir))
-	for _, name := range []string{"cover.jpg", "cover.jpeg", "cover.png", "cover.webp", "folder.jpg", "folder.png"} {
-		p := filepath.Join(bookDir, name)
-		if st, stErr := os.Stat(p); stErr == nil && !st.IsDir() {
-			mm.ServeCoverFile(w, r, p, book.ID, size, false)
-			return
-		}
-	}
-	http.NotFound(w, r)
+	s.mediaManager().ServeCover(w, r, media.CoverRequest{
+		Kind:       media.CoverKindBook,
+		EntityID:   book.ID,
+		CoverArtID: book.CoverArtID,
+		RelDir:     book.RelDir,
+	})
 }
 
 func (s *Server) handleEpisodeStream(w http.ResponseWriter, r *http.Request) {
@@ -400,11 +387,16 @@ func (s *Server) handleEpisodeStream(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	absPath := filepath.Join(s.Cfg.BookDir, filepath.FromSlash(ep.RelPath))
-	q := r.URL.Query()
-	maxBitRate, _ := strconv.Atoi(q.Get("maxBitRate"))
-	opts := media.ParseQualityParam(q.Get("quality"), maxBitRate, q.Get("format"), "mp3")
-	s.mediaManager().ServeAudioFile(w, r, absPath, ep, opts)
+	s.mediaManager().ServeAudio(w, r, media.AudioRequest{
+		Local: media.AudioDescriptor{
+			AbsPath:     filepath.Join(s.Cfg.BookDir, filepath.FromSlash(ep.RelPath)),
+			Duration:    ep.Duration,
+			BitRate:     ep.BitRate,
+			Suffix:      ep.Suffix,
+			ContentType: ep.ContentType,
+		},
+		Options: media.ParseStreamOptions(r, "mp3"),
+	})
 }
 
 func (s *Server) handleGetProgress(w http.ResponseWriter, r *http.Request) {

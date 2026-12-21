@@ -13,8 +13,82 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
+
+// CoverKind selects the base directory and fallback filenames for cover resolution.
+type CoverKind string
+
+const (
+	CoverKindBook    CoverKind = "book"
+	CoverKindPodcast CoverKind = "podcast"
+)
+
+// CoverRequest describes a cover image lookup across cached coverArtId and entity directory fallbacks.
+type CoverRequest struct {
+	Kind       CoverKind
+	EntityID   string
+	CoverArtID string
+	RelDir     string
+	Size       int
+}
+
+var (
+	bookCoverFallbacks    = []string{"cover.jpg", "cover.jpeg", "cover.png", "cover.webp", "folder.jpg", "folder.png"}
+	podcastCoverFallbacks = []string{"cover.jpg", "cover.jpeg", "cover.png", "cover.webp", "cover.gif"}
+)
+
+// ParseCoverSize extracts the requested cover pixel size from ?width= or ?size=.
+func ParseCoverSize(r *http.Request) int {
+	q := r.URL.Query()
+	size, _ := strconv.Atoi(q.Get("width"))
+	if size <= 0 {
+		size, _ = strconv.Atoi(q.Get("size"))
+	}
+	return size
+}
+
+// IsVersionedCoverRequest reports whether the request includes a cache-busting version query parameter.
+func IsVersionedCoverRequest(r *http.Request) bool {
+	q := r.URL.Query()
+	return q.Get("cid") != "" || q.Get("v") != "" || q.Get("ts") != "" || q.Get("updatedAt") != ""
+}
+
+// ServeCover resolves a book or podcast cover (cached coverArtId first, then entity folder fallback)
+// and serves it with consistent cache headers across protocols.
+func (m *Manager) ServeCover(w http.ResponseWriter, r *http.Request, req CoverRequest) {
+	size := req.Size
+	if size <= 0 {
+		size = ParseCoverSize(r)
+	}
+	if req.CoverArtID != "" {
+		if cp := m.FindCoverFile(req.CoverArtID); cp != "" {
+			m.ServeCoverFile(w, r, cp, req.CoverArtID, size, IsVersionedCoverRequest(r))
+			return
+		}
+	}
+	if req.RelDir != "" {
+		var baseDir string
+		var candidates []string
+		if req.Kind == CoverKindPodcast {
+			baseDir = m.cfg.EffectivePodcastDir()
+			candidates = podcastCoverFallbacks
+		} else {
+			baseDir = m.cfg.BookDir
+			candidates = bookCoverFallbacks
+		}
+		entityDir := filepath.Join(baseDir, filepath.FromSlash(req.RelDir))
+		for _, name := range candidates {
+			p := filepath.Join(entityDir, name)
+			if st, err := os.Stat(p); err == nil && !st.IsDir() {
+				m.ServeCoverFile(w, r, p, req.EntityID, size, false)
+				return
+			}
+		}
+	}
+	http.NotFound(w, r)
+}
 
 const (
 	coverJpegQuality    = 82
@@ -148,31 +222,6 @@ func (m *Manager) ServeCoverFile(w http.ResponseWriter, r *http.Request, origPat
 	http.ServeFile(w, r, origPath)
 }
 
-// ServeCoverBytes serves embedded cover bytes, resizing and disk-caching JPEG thumbnails when size > 0.
-func (m *Manager) ServeCoverBytes(w http.ResponseWriter, r *http.Request, data []byte, size int) {
-	if len(data) == 0 {
-		http.NotFound(w, r)
-		return
-	}
-
-	cc := coverCacheControl(false)
-	bucket := NormalizeCoverSize(size)
-	if bucket > 0 {
-		sum := sha256.Sum256(data)
-		cacheKey := "cov-" + hex.EncodeToString(sum[:8])
-		thumbPath, err := m.ensureThumbFromBytes(data, cacheKey, bucket)
-		if err == nil && thumbPath != "" {
-			w.Header().Set("Cache-Control", cc)
-			http.ServeFile(w, r, thumbPath)
-			return
-		}
-	}
-
-	w.Header().Set("Content-Type", http.DetectContentType(data))
-	w.Header().Set("Cache-Control", cc)
-	_, _ = w.Write(data)
-}
-
 func (m *Manager) ensureThumbFromFile(origPath string, origInfo os.FileInfo, cacheKey string, bucket int) (string, error) {
 	thumbsDir := m.cfg.CoverThumbsDir()
 	if err := os.MkdirAll(thumbsDir, 0o777); err != nil {
@@ -194,26 +243,6 @@ func (m *Manager) ensureThumbFromFile(origPath string, origInfo os.FileInfo, cac
 			return "", err
 		}
 		return m.buildAndStoreThumb(raw, thumbPath, bucket)
-	})
-}
-
-func (m *Manager) ensureThumbFromBytes(data []byte, cacheKey string, bucket int) (string, error) {
-	thumbsDir := m.cfg.CoverThumbsDir()
-	if err := os.MkdirAll(thumbsDir, 0o777); err != nil {
-		return "", err
-	}
-	safe := sanitizeKey(cacheKey)
-	thumbPath := filepath.Join(thumbsDir, fmt.Sprintf("%s_%d.jpg", safe, bucket))
-
-	if st, err := os.Stat(thumbPath); err == nil && st.Size() > 0 {
-		return thumbPath, nil
-	}
-
-	return m.runSingleflight(fmt.Sprintf("thumb:%s:%d", safe, bucket), func() (string, error) {
-		if st, err := os.Stat(thumbPath); err == nil && st.Size() > 0 {
-			return thumbPath, nil
-		}
-		return m.buildAndStoreThumb(data, thumbPath, bucket)
 	})
 }
 

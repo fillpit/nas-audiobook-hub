@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -540,27 +539,13 @@ func (s *Server) handleGetItem(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleItemCover(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	size, _ := strconv.Atoi(r.URL.Query().Get("width"))
-	if size <= 0 {
-		size, _ = strconv.Atoi(r.URL.Query().Get("size"))
-	}
-	book, err := s.DB.GetBookByID(r.Context(), id)
-	if err == nil && book != nil {
-		if book.CoverArtID != "" {
-			if cp := s.Media.FindCoverFile(book.CoverArtID); cp != "" {
-				s.Media.ServeCoverFile(w, r, cp, book.CoverArtID, size, true)
-				return
-			}
-		}
-		bookDir := filepath.Join(s.Cfg.BookDir, filepath.FromSlash(book.RelDir))
-		for _, name := range []string{"cover.jpg", "cover.jpeg", "cover.png", "cover.webp", "folder.jpg", "folder.png"} {
-			p := filepath.Join(bookDir, name)
-			if st, stErr := os.Stat(p); stErr == nil && !st.IsDir() {
-				s.Media.ServeCoverFile(w, r, p, book.ID, size, false)
-				return
-			}
-		}
-		http.NotFound(w, r)
+	if book, err := s.DB.GetBookByID(r.Context(), id); err == nil && book != nil {
+		s.Media.ServeCover(w, r, media.CoverRequest{
+			Kind:       media.CoverKindBook,
+			EntityID:   book.ID,
+			CoverArtID: book.CoverArtID,
+			RelDir:     book.RelDir,
+		})
 		return
 	}
 	pod, err := s.DB.GetPodcastByID(r.Context(), id)
@@ -568,59 +553,47 @@ func (s *Server) handleItemCover(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if pod.CoverArtID != "" {
-		if cp := s.Media.FindCoverFile(pod.CoverArtID); cp != "" {
-			s.Media.ServeCoverFile(w, r, cp, pod.CoverArtID, size, true)
-			return
-		}
-	}
-	if pod.RelDir != "" {
-		podDir := filepath.Join(s.Cfg.EffectivePodcastDir(), filepath.FromSlash(pod.RelDir))
-		for _, name := range []string{"cover.jpg", "cover.jpeg", "cover.png", "cover.webp", "cover.gif"} {
-			p := filepath.Join(podDir, name)
-			if st, stErr := os.Stat(p); stErr == nil && !st.IsDir() {
-				s.Media.ServeCoverFile(w, r, p, pod.ID, size, false)
-				return
-			}
-		}
-	}
-	http.NotFound(w, r)
+	s.Media.ServeCover(w, r, media.CoverRequest{
+		Kind:       media.CoverKindPodcast,
+		EntityID:   pod.ID,
+		CoverArtID: pod.CoverArtID,
+		RelDir:     pod.RelDir,
+	})
 }
 
 func (s *Server) handleItemFile(w http.ResponseWriter, r *http.Request) {
 	itemID := chi.URLParam(r, "id")
 	ino := chi.URLParam(r, "ino")
-	ep, err := s.DB.GetEpisodeByID(r.Context(), ino)
-	if err == nil && ep != nil && ep.BookID == itemID {
-		absPath := filepath.Join(s.Cfg.BookDir, filepath.FromSlash(ep.RelPath))
-		s.Media.ServeAudioFile(w, r, absPath, ep, media.StreamOptions{})
+	if ep, err := s.DB.GetEpisodeByID(r.Context(), ino); err == nil && ep != nil && ep.BookID == itemID {
+		s.Media.ServeAudio(w, r, media.AudioRequest{
+			Local: media.AudioDescriptor{
+				AbsPath:     filepath.Join(s.Cfg.BookDir, filepath.FromSlash(ep.RelPath)),
+				Duration:    ep.Duration,
+				BitRate:     ep.BitRate,
+				Suffix:      ep.Suffix,
+				ContentType: ep.ContentType,
+			},
+		})
 		return
 	}
 	if pep, pErr := s.DB.GetPodcastEpisodeByID(r.Context(), ino, ""); pErr == nil && pep != nil && pep.PodcastID == itemID {
+		req := media.AudioRequest{}
 		if pep.DownloadStatus == "downloaded" && pep.RelPath != "" {
-			absPath := filepath.Join(s.Cfg.EffectivePodcastDir(), filepath.FromSlash(pep.RelPath))
-			if st, stErr := os.Stat(absPath); stErr == nil && !st.IsDir() && st.Size() > 0 {
-				adapted := &db.Episode{
-					ID:          pep.ID,
-					Title:       pep.Title,
-					FileName:    pep.FileName,
-					RelPath:     pep.RelPath,
-					Duration:    pep.Duration,
-					BitRate:     pep.BitRate,
-					SampleRate:  pep.SampleRate,
-					Channels:    pep.Channels,
-					Size:        pep.Size,
-					Suffix:      pep.Suffix,
-					ContentType: pep.ContentType,
-				}
-				s.Media.ServeAudioFile(w, r, absPath, adapted, media.StreamOptions{})
-				return
+			req.Local = media.AudioDescriptor{
+				AbsPath:     filepath.Join(s.Cfg.EffectivePodcastDir(), filepath.FromSlash(pep.RelPath)),
+				Duration:    pep.Duration,
+				BitRate:     pep.BitRate,
+				Suffix:      pep.Suffix,
+				ContentType: pep.ContentType,
 			}
 		}
 		if s.Podcast != nil && pep.AudioURL != "" {
-			s.Podcast.ProxyRemoteAudio(w, r, pep)
-			return
+			req.RemoteFallback = func(w http.ResponseWriter, r *http.Request) {
+				s.Podcast.ProxyRemoteAudio(w, r, pep)
+			}
 		}
+		s.Media.ServeAudio(w, r, req)
+		return
 	}
 	http.NotFound(w, r)
 }

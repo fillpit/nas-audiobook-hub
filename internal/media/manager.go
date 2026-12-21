@@ -31,6 +31,8 @@ type Manager struct {
 	cfg           config.Config
 	maxCacheBytes int64
 	transcodeSem  chan struct{}
+	transcoder    TranscodeFunc
+	syncEvict     bool
 
 	mu       sync.Mutex
 	inflight map[string]*inflightJob
@@ -39,8 +41,34 @@ type Manager struct {
 	lastEvict time.Time
 }
 
+// Option customizes Manager construction (primarily for deterministic testing).
+type Option func(*Manager)
+
+// WithTranscoder overrides the ffmpeg transcoding implementation.
+func WithTranscoder(fn TranscodeFunc) Option {
+	return func(m *Manager) {
+		m.transcoder = fn
+	}
+}
+
+// WithMaxCacheBytes overrides the transcode cache eviction threshold in bytes.
+func WithMaxCacheBytes(maxBytes int64) Option {
+	return func(m *Manager) {
+		if maxBytes > 0 {
+			m.maxCacheBytes = maxBytes
+		}
+	}
+}
+
+// WithSyncEviction runs cache eviction synchronously instead of spawning a goroutine.
+func WithSyncEviction() Option {
+	return func(m *Manager) {
+		m.syncEvict = true
+	}
+}
+
 // NewManager creates a media Manager configured for the given Config and cleans stale temp files.
-func NewManager(cfg config.Config) *Manager {
+func NewManager(cfg config.Config, opts ...Option) *Manager {
 	maxMB := cfg.TranscodeCacheMaxMB
 	if maxMB <= 0 {
 		maxMB = defaultMaxCacheMB
@@ -56,9 +84,15 @@ func NewManager(cfg config.Config) *Manager {
 		cfg:           cfg,
 		maxCacheBytes: int64(maxMB) * 1024 * 1024,
 		transcodeSem:  make(chan struct{}, workers),
+		transcoder:    defaultFFmpegTranscoder,
 		inflight:      make(map[string]*inflightJob),
 	}
-	go m.cleanStaleTempFiles()
+	for _, opt := range opts {
+		if opt != nil {
+			opt(m)
+		}
+	}
+	m.cleanStaleTempFiles()
 	return m
 }
 
@@ -146,6 +180,10 @@ func (m *Manager) triggerEvictionAsync() {
 	m.lastEvict = time.Now()
 	m.evictMu.Unlock()
 
+	if m.syncEvict {
+		m.evictTranscodeCache()
+		return
+	}
 	go m.evictTranscodeCache()
 }
 

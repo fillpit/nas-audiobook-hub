@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -437,31 +436,17 @@ func (s *Server) handleUpsertPodcastProgress(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) handlePodcastCover(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	size, _ := strconv.Atoi(r.URL.Query().Get("size"))
 	pod, err := s.DB.GetPodcastByID(r.Context(), id)
 	if err != nil || pod == nil {
 		http.NotFound(w, r)
 		return
 	}
-	mm := s.mediaManager()
-	versioned := r.URL.Query().Get("cid") != "" || r.URL.Query().Get("v") != ""
-	if pod.CoverArtID != "" {
-		if cp := mm.FindCoverFile(pod.CoverArtID); cp != "" {
-			mm.ServeCoverFile(w, r, cp, pod.CoverArtID, size, versioned)
-			return
-		}
-	}
-	if pod.RelDir != "" {
-		podDir := filepath.Join(s.Cfg.EffectivePodcastDir(), filepath.FromSlash(pod.RelDir))
-		for _, name := range []string{"cover.jpg", "cover.jpeg", "cover.png", "cover.webp", "cover.gif"} {
-			p := filepath.Join(podDir, name)
-			if st, stErr := os.Stat(p); stErr == nil && !st.IsDir() {
-				mm.ServeCoverFile(w, r, p, pod.ID, size, false)
-				return
-			}
-		}
-	}
-	http.NotFound(w, r)
+	s.mediaManager().ServeCover(w, r, media.CoverRequest{
+		Kind:       media.CoverKindPodcast,
+		EntityID:   pod.ID,
+		CoverArtID: pod.CoverArtID,
+		RelDir:     pod.RelDir,
+	})
 }
 
 func (s *Server) handlePodcastEpisodeStream(w http.ResponseWriter, r *http.Request) {
@@ -471,30 +456,22 @@ func (s *Server) handlePodcastEpisodeStream(w http.ResponseWriter, r *http.Reque
 		http.NotFound(w, r)
 		return
 	}
+	req := media.AudioRequest{
+		Options: media.ParseStreamOptions(r, "mp3"),
+		RemoteFallback: func(w http.ResponseWriter, r *http.Request) {
+			s.podcastManager().ProxyRemoteAudio(w, r, ep)
+		},
+	}
 	if ep.DownloadStatus == "downloaded" && ep.RelPath != "" {
-		absPath := filepath.Join(s.Cfg.EffectivePodcastDir(), filepath.FromSlash(ep.RelPath))
-		if st, stErr := os.Stat(absPath); stErr == nil && !st.IsDir() && st.Size() > 0 {
-			q := r.URL.Query()
-			maxBitRate, _ := strconv.Atoi(q.Get("maxBitRate"))
-			opts := media.ParseQualityParam(q.Get("quality"), maxBitRate, q.Get("format"), "mp3")
-			adapted := &db.Episode{
-				ID:          ep.ID,
-				Title:       ep.Title,
-				FileName:    ep.FileName,
-				RelPath:     ep.RelPath,
-				Duration:    ep.Duration,
-				BitRate:     ep.BitRate,
-				SampleRate:  ep.SampleRate,
-				Channels:    ep.Channels,
-				Size:        ep.Size,
-				Suffix:      ep.Suffix,
-				ContentType: ep.ContentType,
-			}
-			s.mediaManager().ServeAudioFile(w, r, absPath, adapted, opts)
-			return
+		req.Local = media.AudioDescriptor{
+			AbsPath:     filepath.Join(s.Cfg.EffectivePodcastDir(), filepath.FromSlash(ep.RelPath)),
+			Duration:    ep.Duration,
+			BitRate:     ep.BitRate,
+			Suffix:      ep.Suffix,
+			ContentType: ep.ContentType,
 		}
 	}
-	s.podcastManager().ProxyRemoteAudio(w, r, ep)
+	s.mediaManager().ServeAudio(w, r, req)
 }
 
 func (s *Server) handlePodcastDownloadStatus(w http.ResponseWriter, r *http.Request) {
