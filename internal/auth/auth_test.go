@@ -2,9 +2,13 @@ package auth
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -19,7 +23,7 @@ type fakeUserStore struct {
 func newFakeUserStore() *fakeUserStore {
 	return &fakeUserStore{
 		users: map[string]*db.User{
-			"alice": {ID: "u-1", Username: "alice", IsAdmin: true},
+			"alice": {ID: "u-1", Username: "alice", IsAdmin: true, TokenVersion: 1},
 		},
 		pass: map[string]string{
 			"alice": "secret123",
@@ -46,6 +50,9 @@ func (f *fakeUserStore) DecryptUserPassword(u *db.User) (string, error) {
 
 func (f *fakeUserStore) UpdateUserPassword(_ context.Context, username, newPassword string) error {
 	f.pass[username] = newPassword
+	if u, ok := f.users[username]; ok {
+		u.TokenVersion++
+	}
 	return nil
 }
 
@@ -97,7 +104,19 @@ func TestAuthenticateChangePasswordAndMiddleware(t *testing.T) {
 		t.Fatalf("expected ErrInvalidCredentials for missing user, got %v", err)
 	}
 
-	// ChangePassword validation
+	// Legacy 2-segment token (username|exp) must remain compatible for version 1 users.
+	legacyTok := func(username string, exp int64) string {
+		payload := username + "|" + strconv.FormatInt(exp, 10)
+		mac := hmac.New(sha256.New, []byte("test-signing-key"))
+		mac.Write([]byte(payload))
+		sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+		return base64.RawURLEncoding.EncodeToString([]byte(payload)) + "." + sig
+	}(user.Username, time.Now().Add(time.Hour).Unix())
+	if u, ver, ok := a.VerifyTokenWithVersion(legacyTok); !ok || u != "alice" || ver != 1 {
+		t.Fatalf("expected legacy 2-segment token valid with v1, got u=%q ver=%d ok=%v", u, ver, ok)
+	}
+
+	// ChangePassword validation (increments token version -> old tokens must be rejected)
 	if err := a.ChangePassword(ctx, user, "secret123", "  1 "); !errors.Is(err, ErrPasswordTooShort) {
 		t.Fatalf("expected ErrPasswordTooShort, got %v", err)
 	}
@@ -107,11 +126,13 @@ func TestAuthenticateChangePasswordAndMiddleware(t *testing.T) {
 	if err := a.ChangePassword(ctx, user, "secret123", "newpass99"); err != nil {
 		t.Fatalf("ChangePassword failed: %v", err)
 	}
-	if _, _, err := a.Authenticate(ctx, "alice", "newpass99"); err != nil {
+	oldTok := tok
+	user, tok, err = a.Authenticate(ctx, "alice", "newpass99")
+	if err != nil {
 		t.Fatalf("expected login with new password, got %v", err)
 	}
 
-	// Middleware with Bearer header, ?token= query, invalid token, and deleted user
+	// Middleware with Bearer header, ?token= query, stale token, disabled user, invalid token, and deleted user
 	var gotErr error
 	mw := a.Middleware(func(w http.ResponseWriter, _ *http.Request, err error) {
 		gotErr = err
@@ -123,6 +144,15 @@ func TestAuthenticateChangePasswordAndMiddleware(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusOK)
 	}))
+
+	// Old token issued before password change -> 401
+	rOld := httptest.NewRequest(http.MethodGet, "/protected", nil)
+	rOld.Header.Set("Authorization", "Bearer "+oldTok)
+	recOld := httptest.NewRecorder()
+	handler.ServeHTTP(recOld, rOld)
+	if recOld.Code != http.StatusUnauthorized || !errors.Is(gotErr, ErrInvalidToken) {
+		t.Fatalf("expected 401 ErrInvalidToken for stale token, got %d err=%v", recOld.Code, gotErr)
+	}
 
 	// Bearer header
 	r1 := httptest.NewRequest(http.MethodGet, "/protected", nil)
@@ -140,6 +170,20 @@ func TestAuthenticateChangePasswordAndMiddleware(t *testing.T) {
 	if rec2.Code != http.StatusOK {
 		t.Fatalf("expected 200 via ?token=, got %d", rec2.Code)
 	}
+
+	// Disabled user -> login & request both fail with ErrUserDisabled
+	fs.users["alice"].IsDisabled = true
+	if _, _, err := a.Authenticate(ctx, "alice", "newpass99"); !errors.Is(err, ErrUserDisabled) {
+		t.Fatalf("expected ErrUserDisabled on login, got %v", err)
+	}
+	rDis := httptest.NewRequest(http.MethodGet, "/protected", nil)
+	rDis.Header.Set("Authorization", "Bearer "+tok)
+	recDis := httptest.NewRecorder()
+	handler.ServeHTTP(recDis, rDis)
+	if recDis.Code != http.StatusUnauthorized || !errors.Is(gotErr, ErrUserDisabled) {
+		t.Fatalf("expected 401 ErrUserDisabled on middleware, got %d err=%v", recDis.Code, gotErr)
+	}
+	fs.users["alice"].IsDisabled = false
 
 	// Missing token
 	r3 := httptest.NewRequest(http.MethodGet, "/protected", nil)

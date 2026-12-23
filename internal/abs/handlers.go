@@ -154,6 +154,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	user, tok, err := s.Auth.Authenticate(r.Context(), req.Username, req.Password)
 	if err != nil {
+		if errors.Is(err, auth.ErrUserDisabled) {
+			http.Error(w, "User is disabled", http.StatusForbidden)
+			return
+		}
 		http.Error(w, "Invalid username or password", http.StatusUnauthorized)
 		return
 	}
@@ -173,9 +177,15 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) buildLoginPayload(ctx context.Context, u *db.User, tok string) map[string]any {
+	defaultLibID := ""
+	if u.CanAccessAudiobooks() {
+		defaultLibID = DefaultLibraryID
+	} else if u.CanAccessPodcasts() {
+		defaultLibID = PodcastLibraryID
+	}
 	return map[string]any{
 		"user":                 s.buildABSUser(ctx, u, tok),
-		"userDefaultLibraryId": DefaultLibraryID,
+		"userDefaultLibraryId": defaultLibID,
 		"serverSettings": map[string]any{
 			"id":                    "storyhub-server",
 			"version":               "2.17.0",
@@ -193,45 +203,64 @@ func (s *Server) buildLoginPayload(ctx context.Context, u *db.User, tok string) 
 }
 
 func (s *Server) buildABSUser(ctx context.Context, u *db.User, tok string) map[string]any {
+	allowBooks := u.CanAccessAudiobooks()
+	allowPodcasts := u.CanAccessPodcasts()
+
 	mediaProgress := make([]absProgress, 0)
-	if bookProgs, err := s.DB.ListBookProgressByUser(ctx, u.Username); err == nil {
-		for _, item := range bookProgs {
-			b := db.Book{ID: item.BookID, TotalDuration: item.TotalDuration}
-			mediaProgress = append(mediaProgress, buildABSProgress(b, item.Progress))
+	if allowBooks {
+		if bookProgs, err := s.DB.ListBookProgressByUser(ctx, u.Username); err == nil {
+			for _, item := range bookProgs {
+				b := db.Book{ID: item.BookID, TotalDuration: item.TotalDuration}
+				mediaProgress = append(mediaProgress, buildABSProgress(b, item.Progress))
+			}
 		}
 	}
 	bookmarks := make([]absBookmark, 0)
-	if bms, err := s.DB.ListAllBookmarksByUser(ctx, u.Username); err == nil {
-		for _, bm := range bms {
-			bookmarks = append(bookmarks, buildABSBookmark(bm))
+	if allowBooks {
+		if bms, err := s.DB.ListAllBookmarksByUser(ctx, u.Username); err == nil {
+			for _, bm := range bms {
+				bookmarks = append(bookmarks, buildABSBookmark(bm))
+			}
 		}
 	}
-	if podProgs, err := s.DB.ListPodcastProgressByUser(ctx, u.Username); err == nil {
-		for _, pp := range podProgs {
-			mediaProgress = append(mediaProgress, buildABSPodcastProgress(pp))
+	if allowPodcasts {
+		if podProgs, err := s.DB.ListPodcastProgressByUser(ctx, u.Username); err == nil {
+			for _, pp := range podProgs {
+				mediaProgress = append(mediaProgress, buildABSPodcastProgress(pp))
+			}
 		}
 	}
+
+	libsAccessible := make([]string, 0, 2)
+	if allowBooks {
+		libsAccessible = append(libsAccessible, DefaultLibraryID)
+	}
+	if allowPodcasts {
+		libsAccessible = append(libsAccessible, PodcastLibraryID)
+	}
+
 	userType := "user"
 	if u.IsAdmin {
 		userType = "admin"
 	}
 	return map[string]any{
-		"id":            u.ID,
-		"username":      u.Username,
-		"type":          userType,
-		"token":         tok,
-		"isActive":      true,
-		"isLocked":      false,
-		"createdAt":     u.CreatedAt * 1000,
-		"mediaProgress": mediaProgress,
-		"bookmarks":     bookmarks,
+		"id":                  u.ID,
+		"username":            u.Username,
+		"type":                userType,
+		"token":               tok,
+		"isActive":            !u.IsDisabled,
+		"isLocked":            u.IsDisabled,
+		"createdAt":           u.CreatedAt * 1000,
+		"mediaProgress":       mediaProgress,
+		"bookmarks":           bookmarks,
+		"librariesAccessible": libsAccessible,
 		"permissions": map[string]any{
-			"download": true,
-			"update":   u.IsAdmin,
-			"delete":   u.IsAdmin,
-			"upload":   u.IsAdmin,
-			"accessAllLibraries": true,
-			"accessAllTags":      true,
+			"download":              true,
+			"update":                u.IsAdmin,
+			"delete":                u.IsAdmin,
+			"upload":                u.IsAdmin,
+			"accessAllLibraries":    allowBooks && allowPodcasts,
+			"accessAllTags":         true,
 			"accessExplicitContent": true,
 		},
 	}
@@ -264,17 +293,27 @@ func (s *Server) absLibraryObject() map[string]any {
 }
 
 func (s *Server) handleLibraries(w http.ResponseWriter, r *http.Request) {
+	u := auth.UserFromContext(r.Context())
+	libs := make([]map[string]any, 0, 2)
+	if u.CanAccessAudiobooks() {
+		libs = append(libs, s.absLibraryObject())
+	}
+	if u.CanAccessPodcasts() {
+		libs = append(libs, s.absPodcastLibraryObject())
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"libraries": []map[string]any{
-			s.absLibraryObject(),
-			s.absPodcastLibraryObject(),
-		},
+		"libraries": libs,
 	})
 }
 
 func (s *Server) handleGetLibrary(w http.ResponseWriter, r *http.Request) {
+	u := auth.UserFromContext(r.Context())
 	id := chi.URLParam(r, "id")
 	if id == PodcastLibraryID {
+		if !u.CanAccessPodcasts() {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
 		libObj := s.absPodcastLibraryObject()
 		if strings.Contains(r.URL.Query().Get("include"), "filterdata") {
 			pods, _ := s.DB.ListPodcasts(r.Context(), db.PodcastFilter{})
@@ -309,6 +348,10 @@ func (s *Server) handleGetLibrary(w http.ResponseWriter, r *http.Request) {
 	}
 	if id != DefaultLibraryID {
 		http.NotFound(w, r)
+		return
+	}
+	if !u.CanAccessAudiobooks() {
+		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
 
@@ -352,11 +395,19 @@ func (s *Server) handleGetLibrary(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLibraryItems(w http.ResponseWriter, r *http.Request) {
+	u := auth.UserFromContext(r.Context())
 	if chi.URLParam(r, "id") == PodcastLibraryID {
+		if !u.CanAccessPodcasts() {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
 		s.handlePodcastLibraryItems(w, r)
 		return
 	}
-	u := auth.UserFromContext(r.Context())
+	if !u.CanAccessAudiobooks() {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	if limit <= 0 {
@@ -398,11 +449,19 @@ func (s *Server) handleLibraryItems(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLibraryPersonalized(w http.ResponseWriter, r *http.Request) {
+	u := auth.UserFromContext(r.Context())
 	if chi.URLParam(r, "id") == PodcastLibraryID {
+		if !u.CanAccessPodcasts() {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
 		s.handlePodcastLibraryPersonalized(w, r)
 		return
 	}
-	u := auth.UserFromContext(r.Context())
+	if !u.CanAccessAudiobooks() {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
 	inProg, _ := s.DB.ListInProgressBooks(r.Context(), u.Username, 12)
 	recent, _, _ := s.DB.ListBooks(r.Context(), db.BookFilter{Limit: 12, Sort: "recent", Username: u.Username, SkipCount: true})
 
@@ -435,11 +494,19 @@ func (s *Server) handleLibraryPersonalized(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
+	u := auth.UserFromContext(r.Context())
 	if chi.URLParam(r, "id") == PodcastLibraryID {
+		if !u.CanAccessPodcasts() {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
 		s.handlePodcastLibrarySearch(w, r)
 		return
 	}
-	u := auth.UserFromContext(r.Context())
+	if !u.CanAccessAudiobooks() {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 	books, _, _ := s.DB.ListBooks(r.Context(), db.BookFilter{
 		Query:     query,
@@ -463,6 +530,11 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLibraryAuthors(w http.ResponseWriter, r *http.Request) {
+	u := auth.UserFromContext(r.Context())
+	if !u.CanAccessAudiobooks() {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
 	facets, _ := s.DB.ListFacets(r.Context(), "author")
 	authors := make([]map[string]any, 0, len(facets))
 	for _, f := range facets {
@@ -476,6 +548,11 @@ func (s *Server) handleLibraryAuthors(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLibrarySeries(w http.ResponseWriter, r *http.Request) {
+	u := auth.UserFromContext(r.Context())
+	if !u.CanAccessAudiobooks() {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
 	facets, _ := s.DB.ListFacets(r.Context(), "series")
 	series := make([]map[string]any, 0, len(facets))
 	for _, f := range facets {
@@ -498,6 +575,10 @@ func (s *Server) handleGetItem(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	book, err := s.DB.GetBookByID(r.Context(), id)
 	if err == nil && book != nil {
+		if !u.CanAccessAudiobooks() {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
 		compact := r.URL.Query().Get("compact") == "1"
 		pr, _ := s.DB.GetProgress(r.Context(), u.Username, id)
 		etag := buildBookItemETag(*book, pr, compact)
@@ -516,6 +597,10 @@ func (s *Server) handleGetItem(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if !u.CanAccessPodcasts() {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
 	eps, _, _ := s.DB.ListPodcastEpisodes(r.Context(), id, u.Username, db.PodcastEpisodeQuery{
 		Order:     "desc",
 		Limit:     5000,
@@ -525,8 +610,13 @@ func (s *Server) handleGetItem(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleItemCover(w http.ResponseWriter, r *http.Request) {
+	u := auth.UserFromContext(r.Context())
 	id := chi.URLParam(r, "id")
 	if book, err := s.DB.GetBookByID(r.Context(), id); err == nil && book != nil {
+		if !u.CanAccessAudiobooks() {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
 		s.Media.ServeCover(w, r, media.CoverRequest{
 			Kind:       media.CoverKindBook,
 			EntityID:   book.ID,
@@ -540,6 +630,10 @@ func (s *Server) handleItemCover(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if !u.CanAccessPodcasts() {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
 	s.Media.ServeCover(w, r, media.CoverRequest{
 		Kind:       media.CoverKindPodcast,
 		EntityID:   pod.ID,
@@ -549,9 +643,14 @@ func (s *Server) handleItemCover(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleItemFile(w http.ResponseWriter, r *http.Request) {
+	u := auth.UserFromContext(r.Context())
 	itemID := chi.URLParam(r, "id")
 	ino := chi.URLParam(r, "ino")
 	if ep, err := s.DB.GetEpisodeByID(r.Context(), ino); err == nil && ep != nil && ep.BookID == itemID {
+		if !u.CanAccessAudiobooks() {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
 		s.Media.ServeAudio(w, r, media.AudioRequest{
 			Local: media.AudioDescriptor{
 				AbsPath:     filepath.Join(s.Cfg.BookDir, filepath.FromSlash(ep.RelPath)),
@@ -564,6 +663,10 @@ func (s *Server) handleItemFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if pep, pErr := s.DB.GetPodcastEpisodeByID(r.Context(), ino, ""); pErr == nil && pep != nil && pep.PodcastID == itemID {
+		if !u.CanAccessPodcasts() {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
 		req := media.AudioRequest{}
 		if pep.DownloadStatus == "downloaded" && pep.RelPath != "" {
 			req.Local = media.AudioDescriptor{
@@ -587,6 +690,10 @@ func (s *Server) handleItemFile(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePlayItem(w http.ResponseWriter, r *http.Request) {
 	u := auth.UserFromContext(r.Context())
+	if !u.CanAccessAudiobooks() {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
 	id := chi.URLParam(r, "id")
 	book, err := s.DB.GetBookByID(r.Context(), id)
 	if err != nil || book == nil {
@@ -680,26 +787,30 @@ func (s *Server) handleCloseSession(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleMeItemsInProgress(w http.ResponseWriter, r *http.Request) {
 	u := auth.UserFromContext(r.Context())
-	books, _ := s.DB.ListInProgressBooks(r.Context(), u.Username, 25)
-	items := make([]any, 0, len(books))
-	for _, b := range books {
-		items = append(items, s.buildABSLibraryItem(b, nil, false))
-	}
-	if podEps, err := s.DB.ListInProgressPodcastEpisodes(r.Context(), u.Username, 25); err == nil && len(podEps) > 0 {
-		podIDs := make([]string, 0, len(podEps))
-		for _, ep := range podEps {
-			podIDs = append(podIDs, ep.PodcastID)
+	items := make([]any, 0)
+	if u.CanAccessAudiobooks() {
+		books, _ := s.DB.ListInProgressBooks(r.Context(), u.Username, 25)
+		for _, b := range books {
+			items = append(items, s.buildABSLibraryItem(b, nil, false))
 		}
-		podMap, _ := s.DB.GetPodcastsByIDs(r.Context(), podIDs)
-		for _, ep := range podEps {
-			pod, ok := podMap[ep.PodcastID]
-			if !ok {
-				continue
+	}
+	if u.CanAccessPodcasts() {
+		if podEps, err := s.DB.ListInProgressPodcastEpisodes(r.Context(), u.Username, 25); err == nil && len(podEps) > 0 {
+			podIDs := make([]string, 0, len(podEps))
+			for _, ep := range podEps {
+				podIDs = append(podIDs, ep.PodcastID)
 			}
-			item := s.buildABSPodcastLibraryItem(pod, nil, false)
-			recent := s.buildABSPodcastEpisode(ep, 0)
-			item.RecentEpisode = &recent
-			items = append(items, item)
+			podMap, _ := s.DB.GetPodcastsByIDs(r.Context(), podIDs)
+			for _, ep := range podEps {
+				pod, ok := podMap[ep.PodcastID]
+				if !ok {
+					continue
+				}
+				item := s.buildABSPodcastLibraryItem(pod, nil, false)
+				recent := s.buildABSPodcastEpisode(ep, 0)
+				item.RecentEpisode = &recent
+				items = append(items, item)
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"libraryItems": items})
@@ -707,6 +818,10 @@ func (s *Server) handleMeItemsInProgress(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleGetProgress(w http.ResponseWriter, r *http.Request) {
 	u := auth.UserFromContext(r.Context())
+	if !u.CanAccessAudiobooks() {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
 	id := chi.URLParam(r, "id")
 	book, err := s.DB.GetBookByID(r.Context(), id)
 	if err != nil || book == nil {
@@ -723,6 +838,10 @@ func (s *Server) handleGetProgress(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePatchProgress(w http.ResponseWriter, r *http.Request) {
 	u := auth.UserFromContext(r.Context())
+	if !u.CanAccessAudiobooks() {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
 	id := chi.URLParam(r, "id")
 	var req struct {
 		CurrentTime       *float64 `json:"currentTime"`
@@ -760,6 +879,10 @@ func (s *Server) handlePatchProgress(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCreateBookmark(w http.ResponseWriter, r *http.Request) {
 	u := auth.UserFromContext(r.Context())
+	if !u.CanAccessAudiobooks() {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
 	id := chi.URLParam(r, "id")
 	var req struct {
 		Time  float64 `json:"time"`
@@ -784,6 +907,10 @@ func (s *Server) handleCreateBookmark(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteBookmark(w http.ResponseWriter, r *http.Request) {
 	u := auth.UserFromContext(r.Context())
+	if !u.CanAccessAudiobooks() {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
 	id := chi.URLParam(r, "id")
 	tSec, _ := strconv.ParseFloat(chi.URLParam(r, "time"), 64)
 	if err := s.DB.DeleteBookmarkByTime(r.Context(), u.Username, id, tSec); err != nil {

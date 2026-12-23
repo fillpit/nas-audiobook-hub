@@ -27,7 +27,9 @@ import { PodcastCover } from '../../components/PodcastCover'
 import { PodcastSettingsModal } from '../../components/PodcastSettingsModal'
 import { useConditionalPoller } from '../../hooks/useConditionalPoller'
 import { useSyncInvalidation } from '../../hooks/useSyncInvalidation'
+import { useAuthStore } from '../../stores/useAuthStore'
 import { usePlayerStore } from '../../stores/usePlayerStore'
+import { canManagePodcasts } from '../../utils/permissions'
 
 function renderSafeShowNotes(text: string) {
   const urlRe = /(https?:\/\/[^\s<>"']+)/g
@@ -59,6 +61,8 @@ export function PodcastDetailPage({
   onBack: () => void
   onOpenEpisode: (episodeId: string) => void
 }) {
+  const user = useAuthStore((s) => s.user)
+  const allowManage = canManagePodcasts(user)
   const [podcast, setPodcast] = useState<Podcast | null>(null)
   const [episodes, setEpisodes] = useState<PodcastEpisode[]>([])
   const [total, setTotal] = useState(0)
@@ -303,36 +307,38 @@ export function PodcastDetailPage({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <button
-              type="button"
-              disabled={refreshing}
-              onClick={() => void handleRefresh()}
-              className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-              <span>{refreshing ? '刷新中...' : '立即刷新'}</span>
-            </button>
+          {allowManage && (
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <button
+                type="button"
+                disabled={refreshing}
+                onClick={() => void handleRefresh()}
+                className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+                <span>{refreshing ? '刷新中...' : '立即刷新'}</span>
+              </button>
 
-            <button
-              type="button"
-              disabled={queuingAll}
-              onClick={() => void handleDownloadAll()}
-              className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/8 px-3.5 py-2 font-medium text-white hover:bg-white/15 disabled:opacity-50"
-            >
-              {queuingAll ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
-              <span>一键归档全部未下载</span>
-            </button>
+              <button
+                type="button"
+                disabled={queuingAll}
+                onClick={() => void handleDownloadAll()}
+                className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/8 px-3.5 py-2 font-medium text-white hover:bg-white/15 disabled:opacity-50"
+              >
+                {queuingAll ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+                <span>一键归档全部未下载</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setShowSettings(true)}
-              className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2 text-slate-200 hover:bg-white/10"
-            >
-              <Settings className="h-3.5 w-3.5" />
-              <span>节目设置</span>
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={() => setShowSettings(true)}
+                className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2 text-slate-200 hover:bg-white/10"
+              >
+                <Settings className="h-3.5 w-3.5" />
+                <span>节目设置</span>
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -553,7 +559,7 @@ export function PodcastDetailPage({
                       </span>
                     </button>
 
-                    {(ep.downloadStatus === 'none' || ep.downloadStatus === 'failed') && (
+                    {allowManage && (ep.downloadStatus === 'none' || ep.downloadStatus === 'failed') && (
                       <button
                         type="button"
                         onClick={() => void handleDownloadOne(ep.id)}
@@ -565,7 +571,7 @@ export function PodcastDetailPage({
                       </button>
                     )}
 
-                    {ep.downloadStatus === 'downloaded' && (
+                    {allowManage && ep.downloadStatus === 'downloaded' && (
                       <button
                         type="button"
                         onClick={() => void handleDeleteLocalFile(ep.id)}

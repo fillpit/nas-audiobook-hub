@@ -24,6 +24,7 @@ import { BookCover } from '../../components/BookCover'
 import { BookEditModal } from '../../components/BookEditModal'
 import { BookScrapeModal } from '../../components/BookScrapeModal'
 import { useSyncInvalidation } from '../../hooks/useSyncInvalidation'
+import { useAuthStore } from '../../stores/useAuthStore'
 import { usePlayerStore } from '../../stores/usePlayerStore'
 
 const CHUNK_SIZE = 50
@@ -35,6 +36,8 @@ export function BookDetailPage({
   bookId: string
   onBack: () => void
 }) {
+  const user = useAuthStore((s) => s.user)
+  const isAdmin = Boolean(user?.isAdmin)
   const playBookEpisode = usePlayerStore((s) => s.playBookEpisode)
   const resumeBook = usePlayerStore((s) => s.resumeBook)
   const relistenBook = usePlayerStore((s) => s.relistenBook)
@@ -323,64 +326,70 @@ export function BookDetailPage({
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={() => setShowScrape(true)}
-              className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2 text-xs text-slate-200 hover:bg-white/10"
-            >
-              <Sparkles className="h-4 w-4 text-amber-400" />
-              <span>在线刮削</span>
-            </button>
+            {isAdmin && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowScrape(true)}
+                  className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2 text-xs text-slate-200 hover:bg-white/10"
+                >
+                  <Sparkles className="h-4 w-4 text-amber-400" />
+                  <span>在线刮削</span>
+                </button>
 
-            <button
-              type="button"
-              onClick={() => setShowEdit(true)}
-              className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2 text-xs text-slate-200 hover:bg-white/10"
-            >
-              <Edit3 className="h-4 w-4" />
-              <span>编辑信息</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={() => setShowEdit(true)}
+                  className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2 text-xs text-slate-200 hover:bg-white/10"
+                >
+                  <Edit3 className="h-4 w-4" />
+                  <span>编辑信息</span>
+                </button>
+              </>
+            )}
           </div>
         </div>
       </div>
 
       {/* Skip Intro / Outro Preferences */}
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-white/8 bg-[#141923] px-5 py-3.5 text-xs">
-        <div className="flex flex-wrap items-center gap-4">
-          <span className="font-medium text-slate-200">专属跳过片头/片尾：</span>
-          <label className="flex items-center gap-2 text-slate-400">
-            <span>跳过片头</span>
-            <input
-              type="number"
-              min={0}
-              max={600}
-              value={skipIntro}
-              onChange={(e) => setSkipIntro(Number(e.target.value) || 0)}
-              className="w-16 rounded-lg border border-white/10 bg-black/30 px-2 py-1 text-center text-white"
-            />
-            <span>秒</span>
-          </label>
-          <label className="flex items-center gap-2 text-slate-400">
-            <span>跳过片尾</span>
-            <input
-              type="number"
-              min={0}
-              max={600}
-              value={skipOutro}
-              onChange={(e) => setSkipOutro(Number(e.target.value) || 0)}
-              className="w-16 rounded-lg border border-white/10 bg-black/30 px-2 py-1 text-center text-white"
-            />
-            <span>秒</span>
-          </label>
+      {isAdmin && (
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-white/8 bg-[#141923] px-5 py-3.5 text-xs">
+          <div className="flex flex-wrap items-center gap-4">
+            <span className="font-medium text-slate-200">专属跳过片头/片尾：</span>
+            <label className="flex items-center gap-2 text-slate-400">
+              <span>跳过片头</span>
+              <input
+                type="number"
+                min={0}
+                max={600}
+                value={skipIntro}
+                onChange={(e) => setSkipIntro(Number(e.target.value) || 0)}
+                className="w-16 rounded-lg border border-white/10 bg-black/30 px-2 py-1 text-center text-white"
+              />
+              <span>秒</span>
+            </label>
+            <label className="flex items-center gap-2 text-slate-400">
+              <span>跳过片尾</span>
+              <input
+                type="number"
+                min={0}
+                max={600}
+                value={skipOutro}
+                onChange={(e) => setSkipOutro(Number(e.target.value) || 0)}
+                className="w-16 rounded-lg border border-white/10 bg-black/30 px-2 py-1 text-center text-white"
+              />
+              <span>秒</span>
+            </label>
+          </div>
+          <button
+            type="button"
+            onClick={() => void savePrefs()}
+            className="cursor-pointer rounded-lg bg-amber-500/20 px-3 py-1.5 font-medium text-amber-300 hover:bg-amber-500/30"
+          >
+            {prefsSaved ? '已保存并同步' : '保存跳过设置'}
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={() => void savePrefs()}
-          className="cursor-pointer rounded-lg bg-amber-500/20 px-3 py-1.5 font-medium text-amber-300 hover:bg-amber-500/30"
-        >
-          {prefsSaved ? '已保存并同步' : '保存跳过设置'}
-        </button>
-      </div>
+      )}
 
       {/* Bookmarks */}
       {bookmarks.length > 0 && (

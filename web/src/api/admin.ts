@@ -3,12 +3,15 @@ import type {
   Book,
   BookCandidate,
   BrowseDirsResult,
+  CreateUserPayload,
   DownloadDirStatus,
   DownloadPreviewResult,
   DownloadProcessProgress,
   RuntimeSettings,
   ScrapeLog,
   ScraperSourceInfo,
+  UpdateUserPayload,
+  User,
 } from './types'
 
 export const adminApi = {
@@ -111,4 +114,38 @@ export const adminApi = {
 
   browseDirs: (path = '') =>
     request<BrowseDirsResult>(`/fs/dirs${path ? `?path=${encodeURIComponent(path)}` : ''}`),
+
+  listUsers: () => request<{ items: User[] }>('/users'),
+
+  createUser: (payload: CreateUserPayload) =>
+    request<{ user: User }>('/users', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateUser: (id: string, payload: UpdateUserPayload) =>
+    request<{ user: User }>(`/users/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  resetUserPassword: (id: string, newPassword: string) =>
+    request<{ ok: boolean; user: User; token?: string }>(
+      `/users/${encodeURIComponent(id)}/password`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ newPassword }),
+      },
+    ),
+
+  revokeUserTokens: (id: string) =>
+    request<{ ok: boolean; user: User }>(
+      `/users/${encodeURIComponent(id)}/revoke-tokens`,
+      { method: 'POST' },
+    ),
+
+  deleteUser: (id: string) =>
+    request<{ ok: boolean }>(`/users/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
 }

@@ -10,7 +10,9 @@ import (
 type Store interface {
 	ClearProcessedDownloads(ctx context.Context) (int64, error)
 	CreateBookmark(ctx context.Context, bm db.Bookmark) (db.Bookmark, error)
+	CreateUser(ctx context.Context, input db.CreateUserInput) (*db.User, error)
 	DeleteBookmark(ctx context.Context, username, bookmarkID string) error
+	DeleteUser(ctx context.Context, id string) error
 	GetAISettings(ctx context.Context) (config.AISettings, error)
 	GetBookByID(ctx context.Context, id string) (*db.Book, error)
 	GetEpisodeByID(ctx context.Context, id string) (*db.Episode, error)
@@ -22,6 +24,8 @@ type Store interface {
 	GetProgress(ctx context.Context, username, bookID string) (*db.PlaybackProgress, error)
 	GetRuntimeSettings(ctx context.Context) (config.RuntimeSettings, error)
 	GetStats(ctx context.Context, username string) (db.LibraryStats, error)
+	GetUserByID(ctx context.Context, id string) (*db.User, error)
+	GetUserByUsername(ctx context.Context, username string) (*db.User, error)
 	ListBookmarks(ctx context.Context, username, bookID string) ([]db.Bookmark, error)
 	ListBooks(ctx context.Context, f db.BookFilter) ([]db.Book, int, error)
 	ListEpisodes(ctx context.Context, bookID string, q db.EpisodeQuery) ([]db.Episode, int, error)
@@ -32,15 +36,21 @@ type Store interface {
 	ListPlayedEpisodeIDs(ctx context.Context, username, bookID string) ([]string, error)
 	ListPodcastEpisodes(ctx context.Context, podcastID, username string, q db.PodcastEpisodeQuery) ([]db.PodcastEpisode, int, error)
 	ListPodcasts(ctx context.Context, f db.PodcastFilter) ([]db.Podcast, error)
+	ListPublicLoginUsers(ctx context.Context) ([]db.PublicUser, error)
 	ListScrapeLogs(ctx context.Context, limit int) ([]db.ScrapeLog, error)
 	ListTrashedBooks(ctx context.Context) ([]db.Book, error)
+	ListUsers(ctx context.Context) ([]db.User, error)
 	ReorderEpisodes(ctx context.Context, bookID string, orderedIDs []string) error
+	ResetUserPassword(ctx context.Context, id, newPassword string) (*db.User, error)
+	RevokeUserTokens(ctx context.Context, id string) (*db.User, error)
 	SaveAISettings(ctx context.Context, st config.AISettings) error
 	SaveRuntimeSettings(ctx context.Context, st config.RuntimeSettings) error
 	UpdateBookMetadata(ctx context.Context, b db.Book) error
 	UpdateBookPlaybackPrefs(ctx context.Context, bookID string, skipIntroSec, skipOutroSec int) error
 	UpdatePodcastEpisodeAISpeakerNames(ctx context.Context, episodeID string, names map[string]string) error
 	UpdatePodcastSettings(ctx context.Context, id string, autoDownload bool, autoDownloadLimit, retentionCount, skipIntroSec, skipOutroSec int) error
+	UpdateUser(ctx context.Context, id string, patch db.UpdateUserPatch) (*db.User, error)
+	UpdateUserDisplayName(ctx context.Context, id, displayName string) (*db.User, error)
 }
 
 var _ Store = (*db.Store)(nil)

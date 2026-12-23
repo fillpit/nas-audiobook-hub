@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Bot, CheckCircle2, FolderPlus, KeyRound, Loader2, Radio, Save, Sparkles, Trash2, XCircle } from 'lucide-react'
 import {
   api,
+  setToken,
   type AISettingsUpdate,
   type AISettingsView,
   type AITestResult,
@@ -122,10 +123,13 @@ export function AdminSettingsPage() {
   const changePass = async () => {
     setPassMsg('')
     try {
-      await api.changePassword(oldPass, newPass)
+      const res = await api.changePassword(oldPass, newPass)
+      if (res.token) {
+        setToken(res.token)
+      }
       setOldPass('')
       setNewPass('')
-      setPassMsg('密码已更新')
+      setPassMsg('密码已更新（其他设备需重新登录）')
     } catch (e) {
       setPassMsg(e instanceof Error ? e.message : '修改失败')
     }
@@ -385,6 +389,18 @@ export function AdminSettingsPage() {
               className="accent-amber-500"
             />
             <span>开启 Audiobookshelf 兼容接口（支持 Plappa / ShelfPlayer 直连）</span>
+          </label>
+
+          <label className="flex cursor-pointer items-center gap-2 text-slate-200">
+            <input
+              type="checkbox"
+              checked={settings.publicLoginUsersEnabled ?? true}
+              onChange={(e) =>
+                setSettings({ ...settings, publicLoginUsersEnabled: e.target.checked })
+              }
+              className="accent-amber-500"
+            />
+            <span>登录页显示成员头像列表（类 Emby 体验，登录仍需密码；公网暴露建议关闭）</span>
           </label>
         </div>
       </div>

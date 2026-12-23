@@ -8,6 +8,8 @@ interface AuthState {
   checked: boolean
   init: () => Promise<void>
   checkAuth: () => Promise<void>
+  refreshUser: () => Promise<void>
+  setUser: (user: User | null) => void
   login: (username: string, password: string) => Promise<void>
   logout: () => void
 }
@@ -34,6 +36,15 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   checkAuth: async () => get().init(),
+
+  refreshUser: async () => {
+    const tok = getToken()
+    if (!tok) return
+    const res = await api.me()
+    set({ user: res.user, checked: true })
+  },
+
+  setUser: (user: User | null) => set({ user }),
 
   login: async (username: string, password: string) => {
     const res = await api.login(username, password)

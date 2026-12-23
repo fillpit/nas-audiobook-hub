@@ -1,11 +1,74 @@
 package db
 
+type UserPolicy struct {
+	AllowAudiobooks    bool `json:"allowAudiobooks"`
+	AllowPodcasts      bool `json:"allowPodcasts"`
+	AllowManagePodcast bool `json:"allowManagePodcast"`
+	AllowAI            bool `json:"allowAI"`
+	HideFromLogin      bool `json:"hideFromLogin"`
+}
+
+// DefaultUserPolicy returns the default permission policy for an admin or regular user.
+func DefaultUserPolicy(isAdmin bool) UserPolicy {
+	if isAdmin {
+		return UserPolicy{
+			AllowAudiobooks:    true,
+			AllowPodcasts:      true,
+			AllowManagePodcast: true,
+			AllowAI:            true,
+			HideFromLogin:      false,
+		}
+	}
+	return UserPolicy{
+		AllowAudiobooks:    true,
+		AllowPodcasts:      true,
+		AllowManagePodcast: false,
+		AllowAI:            false,
+		HideFromLogin:      false,
+	}
+}
+
 type User struct {
+	ID           string     `json:"id"`
+	Username     string     `json:"username"`
+	DisplayName  string     `json:"displayName"`
+	PasswordEnc  string     `json:"-"`
+	IsAdmin      bool       `json:"isAdmin"`
+	IsDisabled   bool       `json:"isDisabled"`
+	Policy       UserPolicy `json:"policy"`
+	TokenVersion int        `json:"-"`
+	LastLoginAt  int64      `json:"lastLoginAt"`
+	LastActiveAt int64      `json:"lastActiveAt"`
+	CreatedAt    int64      `json:"createdAt"`
+	UpdatedAt    int64      `json:"updatedAt"`
+}
+
+// CanAccessAudiobooks reports whether the user may browse and listen to audiobooks.
+func (u *User) CanAccessAudiobooks() bool {
+	return u != nil && (u.IsAdmin || u.Policy.AllowAudiobooks)
+}
+
+// CanAccessPodcasts reports whether the user may browse and listen to podcasts.
+func (u *User) CanAccessPodcasts() bool {
+	return u != nil && (u.IsAdmin || u.Policy.AllowPodcasts)
+}
+
+// CanManagePodcasts reports whether the user may subscribe, refresh, download, or delete podcast files.
+func (u *User) CanManagePodcasts() bool {
+	return u != nil && (u.IsAdmin || (u.Policy.AllowPodcasts && u.Policy.AllowManagePodcast))
+}
+
+// CanUseAI reports whether the user may trigger podcast AI transcription, translation, summarization, or speaker edits.
+func (u *User) CanUseAI() bool {
+	return u != nil && (u.IsAdmin || (u.Policy.AllowPodcasts && u.Policy.AllowAI))
+}
+
+// PublicUser exposes minimal non-sensitive profile data for the optional Emby-style login picker.
+type PublicUser struct {
 	ID          string `json:"id"`
 	Username    string `json:"username"`
-	PasswordEnc string `json:"-"`
+	DisplayName string `json:"displayName"`
 	IsAdmin     bool   `json:"isAdmin"`
-	CreatedAt   int64  `json:"createdAt"`
 }
 
 type Book struct {

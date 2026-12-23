@@ -227,3 +227,86 @@ func TestABSPlayAndItemTracksChaptersParity(t *testing.T) {
 		t.Fatalf("chapter episodeId mismatch: item=%v play=%v", itemChapters[1], playChapters[1])
 	}
 }
+
+func TestABSMultiUserPolicyAndDisabledUser(t *testing.T) {
+	_, store, h := newTestABSServer(t)
+	ctx := context.Background()
+
+	if err := store.UpsertBookWithEpisodes(ctx, db.Book{
+		ID: "bk-abs-mu", Title: "ABS MU Book", RelDir: "bk-abs-mu", Status: "active",
+	}, []db.Episode{
+		{ID: "ep-abs-mu", Title: "Ch 1", FileName: "01.mp3", RelPath: "bk-abs-mu/01.mp3", Duration: 100, Suffix: "mp3", ContentType: "audio/mpeg"},
+	}); err != nil {
+		t.Fatalf("UpsertBookWithEpisodes: %v", err)
+	}
+	pod := &db.Podcast{ID: "pod-abs-mu", FeedURL: "https://example.com/abs-mu.xml", Title: "ABS MU Pod"}
+	if err := store.UpsertPodcast(ctx, pod); err != nil {
+		t.Fatalf("UpsertPodcast: %v", err)
+	}
+
+	// Create books-only user
+	booksOnlyPolicy := db.UserPolicy{AllowAudiobooks: true, AllowPodcasts: false}
+	if _, err := store.CreateUser(ctx, db.CreateUserInput{
+		Username: "reader",
+		Password: "secret",
+		IsAdmin:  false,
+		Policy:   &booksOnlyPolicy,
+	}); err != nil {
+		t.Fatalf("CreateUser reader: %v", err)
+	}
+
+	code, tok := loginABS(t, h, "reader", "secret")
+	if code != http.StatusOK || tok == "" {
+		t.Fatalf("reader login failed: %d", code)
+	}
+
+	// GET /api/libraries returns only audiobook library
+	reqLibs := httptest.NewRequest(http.MethodGet, "/api/libraries", nil)
+	reqLibs.Header.Set("Authorization", "Bearer "+tok)
+	recLibs := httptest.NewRecorder()
+	h.ServeHTTP(recLibs, reqLibs)
+	if recLibs.Code != http.StatusOK {
+		t.Fatalf("libraries status=%d", recLibs.Code)
+	}
+	var libsResp struct {
+		Libraries []struct {
+			ID string `json:"id"`
+		} `json:"libraries"`
+	}
+	_ = json.Unmarshal(recLibs.Body.Bytes(), &libsResp)
+	if len(libsResp.Libraries) != 1 || libsResp.Libraries[0].ID != DefaultLibraryID {
+		t.Fatalf("expected only audiobook library, got %+v", libsResp.Libraries)
+	}
+
+	// Accessing podcast library & item returns 403
+	for _, path := range []string{
+		"/api/libraries/" + PodcastLibraryID,
+		"/api/libraries/" + PodcastLibraryID + "/items",
+		"/api/items/pod-abs-mu",
+	} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s expected 403, got %d", path, rec.Code)
+		}
+	}
+
+	// Disable reader -> login returns 403, existing token returns 401
+	reader, _ := store.GetUserByUsername(ctx, "reader")
+	dis := true
+	if _, err := store.UpdateUser(ctx, reader.ID, db.UpdateUserPatch{IsDisabled: &dis}); err != nil {
+		t.Fatalf("disable reader: %v", err)
+	}
+	if code, _ := loginABS(t, h, "reader", "secret"); code != http.StatusForbidden {
+		t.Fatalf("disabled login expected 403, got %d", code)
+	}
+	reqMe := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	reqMe.Header.Set("Authorization", "Bearer "+tok)
+	recMe := httptest.NewRecorder()
+	h.ServeHTTP(recMe, reqMe)
+	if recMe.Code != http.StatusUnauthorized {
+		t.Fatalf("disabled /api/me expected 401, got %d", recMe.Code)
+	}
+}

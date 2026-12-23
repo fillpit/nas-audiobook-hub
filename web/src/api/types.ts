@@ -1,8 +1,45 @@
+export interface UserPolicy {
+  allowAudiobooks: boolean
+  allowPodcasts: boolean
+  allowManagePodcast: boolean
+  allowAI: boolean
+  hideFromLogin: boolean
+}
+
+export interface PublicUser {
+  id: string
+  username: string
+  displayName: string
+  isAdmin: boolean
+}
+
 export interface User {
   id: string
   username: string
+  displayName?: string
   isAdmin: boolean
+  isDisabled?: boolean
+  policy?: UserPolicy
+  lastLoginAt?: number
+  lastActiveAt?: number
   createdAt: number
+  updatedAt?: number
+}
+
+export interface CreateUserPayload {
+  username: string
+  displayName?: string
+  password: string
+  isAdmin: boolean
+  isDisabled?: boolean
+  policy?: UserPolicy
+}
+
+export interface UpdateUserPayload {
+  displayName?: string
+  isAdmin?: boolean
+  isDisabled?: boolean
+  policy?: UserPolicy
 }
 
 export interface PlaybackProgress {
@@ -225,6 +262,7 @@ export interface RuntimeSettings {
   downloadDirs: string[]
   transferMode: 'move' | 'copy'
   absCompatEnabled: boolean
+  publicLoginUsersEnabled?: boolean
   pauseUnmatchedScrape: boolean
   scraperSources: string[]
   podcastAutoRefreshEnabled: boolean

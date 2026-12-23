@@ -2,14 +2,11 @@ package db
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 
 	"nas-audiobook-hub/internal/config"
-	"nas-audiobook-hub/internal/crypto"
 )
 
 func cloneRuntimeSettings(st config.RuntimeSettings) config.RuntimeSettings {
@@ -66,6 +63,8 @@ func (s *Store) GetRuntimeSettings(ctx context.Context) (config.RuntimeSettings,
 			}
 		case "abs_compat_enabled":
 			res.AbsCompatEnabled = config.ParseBool(v, res.AbsCompatEnabled)
+		case "public_login_users_enabled":
+			res.PublicLoginUsersEnabled = config.ParseBool(v, res.PublicLoginUsersEnabled)
 		case "pause_unmatched_scrape":
 			res.PauseUnmatchedScrape = config.ParseBool(v, res.PauseUnmatchedScrape)
 		case "download_dirs":
@@ -144,6 +143,7 @@ func (s *Store) SaveRuntimeSettings(ctx context.Context, st config.RuntimeSettin
 		"dir_settle_sec":                   fmt.Sprintf("%d", maxInt(0, st.DirSettleSec)),
 		"trash_retention_days":             fmt.Sprintf("%d", maxInt(0, st.TrashRetentionDays)),
 		"abs_compat_enabled":               fmt.Sprintf("%v", st.AbsCompatEnabled),
+		"public_login_users_enabled":       fmt.Sprintf("%v", st.PublicLoginUsersEnabled),
 		"pause_unmatched_scrape":           fmt.Sprintf("%v", st.PauseUnmatchedScrape),
 		"podcast_auto_refresh_enabled":     fmt.Sprintf("%v", st.PodcastAutoRefreshEnabled),
 		"podcast_refresh_interval_min":     fmt.Sprintf("%d", refreshMin),
@@ -192,55 +192,6 @@ func (s *Store) SaveRuntimeSettings(ctx context.Context, st config.RuntimeSettin
 	}
 	s.cacheMu.Lock()
 	s.rtSettings = nil
-	s.cacheMu.Unlock()
-	return nil
-}
-
-func (s *Store) GetUserByUsername(ctx context.Context, username string) (*User, error) {
-	s.cacheMu.RLock()
-	if u, ok := s.userCache[username]; ok {
-		s.cacheMu.RUnlock()
-		uCopy := u
-		return &uCopy, nil
-	}
-	s.cacheMu.RUnlock()
-
-	var u User
-	var isAdmin int
-	err := s.reader().QueryRowContext(ctx,
-		`SELECT id, username, password_enc, is_admin, created_at FROM users WHERE username = ?`, username,
-	).Scan(&u.ID, &u.Username, &u.PasswordEnc, &isAdmin, &u.CreatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	u.IsAdmin = isAdmin == 1
-	s.cacheMu.Lock()
-	if s.userCache == nil {
-		s.userCache = make(map[string]User)
-	}
-	s.userCache[username] = u
-	s.cacheMu.Unlock()
-	uCopy := u
-	return &uCopy, nil
-}
-
-func (s *Store) DecryptUserPassword(u *User) (string, error) {
-	return crypto.Decrypt(s.key, u.PasswordEnc)
-}
-
-func (s *Store) UpdateUserPassword(ctx context.Context, username, newPassword string) error {
-	enc, err := crypto.Encrypt(s.key, newPassword)
-	if err != nil {
-		return err
-	}
-	if _, err := s.writer.ExecContext(ctx, `UPDATE users SET password_enc = ? WHERE username = ?`, enc, username); err != nil {
-		return err
-	}
-	s.cacheMu.Lock()
-	delete(s.userCache, username)
 	s.cacheMu.Unlock()
 	return nil
 }

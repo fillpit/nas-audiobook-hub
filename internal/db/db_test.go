@@ -1004,3 +1004,111 @@ func TestPodcastEpisodeCompactSQLProjection(t *testing.T) {
 		t.Fatalf("expected compact ListLatestPodcastEpisodes empty summary/html, got %+v err=%v", compactLatest, err)
 	}
 }
+
+func TestUserCRUDAndLifecycle(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	// Invalid username (contains '|', too short)
+	if _, err := st.CreateUser(ctx, CreateUserInput{Username: "a|b", Password: "secret"}); err != ErrInvalidUsername {
+		t.Fatalf("expected ErrInvalidUsername for pipe char, got %v", err)
+	}
+	if _, err := st.CreateUser(ctx, CreateUserInput{Username: "x", Password: "secret"}); err != ErrInvalidUsername {
+		t.Fatalf("expected ErrInvalidUsername for short name, got %v", err)
+	}
+
+	// Case-insensitive duplicate with default admin
+	if _, err := st.CreateUser(ctx, CreateUserInput{Username: "ADMIN", Password: "secret"}); err != ErrUserExists {
+		t.Fatalf("expected ErrUserExists for case-insensitive duplicate, got %v", err)
+	}
+
+	// Create normal user hidden from login
+	pHidden := UserPolicy{AllowAudiobooks: true, AllowPodcasts: false, HideFromLogin: true}
+	bob, err := st.CreateUser(ctx, CreateUserInput{
+		Username:    "bob",
+		DisplayName: "Bob",
+		Password:    "bob123",
+		IsAdmin:     false,
+		Policy:      &pHidden,
+	})
+	if err != nil {
+		t.Fatalf("CreateUser bob: %v", err)
+	}
+
+	// ListPublicLoginUsers excludes hidden & disabled users
+	pub, err := st.ListPublicLoginUsers(ctx)
+	if err != nil || len(pub) != 1 || pub[0].Username != "admin" {
+		t.Fatalf("expected only admin in public users, got %+v err=%v", pub, err)
+	}
+
+	// Cannot delete/disable/demote the last active admin
+	admin, err := st.GetUserByUsername(ctx, "admin")
+	if err != nil || admin == nil {
+		t.Fatalf("GetUserByUsername admin: %v", err)
+	}
+	f, tr := false, true
+	if _, err := st.UpdateUser(ctx, admin.ID, UpdateUserPatch{IsAdmin: &f}); err != ErrLastActiveAdmin {
+		t.Fatalf("expected ErrLastActiveAdmin on demote, got %v", err)
+	}
+	if _, err := st.UpdateUser(ctx, admin.ID, UpdateUserPatch{IsDisabled: &tr}); err != ErrLastActiveAdmin {
+		t.Fatalf("expected ErrLastActiveAdmin on disable, got %v", err)
+	}
+	if err := st.DeleteUser(ctx, admin.ID); err != ErrLastActiveAdmin {
+		t.Fatalf("expected ErrLastActiveAdmin on delete, got %v", err)
+	}
+
+	// Disable increments token version
+	prevVer := bob.TokenVersion
+	bobDis, err := st.UpdateUser(ctx, bob.ID, UpdateUserPatch{IsDisabled: &tr})
+	if err != nil || !bobDis.IsDisabled || bobDis.TokenVersion <= prevVer {
+		t.Fatalf("expected disabled bob with bumped tokenVersion, got %+v err=%v", bobDis, err)
+	}
+
+	// Reset password & revoke tokens both increment token version
+	bobReset, err := st.ResetUserPassword(ctx, bob.ID, "newbob")
+	if err != nil || bobReset.TokenVersion <= bobDis.TokenVersion {
+		t.Fatalf("expected bumped tokenVersion on reset, got %+v err=%v", bobReset, err)
+	}
+	bobRev, err := st.RevokeUserTokens(ctx, bob.ID)
+	if err != nil || bobRev.TokenVersion <= bobReset.TokenVersion {
+		t.Fatalf("expected bumped tokenVersion on revoke, got %+v err=%v", bobRev, err)
+	}
+
+	// Seed progress & bookmark for bob and ensure DeleteUser cleans them up
+	if err := st.UpsertBookWithEpisodes(ctx, Book{
+		ID: "bk-del-u", Title: "Del Book", RelDir: "bk-del-u", Status: "active",
+	}, []Episode{
+		{ID: "ep-del-u", Title: "Ch 1", FileName: "01.mp3", RelPath: "bk-del-u/01.mp3", Duration: 100, Suffix: "mp3", ContentType: "audio/mpeg"},
+	}); err != nil {
+		t.Fatalf("UpsertBookWithEpisodes: %v", err)
+	}
+	if err := st.SaveBookProgress(ctx, PlaybackProgress{
+		Username: "bob", BookID: "bk-del-u", CurrentEpisodeID: "ep-del-u", EpisodePositionSec: 20, TotalPositionSec: 20,
+	}); err != nil {
+		t.Fatalf("SaveBookProgress: %v", err)
+	}
+	if _, err := st.CreateBookmark(ctx, Bookmark{
+		Username: "bob", BookID: "bk-del-u", EpisodeID: "ep-del-u", PositionSec: 15, Title: "BM",
+	}); err != nil {
+		t.Fatalf("CreateBookmark: %v", err)
+	}
+	if _, err := st.SetEpisodesPlayed(ctx, "bob", "bk-del-u", []string{"ep-del-u"}, true); err != nil {
+		t.Fatalf("SetEpisodesPlayed: %v", err)
+	}
+
+	if err := st.DeleteUser(ctx, bob.ID); err != nil {
+		t.Fatalf("DeleteUser bob: %v", err)
+	}
+	if u, _ := st.GetUserByID(ctx, bob.ID); u != nil {
+		t.Fatalf("expected bob deleted, got %+v", u)
+	}
+	if p, _ := st.GetProgress(ctx, "bob", "bk-del-u"); p != nil {
+		t.Fatalf("expected bob progress deleted, got %+v", p)
+	}
+	if bms, _ := st.ListBookmarks(ctx, "bob", "bk-del-u"); len(bms) != 0 {
+		t.Fatalf("expected bob bookmarks deleted, got %+v", bms)
+	}
+	if played, _ := st.ListPlayedEpisodeIDs(ctx, "bob", "bk-del-u"); len(played) != 0 {
+		t.Fatalf("expected bob played episodes deleted, got %+v", played)
+	}
+}

@@ -11,12 +11,16 @@ import {
 import { AddPodcastModal } from '../../components/AddPodcastModal'
 import { PodcastCover } from '../../components/PodcastCover'
 import { useConditionalPoller } from '../../hooks/useConditionalPoller'
+import { useAuthStore } from '../../stores/useAuthStore'
+import { canManagePodcasts } from '../../utils/permissions'
 
 export function PodcastsPage({
   onOpenPodcast,
 }: {
   onOpenPodcast: (podcastId: string) => void
 }) {
+  const user = useAuthStore((s) => s.user)
+  const allowManage = canManagePodcasts(user)
   const [podcasts, setPodcasts] = useState<Podcast[]>([])
   const [query, setQuery] = useState('')
   const [sort, setSort] = useState<'recent' | 'title' | 'added'>('recent')
@@ -138,22 +142,26 @@ export function PodcastsPage({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".opml,.xml"
-            onChange={(e) => void handleImportFile(e)}
-            className="hidden"
-          />
-          <button
-            type="button"
-            disabled={importing}
-            onClick={() => fileInputRef.current?.click()}
-            className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-slate-200 hover:bg-white/10 disabled:opacity-50"
-          >
-            {importing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
-            <span>导入 OPML</span>
-          </button>
+          {allowManage && (
+            <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".opml,.xml"
+                onChange={(e) => void handleImportFile(e)}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={importing}
+                onClick={() => fileInputRef.current?.click()}
+                className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-slate-200 hover:bg-white/10 disabled:opacity-50"
+              >
+                {importing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+                <span>导入 OPML</span>
+              </button>
+            </>
+          )}
 
           <a
             href={podcastExportOpmlUrl()}
@@ -164,24 +172,28 @@ export function PodcastsPage({
             <span>导出 OPML</span>
           </a>
 
-          <button
-            type="button"
-            disabled={refreshingAll}
-            onClick={() => void onRefreshAll()}
-            className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-slate-200 hover:bg-white/10 disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${refreshingAll ? 'animate-spin text-amber-400' : ''}`} />
-            <span>全部刷新</span>
-          </button>
+          {allowManage && (
+            <>
+              <button
+                type="button"
+                disabled={refreshingAll}
+                onClick={() => void onRefreshAll()}
+                className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-slate-200 hover:bg-white/10 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${refreshingAll ? 'animate-spin text-amber-400' : ''}`} />
+                <span>全部刷新</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => setShowAdd(true)}
-            className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 font-semibold text-slate-950 hover:bg-amber-400"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>添加播客</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => setShowAdd(true)}
+                className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 font-semibold text-slate-950 hover:bg-amber-400"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>添加播客</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
 

@@ -219,3 +219,224 @@ func TestPodcastEpisodesETagInvalidatedByProgress(t *testing.T) {
 		t.Fatalf("expected new ETag after progress update, old=%q new=%q", etag1, etag2)
 	}
 }
+
+func TestMultiUserCRUDPermissionsAndIsolation(t *testing.T) {
+	_, store, h := newTestAPIServer(t)
+	ctx := context.Background()
+
+	// Seed a book and a podcast for permission checks and progress isolation.
+	if err := store.UpsertBookWithEpisodes(ctx, db.Book{
+		ID:     "bk-mu-1",
+		Title:  "多用户测试书",
+		Author: "作者A",
+		RelDir: "bk-mu-1",
+		Status: "active",
+	}, []db.Episode{
+		{ID: "ep-mu-1", Title: "第1集", FileName: "01.mp3", RelPath: "bk-mu-1/01.mp3", Duration: 600, Suffix: "mp3", ContentType: "audio/mpeg"},
+	}); err != nil {
+		t.Fatalf("UpsertBookWithEpisodes: %v", err)
+	}
+	pod := &db.Podcast{ID: "pod-mu-1", FeedURL: "https://example.com/mu.xml", Title: "MU Pod"}
+	if err := store.UpsertPodcast(ctx, pod); err != nil {
+		t.Fatalf("UpsertPodcast: %v", err)
+	}
+	if _, err := store.UpsertPodcastEpisodes(ctx, pod.ID, []db.PodcastEpisode{
+		{ID: "pep-mu-1", GUID: "mu-g1", Title: "MU Ep 1", AudioURL: "https://example.com/mu1.mp3", PublishedAt: time.Now().Unix(), Duration: 300},
+	}); err != nil {
+		t.Fatalf("UpsertPodcastEpisodes: %v", err)
+	}
+
+	_, adminTok := loginAPI(t, h, "admin", "admin123")
+
+	doReq := func(method, path, tok string, body any) *httptest.ResponseRecorder {
+		var reader *bytes.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			reader = bytes.NewReader(b)
+		} else {
+			reader = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, path, reader)
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Admin creates a restricted regular user (audiobooks only, hidden from login picker)
+	createRec := doReq(http.MethodPost, "/users", adminTok, map[string]any{
+		"username":    "alice",
+		"displayName": "Alice",
+		"password":    "pass1234",
+		"isAdmin":     false,
+		"policy": map[string]any{
+			"allowAudiobooks":    true,
+			"allowPodcasts":      false,
+			"allowManagePodcast": false,
+			"allowAI":            false,
+			"hideFromLogin":      true,
+		},
+	})
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create alice expected 201, got %d body=%s", createRec.Code, createRec.Body.String())
+	}
+	var createResp struct {
+		User db.User `json:"user"`
+	}
+	_ = json.Unmarshal(createRec.Body.Bytes(), &createResp)
+	aliceID := createResp.User.ID
+
+	// Public login users list hides alice and includes admin
+	pubRec := doReq(http.MethodGet, "/auth/public-users", "", nil)
+	if pubRec.Code != http.StatusOK {
+		t.Fatalf("public-users expected 200, got %d", pubRec.Code)
+	}
+	var pubResp struct {
+		Enabled bool            `json:"enabled"`
+		Users   []db.PublicUser `json:"users"`
+	}
+	_ = json.Unmarshal(pubRec.Body.Bytes(), &pubResp)
+	if !pubResp.Enabled || len(pubResp.Users) != 1 || pubResp.Users[0].Username != "admin" {
+		t.Fatalf("unexpected public users: %+v", pubResp)
+	}
+
+	// Disable publicLoginUsersEnabled -> enabled: false, users: []
+	rt, _ := store.GetRuntimeSettings(ctx)
+	rt.PublicLoginUsersEnabled = false
+	_ = store.SaveRuntimeSettings(ctx, rt)
+	pubOff := doReq(http.MethodGet, "/auth/public-users", "", nil)
+	var pubOffResp struct {
+		Enabled bool            `json:"enabled"`
+		Users   []db.PublicUser `json:"users"`
+	}
+	_ = json.Unmarshal(pubOff.Body.Bytes(), &pubOffResp)
+	if pubOffResp.Enabled || len(pubOffResp.Users) != 0 {
+		t.Fatalf("expected disabled public login users, got %+v", pubOffResp)
+	}
+
+	// Login as alice
+	code, aliceTok := loginAPI(t, h, "alice", "pass1234")
+	if code != http.StatusOK || aliceTok == "" {
+		t.Fatalf("alice login failed: code=%d", code)
+	}
+
+	// Alice can access audiobooks but NOT podcasts or admin endpoints
+	if rec := doReq(http.MethodGet, "/books", aliceTok, nil); rec.Code != http.StatusOK {
+		t.Fatalf("alice /books expected 200, got %d", rec.Code)
+	}
+	if rec := doReq(http.MethodGet, "/stats", aliceTok, nil); rec.Code != http.StatusOK {
+		t.Fatalf("alice /stats expected 200, got %d", rec.Code)
+	}
+	if rec := doReq(http.MethodGet, "/podcasts", aliceTok, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("alice /podcasts expected 403, got %d", rec.Code)
+	}
+	for _, tc := range []struct{ m, p string }{
+		{http.MethodGet, "/settings"},
+		{http.MethodGet, "/fs/dirs"},
+		{http.MethodGet, "/trash"},
+		{http.MethodGet, "/users"},
+		{http.MethodPost, "/books/trash"},
+		{http.MethodPut, "/books/bk-mu-1/metadata"},
+	} {
+		if rec := doReq(tc.m, tc.p, aliceTok, map[string]any{}); rec.Code != http.StatusForbidden {
+			t.Fatalf("alice %s %s expected 403, got %d", tc.m, tc.p, rec.Code)
+		}
+	}
+
+	// Progress isolation between admin and alice on same book
+	if rec := doReq(http.MethodPut, "/books/bk-mu-1/progress", adminTok, map[string]any{
+		"episodeId": "ep-mu-1", "episodePositionSec": 100, "force": true,
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("admin progress save failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPut, "/books/bk-mu-1/progress", aliceTok, map[string]any{
+		"episodeId": "ep-mu-1", "episodePositionSec": 250, "force": true,
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("alice progress save failed: %d %s", rec.Code, rec.Body.String())
+	}
+	adminProg, _ := store.GetProgress(ctx, "admin", "bk-mu-1")
+	aliceProg, _ := store.GetProgress(ctx, "alice", "bk-mu-1")
+	if adminProg == nil || aliceProg == nil || adminProg.TotalPositionSec != 100 || aliceProg.TotalPositionSec != 250 {
+		t.Fatalf("expected isolated progress admin=100 alice=250, got admin=%+v alice=%+v", adminProg, aliceProg)
+	}
+
+	// Switch alice to podcasts-only read (no audiobooks, no manage, no AI)
+	if rec := doReq(http.MethodPut, "/users/"+aliceID, adminTok, map[string]any{
+		"policy": map[string]any{
+			"allowAudiobooks":    false,
+			"allowPodcasts":      true,
+			"allowManagePodcast": false,
+			"allowAI":            false,
+			"hideFromLogin":      false,
+		},
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("update alice policy failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodGet, "/books", aliceTok, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("podcasts-only alice /books expected 403, got %d", rec.Code)
+	}
+	if rec := doReq(http.MethodGet, "/stats", aliceTok, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("podcasts-only alice /stats expected 403, got %d", rec.Code)
+	}
+	if rec := doReq(http.MethodGet, "/podcasts", aliceTok, nil); rec.Code != http.StatusOK {
+		t.Fatalf("podcasts-only alice /podcasts expected 200, got %d", rec.Code)
+	}
+	if rec := doReq(http.MethodPost, "/podcasts", aliceTok, map[string]any{}); rec.Code != http.StatusForbidden {
+		t.Fatalf("alice without managePodcast POST /podcasts expected 403, got %d", rec.Code)
+	}
+	if rec := doReq(http.MethodPost, "/podcast-episodes/pep-mu-1/ai/transcribe", aliceTok, map[string]any{}); rec.Code != http.StatusForbidden {
+		t.Fatalf("alice without allowAI POST transcribe expected 403, got %d", rec.Code)
+	}
+	// Reading existing AI endpoint requires only podcast access (AI manager nil -> 503 proves authz passed!)
+	if rec := doReq(http.MethodGet, "/podcast-episodes/pep-mu-1/ai", aliceTok, nil); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("alice GET episode ai expected 503 (passed authz), got %d", rec.Code)
+	}
+
+	// Self password change returns new token; old token is revoked
+	chRec := doReq(http.MethodPost, "/auth/password", aliceTok, map[string]string{
+		"oldPassword": "pass1234",
+		"newPassword": "newpass5678",
+	})
+	if chRec.Code != http.StatusOK {
+		t.Fatalf("alice change password expected 200, got %d body=%s", chRec.Code, chRec.Body.String())
+	}
+	var chResp struct {
+		OK    bool   `json:"ok"`
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(chRec.Body.Bytes(), &chResp)
+	if !chResp.OK || chResp.Token == "" {
+		t.Fatalf("expected new token on password change: %+v", chResp)
+	}
+	if rec := doReq(http.MethodGet, "/auth/me", aliceTok, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("old token should be 401 after password change, got %d", rec.Code)
+	}
+	if rec := doReq(http.MethodGet, "/auth/me", chResp.Token, nil); rec.Code != http.StatusOK {
+		t.Fatalf("new token should be 200 after password change, got %d", rec.Code)
+	}
+	aliceTok = chResp.Token
+
+	// Revoke tokens -> old token immediately returns 401
+	if rec := doReq(http.MethodPost, "/users/"+aliceID+"/revoke-tokens", adminTok, nil); rec.Code != http.StatusOK {
+		t.Fatalf("revoke alice tokens expected 200, got %d", rec.Code)
+	}
+	if rec := doReq(http.MethodGet, "/auth/me", aliceTok, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("revoked token expected 401, got %d", rec.Code)
+	}
+
+	// Admin cannot delete/disable self
+	adminUser, _ := store.GetUserByUsername(ctx, "admin")
+	if rec := doReq(http.MethodDelete, "/users/"+adminUser.ID, adminTok, nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("admin self-delete expected 400, got %d", rec.Code)
+	}
+	if rec := doReq(http.MethodPut, "/users/"+adminUser.ID, adminTok, map[string]any{"isDisabled": true}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("admin self-disable expected 400, got %d", rec.Code)
+	}
+
+	// Delete alice -> 200
+	if rec := doReq(http.MethodDelete, "/users/"+aliceID, adminTok, nil); rec.Code != http.StatusOK {
+		t.Fatalf("delete alice expected 200, got %d", rec.Code)
+	}
+}

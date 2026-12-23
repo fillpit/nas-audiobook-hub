@@ -20,39 +20,66 @@ const ctxUserKey ctxKey = "auth_user"
 // DefaultTokenTTL is the default lifetime for signed bearer tokens.
 const DefaultTokenTTL = 30 * 24 * time.Hour
 
-func signTokenAt(secretKey []byte, username string, now time.Time, ttl time.Duration) string {
+func effectiveTokenVersion(version int) int {
+	if version <= 0 {
+		return 1
+	}
+	return version
+}
+
+func signTokenVersionAt(secretKey []byte, username string, version int, now time.Time, ttl time.Duration) string {
 	exp := now.Add(ttl).Unix()
-	payload := username + "|" + strconv.FormatInt(exp, 10)
+	payload := username + "|" + strconv.FormatInt(exp, 10) + "|v" + strconv.Itoa(effectiveTokenVersion(version))
 	mac := hmac.New(sha256.New, secretKey)
 	mac.Write([]byte(payload))
 	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 	return base64.RawURLEncoding.EncodeToString([]byte(payload)) + "." + sig
 }
 
-func verifyTokenAt(secretKey []byte, tok string, now time.Time) (string, bool) {
+func signTokenAt(secretKey []byte, username string, now time.Time, ttl time.Duration) string {
+	return signTokenVersionAt(secretKey, username, 1, now, ttl)
+}
+
+func verifyTokenVersionAt(secretKey []byte, tok string, now time.Time) (string, int, bool) {
 	parts := strings.Split(strings.TrimSpace(tok), ".")
 	if len(parts) != 2 {
-		return "", false
+		return "", 0, false
 	}
 	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
 	if err != nil {
-		return "", false
+		return "", 0, false
 	}
 	mac := hmac.New(sha256.New, secretKey)
 	mac.Write(payloadBytes)
 	expectedSig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 	if !hmac.Equal([]byte(parts[1]), []byte(expectedSig)) {
-		return "", false
+		return "", 0, false
 	}
 	fields := strings.Split(string(payloadBytes), "|")
-	if len(fields) != 2 {
-		return "", false
+	if len(fields) != 2 && len(fields) != 3 {
+		return "", 0, false
 	}
 	exp, err := strconv.ParseInt(fields[1], 10, 64)
 	if err != nil || now.Unix() > exp {
-		return "", false
+		return "", 0, false
 	}
-	return fields[0], true
+	ver := 1
+	if len(fields) == 3 {
+		if !strings.HasPrefix(fields[2], "v") {
+			return "", 0, false
+		}
+		parsedVer, err := strconv.Atoi(strings.TrimPrefix(fields[2], "v"))
+		if err != nil || parsedVer <= 0 {
+			return "", 0, false
+		}
+		ver = parsedVer
+	}
+	return fields[0], ver, true
+}
+
+func verifyTokenAt(secretKey []byte, tok string, now time.Time) (string, bool) {
+	username, _, ok := verifyTokenVersionAt(secretKey, tok, now)
+	return username, ok
 }
 
 // ExtractBearerOrQueryToken reads the token from Authorization header or ?token= query param.

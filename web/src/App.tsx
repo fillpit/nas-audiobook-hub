@@ -16,6 +16,7 @@ import {
   Users,
   X,
 } from 'lucide-react'
+import { AccountModal } from './components/AccountModal'
 import { AudioController } from './components/AudioController'
 import { LoginPage } from './components/LoginPage'
 import { PlayerBar } from './components/PlayerBar'
@@ -25,6 +26,7 @@ import { AdminLibraryPage } from './pages/admin/AdminLibraryPage'
 import { AdminScraperPage } from './pages/admin/AdminScraperPage'
 import { AdminSettingsPage } from './pages/admin/AdminSettingsPage'
 import { AdminTrashPage } from './pages/admin/AdminTrashPage'
+import { AdminUsersPage } from './pages/admin/AdminUsersPage'
 import { BookDetailPage } from './pages/user/BookDetailPage'
 import { DiscoverPage } from './pages/user/DiscoverPage'
 import { FacetsPage } from './pages/user/FacetsPage'
@@ -34,6 +36,12 @@ import { PodcastEpisodePage } from './pages/user/PodcastEpisodePage'
 import { PodcastInboxPage } from './pages/user/PodcastInboxPage'
 import { PodcastsPage } from './pages/user/PodcastsPage'
 import { useAuthStore } from './stores/useAuthStore'
+import {
+  avatarColorClass,
+  canAccessAudiobooks,
+  canAccessPodcasts,
+  userDisplayLabel,
+} from './utils/permissions'
 
 type PageKey =
   | 'discover'
@@ -44,6 +52,7 @@ type PageKey =
   | 'podcast-inbox'
   | 'admin-scraper'
   | 'admin-library'
+  | 'admin-users'
   | 'admin-connect'
   | 'admin-trash'
   | 'admin-settings'
@@ -60,6 +69,7 @@ export default function App() {
   const [selectedPodcastEpisodeId, setSelectedPodcastEpisodeId] = useState<string | null>(null)
   const [facetFilter, setFacetFilter] = useState<{ author?: string; narrator?: string }>({})
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const [showAccount, setShowAccount] = useState(false)
 
   useEffect(() => {
     void init()
@@ -67,6 +77,31 @@ export default function App() {
     window.addEventListener('storyhub:unauthorized', onUnauth)
     return () => window.removeEventListener('storyhub:unauthorized', onUnauth)
   }, [])
+
+  useEffect(() => {
+    setPage('discover')
+    setSelectedBookId(null)
+    setSelectedPodcastId(null)
+    setSelectedPodcastEpisodeId(null)
+    setFacetFilter({})
+  }, [user?.id])
+
+  const allowBooks = canAccessAudiobooks(user)
+  const allowPodcasts = canAccessPodcasts(user)
+
+  useEffect(() => {
+    if (!user) return
+    if (
+      (page === 'library' || page === 'authors' || page === 'narrators') &&
+      !allowBooks
+    ) {
+      setPage('discover')
+    } else if ((page === 'podcasts' || page === 'podcast-inbox') && !allowPodcasts) {
+      setPage('discover')
+    } else if (page.startsWith('admin-') && !user.isAdmin) {
+      setPage('discover')
+    }
+  }, [user, page, allowBooks, allowPodcasts])
 
   if (!checked) {
     return (
@@ -148,11 +183,19 @@ export default function App() {
             听书空间
           </div>
           {navItem('discover', '首页 · 继续收听', Compass)}
-          {navItem('library', '全部书架', Library)}
-          {navItem('authors', '原著作者', Users)}
-          {navItem('narrators', '演播主播', Mic2)}
-          {navItem('podcasts', '播客订阅', Radio)}
-          {navItem('podcast-inbox', '最新单集', Rss)}
+          {allowBooks && (
+            <>
+              {navItem('library', '全部书架', Library)}
+              {navItem('authors', '原著作者', Users)}
+              {navItem('narrators', '演播主播', Mic2)}
+            </>
+          )}
+          {allowPodcasts && (
+            <>
+              {navItem('podcasts', '播客订阅', Radio)}
+              {navItem('podcast-inbox', '最新单集', Rss)}
+            </>
+          )}
         </div>
 
         {user.isAdmin && (
@@ -162,6 +205,7 @@ export default function App() {
             </div>
             {navItem('admin-scraper', '整理刮削中心', Sparkles)}
             {navItem('admin-library', '书库管理', BookOpen)}
+            {navItem('admin-users', '用户管理', Users)}
             {navItem('admin-connect', '客户端接入', Smartphone)}
             {navItem('admin-trash', '回收站', Trash2)}
             {navItem('admin-settings', '系统设置', Settings)}
@@ -170,8 +214,20 @@ export default function App() {
       </div>
 
       <div className="border-t border-white/8 pt-3">
-        <div className="flex items-center justify-between px-2 text-xs text-slate-400">
-          <span className="truncate font-medium text-slate-200">{user.username}</span>
+        <div className="flex items-center justify-between gap-2 px-1 text-xs text-slate-400">
+          <button
+            type="button"
+            onClick={() => setShowAccount(true)}
+            title="个人账号与密码"
+            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1 text-left transition hover:bg-white/5"
+          >
+            <div
+              className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border text-[11px] font-bold ${avatarColorClass(user.username)}`}
+            >
+              {userDisplayLabel(user).slice(0, 1).toUpperCase()}
+            </div>
+            <span className="truncate font-medium text-slate-200">{userDisplayLabel(user)}</span>
+          </button>
           <button
             type="button"
             onClick={logout}
@@ -282,6 +338,8 @@ export default function App() {
                 <AdminScraperPage />
               ) : page === 'admin-library' ? (
                 <AdminLibraryPage onOpenBook={openBook} />
+              ) : page === 'admin-users' ? (
+                <AdminUsersPage />
               ) : page === 'admin-connect' ? (
                 <AdminConnectPage />
               ) : page === 'admin-trash' ? (
@@ -294,7 +352,8 @@ export default function App() {
         </div>
       </div>
 
-      <ProgressSyncManager />
+      <ProgressSyncManager key={user.id} />
+      <AccountModal open={showAccount} onClose={() => setShowAccount(false)} />
       <PlayerBar
         onOpenBook={openBook}
         onOpenPodcast={openPodcast}

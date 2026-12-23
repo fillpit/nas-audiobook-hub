@@ -4,7 +4,9 @@ import { api, formatDuration, type Book, type PodcastEpisode } from '../../api/c
 import { BookCard } from '../../components/BookCard'
 import { PodcastCover } from '../../components/PodcastCover'
 import { useSyncInvalidation } from '../../hooks/useSyncInvalidation'
+import { useAuthStore } from '../../stores/useAuthStore'
 import { usePlayerStore } from '../../stores/usePlayerStore'
+import { canAccessAudiobooks, canAccessPodcasts } from '../../utils/permissions'
 
 function formatEpisodeDate(unixSec: number): string {
   if (!unixSec || unixSec <= 0) return ''
@@ -33,6 +35,9 @@ export function DiscoverPage({
   onGoLibrary: () => void
   onGoPodcastInbox?: () => void
 }) {
+  const user = useAuthStore((s) => s.user)
+  const allowBooks = canAccessAudiobooks(user)
+  const allowPodcasts = canAccessPodcasts(user)
   const resumeBook = usePlayerStore((s) => s.resumeBook)
   const mode = usePlayerStore((s) => s.mode)
   const currentPodcastEpisode = usePlayerStore((s) => s.currentPodcastEpisode)
@@ -48,14 +53,25 @@ export function DiscoverPage({
   const [loading, setLoading] = useState(true)
   const [busyEpisodeId, setBusyEpisodeId] = useState<string | null>(null)
 
-  const loadDiscoverBooks = () =>
-    Promise.all([api.inProgressBooks(8), api.listBooks({ limit: 12, sort: 'recent' })]).then(([pRes, rRes]) => {
+  const loadDiscoverBooks = () => {
+    if (!allowBooks) {
+      setInProgress([])
+      setRecent([])
+      return Promise.resolve()
+    }
+    return Promise.all([api.inProgressBooks(8), api.listBooks({ limit: 12, sort: 'recent' })]).then(([pRes, rRes]) => {
       setInProgress(pRes.items || [])
       setRecent(rRes.items || [])
     })
+  }
 
-  const loadDiscoverPodcasts = () =>
-    Promise.all([
+  const loadDiscoverPodcasts = () => {
+    if (!allowPodcasts) {
+      setInProgressPodcasts([])
+      setLatestPodcasts([])
+      return Promise.resolve()
+    }
+    return Promise.all([
       api.inProgressPodcastEpisodes(8).catch(() => ({ items: [] as PodcastEpisode[] })),
       api.latestPodcastEpisodes('unplayed', 0, 16).catch(() => ({ items: [] as PodcastEpisode[], total: 0 })),
     ]).then(([podRes, latestRes]) => {
@@ -67,6 +83,7 @@ export function DiscoverPage({
       setInProgressPodcasts(podItems)
       setLatestPodcasts(filteredLatest)
     })
+  }
 
   const loadDiscover = (silent: boolean) => {
     if (!silent) setLoading(true)
@@ -77,7 +94,7 @@ export function DiscoverPage({
 
   useEffect(() => {
     void loadDiscover(false)
-  }, [])
+  }, [allowBooks, allowPodcasts])
 
   useSyncInvalidation({ scope: 'all' }, (inv) => {
     if (inv.scope === 'book') {
@@ -148,13 +165,15 @@ export function DiscoverPage({
           <h2 className="text-2xl font-bold text-white">有声书房</h2>
           <p className="mt-1 text-sm text-slate-400">自动整理喜马拉雅 / 蜻蜓FM / 懒人听书资源与播客归档，多端断点续听</p>
         </div>
-        <button
-          type="button"
-          onClick={onGoLibrary}
-          className="cursor-pointer rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-xs font-medium text-slate-200 hover:bg-white/10"
-        >
-          查看全部书架
-        </button>
+        {allowBooks && (
+          <button
+            type="button"
+            onClick={onGoLibrary}
+            className="cursor-pointer rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-xs font-medium text-slate-200 hover:bg-white/10"
+          >
+            查看全部书架
+          </button>
+        )}
       </div>
 
       {loading && <div className="py-12 text-center text-sm text-slate-500">正在加载书架...</div>}
@@ -345,7 +364,7 @@ export function DiscoverPage({
         </section>
       )}
 
-      {!loading && (
+      {!loading && allowBooks && (
         <section>
           <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-slate-200">
             <Sparkles className="h-4 w-4 text-amber-400" />

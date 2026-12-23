@@ -202,6 +202,7 @@ func (s *Server) handlePodcastLibraryPersonalized(w http.ResponseWriter, r *http
 }
 
 func (s *Server) handleLibraryRecentEpisodes(w http.ResponseWriter, r *http.Request) {
+	u := auth.UserFromContext(r.Context())
 	id := chi.URLParam(r, "id")
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
@@ -217,6 +218,10 @@ func (s *Server) handleLibraryRecentEpisodes(w http.ResponseWriter, r *http.Requ
 	}
 
 	if id != PodcastLibraryID {
+		if id == DefaultLibraryID && !u.CanAccessAudiobooks() {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"episodes": []any{},
 			"limit":    limit,
@@ -224,8 +229,11 @@ func (s *Server) handleLibraryRecentEpisodes(w http.ResponseWriter, r *http.Requ
 		})
 		return
 	}
+	if !u.CanAccessPodcasts() {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
 
-	u := auth.UserFromContext(r.Context())
 	eps, _, err := s.DB.ListLatestPodcastEpisodes(r.Context(), u.Username, db.PodcastLatestFilter{
 		Filter:    "all",
 		Offset:    page * limit,
@@ -275,6 +283,10 @@ func (s *Server) handlePodcastLibrarySearch(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) handlePlayPodcastEpisode(w http.ResponseWriter, r *http.Request) {
 	u := auth.UserFromContext(r.Context())
+	if !u.CanAccessPodcasts() {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
 	podID := chi.URLParam(r, "id")
 	epID := chi.URLParam(r, "episodeId")
 
@@ -336,6 +348,10 @@ func (s *Server) handlePlayPodcastEpisode(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handleGetPodcastProgress(w http.ResponseWriter, r *http.Request) {
 	u := auth.UserFromContext(r.Context())
+	if !u.CanAccessPodcasts() {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
 	podID := chi.URLParam(r, "id")
 	epID := chi.URLParam(r, "episodeId")
 
@@ -353,6 +369,10 @@ func (s *Server) handleGetPodcastProgress(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handlePatchPodcastProgress(w http.ResponseWriter, r *http.Request) {
 	u := auth.UserFromContext(r.Context())
+	if !u.CanAccessPodcasts() {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
 	podID := chi.URLParam(r, "id")
 	epID := chi.URLParam(r, "episodeId")
 
@@ -425,6 +445,15 @@ func (s *Server) handleBatchUpdateProgress(w http.ResponseWriter, r *http.Reques
 
 	batch := make([]playback.BatchProgressItem, 0, len(items))
 	for _, it := range items {
+		if it.EpisodeID != "" {
+			if !u.CanAccessPodcasts() {
+				continue
+			}
+		} else {
+			if !u.CanAccessAudiobooks() {
+				continue
+			}
+		}
 		batch = append(batch, playback.BatchProgressItem{
 			LibraryItemID:     it.LibraryItemID,
 			EpisodeID:         it.EpisodeID,

@@ -158,9 +158,16 @@ func (s *Store) migrate(ctx context.Context) error {
 		`CREATE TABLE IF NOT EXISTS users (
 			id TEXT PRIMARY KEY,
 			username TEXT UNIQUE NOT NULL,
+			display_name TEXT NOT NULL DEFAULT '',
 			password_enc TEXT NOT NULL,
 			is_admin INTEGER NOT NULL DEFAULT 1,
-			created_at INTEGER NOT NULL
+			is_disabled INTEGER NOT NULL DEFAULT 0,
+			policy_json TEXT NOT NULL DEFAULT '',
+			token_version INTEGER NOT NULL DEFAULT 1,
+			last_login_at INTEGER NOT NULL DEFAULT 0,
+			last_active_at INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL DEFAULT 0
 		);`,
 		`CREATE TABLE IF NOT EXISTS books (
 			id TEXT PRIMARY KEY,
@@ -441,6 +448,9 @@ func (s *Store) migrate(ctx context.Context) error {
 			return fmt.Errorf("migrate stmt failed: %w", err)
 		}
 	}
+	if err := s.ensureUserColumns(ctx); err != nil {
+		return err
+	}
 	if err := s.ensurePodcastEpisodeAIColumns(ctx); err != nil {
 		return err
 	}
@@ -521,6 +531,31 @@ func (s *Store) ensureProgressSyncColumns(ctx context.Context) error {
 	return nil
 }
 
+func (s *Store) ensureUserColumns(ctx context.Context) error {
+	cols := []struct {
+		name string
+		ddl  string
+	}{
+		{"display_name", `ALTER TABLE users ADD COLUMN display_name TEXT NOT NULL DEFAULT ''`},
+		{"is_disabled", `ALTER TABLE users ADD COLUMN is_disabled INTEGER NOT NULL DEFAULT 0`},
+		{"policy_json", `ALTER TABLE users ADD COLUMN policy_json TEXT NOT NULL DEFAULT ''`},
+		{"token_version", `ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1`},
+		{"last_login_at", `ALTER TABLE users ADD COLUMN last_login_at INTEGER NOT NULL DEFAULT 0`},
+		{"last_active_at", `ALTER TABLE users ADD COLUMN last_active_at INTEGER NOT NULL DEFAULT 0`},
+		{"updated_at", `ALTER TABLE users ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0`},
+	}
+	if err := s.ensureTableColumns(ctx, "users", cols); err != nil {
+		return err
+	}
+	if _, err := s.writer.ExecContext(ctx, `UPDATE users SET updated_at = created_at WHERE updated_at = 0`); err != nil {
+		return fmt.Errorf("backfill users updated_at: %w", err)
+	}
+	if _, err := s.writer.ExecContext(ctx, `UPDATE users SET token_version = 1 WHERE token_version <= 0`); err != nil {
+		return fmt.Errorf("backfill users token_version: %w", err)
+	}
+	return nil
+}
+
 func (s *Store) ensurePodcastEpisodeAIColumns(ctx context.Context) error {
 	addCols := []struct {
 		name string
@@ -548,9 +583,13 @@ func (s *Store) ensureDefaults(ctx context.Context, cfg config.Config) error {
 		if err != nil {
 			return err
 		}
+		policyJSON, err := json.Marshal(DefaultUserPolicy(true))
+		if err != nil {
+			return err
+		}
 		_, err = s.writer.ExecContext(ctx,
-			`INSERT INTO users (id, username, password_enc, is_admin, created_at) VALUES (?, ?, ?, 1, ?)`,
-			StableID("user", cfg.AdminUser), cfg.AdminUser, encPass, now,
+			`INSERT INTO users (id, username, display_name, password_enc, is_admin, is_disabled, policy_json, token_version, last_login_at, last_active_at, created_at, updated_at) VALUES (?, ?, ?, ?, 1, 0, ?, 1, 0, 0, ?, ?)`,
+			StableID("user", cfg.AdminUser), cfg.AdminUser, cfg.AdminUser, encPass, string(policyJSON), now, now,
 		)
 		if err != nil {
 			return err
@@ -574,6 +613,7 @@ func (s *Store) ensureDefaults(ctx context.Context, cfg config.Config) error {
 		"download_dirs":                    string(defaultDirsJSON),
 		"transfer_mode":                    cfg.DefaultTransferMode(),
 		"abs_compat_enabled":               fmt.Sprintf("%v", defaults.AbsCompatEnabled),
+		"public_login_users_enabled":       fmt.Sprintf("%v", defaults.PublicLoginUsersEnabled),
 		"pause_unmatched_scrape":           fmt.Sprintf("%v", defaults.PauseUnmatchedScrape),
 		"scraper_sources":                  string(defaultSourcesJSON),
 		"podcast_auto_refresh_enabled":     fmt.Sprintf("%v", defaults.PodcastAutoRefreshEnabled),

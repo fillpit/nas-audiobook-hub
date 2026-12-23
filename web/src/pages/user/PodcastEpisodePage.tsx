@@ -30,6 +30,7 @@ import { useConditionalPoller } from '../../hooks/useConditionalPoller'
 import { useSyncInvalidation } from '../../hooks/useSyncInvalidation'
 import { useAuthStore } from '../../stores/useAuthStore'
 import { usePlayerStore } from '../../stores/usePlayerStore'
+import { canUseAI } from '../../utils/permissions'
 
 const SPEAKER_BADGE_STYLES = [
   'border-amber-500/30 bg-amber-500/15 text-amber-300',
@@ -89,6 +90,7 @@ export function PodcastEpisodePage({
   onOpenSettings: () => void
 }) {
   const user = useAuthStore((s) => s.user)
+  const allowAI = canUseAI(user)
   const [episode, setEpisode] = useState<PodcastEpisode | null>(null)
   const [ai, setAI] = useState<PodcastEpisodeAI | null>(null)
   const [caps, setCaps] = useState<AICapabilities | null>(null)
@@ -533,7 +535,7 @@ export function PodcastEpisodePage({
               <span>{episode.progress?.isFinished ? '标记为未听' : '标记为已听完'}</span>
             </button>
 
-            {caps?.enabled && caps.asrConfigured && !isJobRunning && (
+            {allowAI && caps?.enabled && caps.asrConfigured && !isJobRunning && (
               <>
                 {!transcriptReady ? (
                   <>
@@ -606,7 +608,7 @@ export function PodcastEpisodePage({
               </button>
             )}
 
-            {ai && (
+            {allowAI && ai && (
               <button
                 type="button"
                 disabled={busyAction !== ''}
@@ -870,7 +872,7 @@ export function PodcastEpisodePage({
 
               {transcriptReady && (
                 <div className="flex flex-wrap items-center gap-2 text-xs">
-                  {caps?.enabled && caps.llmConfigured && !translationReady && !isJobRunning && (
+                  {allowAI && caps?.enabled && caps.llmConfigured && !translationReady && !isJobRunning && (
                     <button
                       type="button"
                       disabled={busyAction !== ''}
@@ -892,7 +894,7 @@ export function PodcastEpisodePage({
                     <span>跟随播放滚动</span>
                   </label>
 
-                  {speakersList.length > 0 && (
+                  {allowAI && speakersList.length > 0 && (
                     <button
                       type="button"
                       onClick={() => {

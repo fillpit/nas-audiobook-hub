@@ -94,6 +94,7 @@ type RuntimeSettings struct {
 	DownloadDirs                  []string `json:"downloadDirs"`
 	TransferMode                  string   `json:"transferMode"`
 	AbsCompatEnabled              bool     `json:"absCompatEnabled"`
+	PublicLoginUsersEnabled       bool     `json:"publicLoginUsersEnabled"`
 	PauseUnmatchedScrape          bool     `json:"pauseUnmatchedScrape"`
 	ScraperSources                []string `json:"scraperSources"`
 	PodcastAutoRefreshEnabled     bool     `json:"podcastAutoRefreshEnabled"`
@@ -111,6 +112,7 @@ func DefaultRuntimeSettings() RuntimeSettings {
 		TrashRetentionDays:            30,
 		TransferMode:                  TransferModeMove,
 		AbsCompatEnabled:              true,
+		PublicLoginUsersEnabled:       true,
 		PauseUnmatchedScrape:          true,
 		ScraperSources:                DefaultScraperSources(),
 		PodcastAutoRefreshEnabled:     true,

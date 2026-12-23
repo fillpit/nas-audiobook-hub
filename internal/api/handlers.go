@@ -81,101 +81,132 @@ func (s *Server) requireAI(w http.ResponseWriter) bool {
 func (s *Server) Routes() http.Handler {
 	r := chi.NewRouter()
 
+	r.Get("/auth/public-users", s.handlePublicUsers)
 	r.Post("/auth/login", s.handleLogin)
-
-	r.Group(func(mr chi.Router) {
-		mr.Use(s.AuthMiddleware)
-		mr.Get("/books/{id}/cover", s.handleBookCover)
-		mr.Get("/episodes/{id}/stream", s.handleEpisodeStream)
-		mr.Get("/podcasts/{id}/cover", s.handlePodcastCover)
-		mr.Get("/podcast-episodes/{id}/stream", s.handlePodcastEpisodeStream)
-	})
 
 	r.Group(func(pr chi.Router) {
 		pr.Use(s.AuthMiddleware)
 
+		// Authenticated self endpoints (all active users)
 		pr.Get("/auth/me", s.handleMe)
+		pr.Put("/auth/profile", s.handleUpdateProfile)
 		pr.Post("/auth/password", s.handleChangePassword)
-
 		pr.Get("/events/progress", s.handleProgressEvents)
-		pr.Get("/stats", s.handleStats)
 
-		pr.Get("/books", s.handleListBooks)
-		pr.Get("/books/in-progress", s.handleInProgressBooks)
-		pr.Get("/books/facets", s.handleListFacets)
-		pr.Post("/books/trash", s.handleTrashBooks)
-		pr.Get("/books/{id}", s.handleGetBook)
-		pr.Get("/books/{id}/episodes", s.handleListEpisodes)
-		pr.Get("/books/{id}/progress", s.handleGetProgress)
-		pr.Put("/books/{id}/progress", s.handleUpsertProgress)
-		pr.Post("/books/{id}/relisten", s.handleRelistenBook)
-		pr.Get("/books/{id}/played-episodes", s.handleGetPlayedEpisodes)
-		pr.Put("/books/{id}/played-episodes", s.handleUpdatePlayedEpisodes)
-		pr.Put("/books/{id}/playback-prefs", s.handleUpdatePlaybackPrefs)
-		pr.Get("/books/{id}/bookmarks", s.handleListBookmarks)
-		pr.Post("/books/{id}/bookmarks", s.handleCreateBookmark)
-		pr.Delete("/bookmarks/{id}", s.handleDeleteBookmark)
+		// Audiobook read & personal progress endpoints
+		pr.Group(func(ar chi.Router) {
+			ar.Use(requireAudiobookMiddleware)
 
-		pr.Put("/books/{id}/metadata", s.handleUpdateBookMetadata)
-		pr.Post("/books/{id}/cover", s.handleUploadBookCover)
-		pr.Post("/books/{id}/apply-scrape", s.handleApplyBookScrape)
-		pr.Put("/books/{id}/episodes/order", s.handleReorderEpisodes)
+			ar.Get("/stats", s.handleStats)
+			ar.Get("/books", s.handleListBooks)
+			ar.Get("/books/in-progress", s.handleInProgressBooks)
+			ar.Get("/books/facets", s.handleListFacets)
+			ar.Get("/books/{id}", s.handleGetBook)
+			ar.Get("/books/{id}/episodes", s.handleListEpisodes)
+			ar.Get("/books/{id}/cover", s.handleBookCover)
+			ar.Get("/episodes/{id}/stream", s.handleEpisodeStream)
+			ar.Get("/books/{id}/progress", s.handleGetProgress)
+			ar.Put("/books/{id}/progress", s.handleUpsertProgress)
+			ar.Post("/books/{id}/relisten", s.handleRelistenBook)
+			ar.Get("/books/{id}/played-episodes", s.handleGetPlayedEpisodes)
+			ar.Put("/books/{id}/played-episodes", s.handleUpdatePlayedEpisodes)
+			ar.Get("/books/{id}/bookmarks", s.handleListBookmarks)
+			ar.Post("/books/{id}/bookmarks", s.handleCreateBookmark)
+			ar.Delete("/bookmarks/{id}", s.handleDeleteBookmark)
+		})
 
-		pr.Get("/scraper/search", s.handleScraperSearch)
-		pr.Get("/scraper/status", s.handleScraperStatus)
-		pr.Post("/scraper/trigger-downloads", s.handleTriggerDownloads)
-		pr.Get("/scraper/logs", s.handleScrapeLogs)
+		// Podcast read & personal progress endpoints
+		pr.Group(func(pdr chi.Router) {
+			pdr.Use(requirePodcastMiddleware)
 
-		pr.Get("/downloads/preview", s.handleDownloadsPreview)
-		pr.Post("/downloads/resolve-scrape", s.handleResolveDownloadScrape)
-		pr.Post("/downloads/resolve-manual", s.handleResolveDownloadManual)
-		pr.Post("/downloads/ignore", s.handleIgnoreDownload)
-		pr.Post("/downloads/retry-reviews", s.handleRetryDownloadReviews)
-		pr.Post("/downloads/reset-processed", s.handleResetProcessedDownloads)
-		pr.Post("/library/rescan", s.handleLibraryRescan)
+			pdr.Get("/podcasts/capabilities", s.handlePodcastCapabilities)
+			pdr.Get("/podcasts/download-status", s.handlePodcastDownloadStatus)
+			pdr.Get("/podcasts/export-opml", s.handleExportOPML)
+			pdr.Get("/podcasts", s.handleListPodcasts)
+			pdr.Get("/podcasts/{id}", s.handleGetPodcast)
+			pdr.Get("/podcasts/{id}/episodes", s.handleListPodcastEpisodes)
+			pdr.Get("/podcasts/{id}/cover", s.handlePodcastCover)
+			pdr.Get("/podcast-episodes/latest", s.handleLatestPodcastEpisodes)
+			pdr.Get("/podcast-episodes/in-progress", s.handleInProgressPodcastEpisodes)
+			pdr.Get("/podcast-episodes/{id}", s.handleGetPodcastEpisode)
+			pdr.Get("/podcast-episodes/{id}/stream", s.handlePodcastEpisodeStream)
+			pdr.Get("/podcast-episodes/{id}/progress", s.handleGetPodcastProgress)
+			pdr.Put("/podcast-episodes/{id}/progress", s.handleUpsertPodcastProgress)
+			pdr.Get("/podcast-episodes/{id}/ai", s.handleGetPodcastEpisodeAI)
+		})
 
-		pr.Get("/trash", s.handleListTrash)
-		pr.Post("/trash/restore", s.handleRestoreTrash)
-		pr.Delete("/trash", s.handlePurgeTrash)
+		// Podcast management endpoints (admin or allowPodcasts + allowManagePodcast)
+		pr.Group(func(pmr chi.Router) {
+			pmr.Use(requirePodcastManageMiddleware)
 
-		pr.Get("/settings", s.handleGetSettings)
-		pr.Put("/settings", s.handleSaveSettings)
-		pr.Get("/fs/dirs", s.handleBrowseDirs)
+			pmr.Get("/podcasts/search", s.handlePodcastSearch)
+			pmr.Post("/podcasts/preview", s.handlePodcastPreview)
+			pmr.Post("/podcasts/import-opml", s.handleImportOPML)
+			pmr.Post("/podcasts/refresh-all", s.handleRefreshAllPodcasts)
+			pmr.Post("/podcasts", s.handleSubscribePodcast)
+			pmr.Put("/podcasts/{id}", s.handleUpdatePodcast)
+			pmr.Delete("/podcasts/{id}", s.handleDeletePodcast)
+			pmr.Post("/podcasts/{id}/refresh", s.handleRefreshPodcast)
+			pmr.Post("/podcasts/{id}/download-all", s.handleDownloadAllPodcastEpisodes)
+			pmr.Post("/podcast-episodes/{id}/download", s.handleDownloadPodcastEpisode)
+			pmr.Delete("/podcast-episodes/{id}/file", s.handleDeletePodcastEpisodeFile)
+		})
 
-		// Podcasts & archival
-		pr.Get("/podcasts/capabilities", s.handlePodcastCapabilities)
-		pr.Get("/podcasts/search", s.handlePodcastSearch)
-		pr.Post("/podcasts/preview", s.handlePodcastPreview)
-		pr.Post("/podcasts/import-opml", s.handleImportOPML)
-		pr.Get("/podcasts/export-opml", s.handleExportOPML)
-		pr.Get("/podcasts/download-status", s.handlePodcastDownloadStatus)
-		pr.Post("/podcasts/refresh-all", s.handleRefreshAllPodcasts)
-		pr.Get("/podcasts", s.handleListPodcasts)
-		pr.Post("/podcasts", s.handleSubscribePodcast)
-		pr.Get("/podcasts/{id}", s.handleGetPodcast)
-		pr.Put("/podcasts/{id}", s.handleUpdatePodcast)
-		pr.Delete("/podcasts/{id}", s.handleDeletePodcast)
-		pr.Post("/podcasts/{id}/refresh", s.handleRefreshPodcast)
-		pr.Post("/podcasts/{id}/download-all", s.handleDownloadAllPodcastEpisodes)
-		pr.Get("/podcasts/{id}/episodes", s.handleListPodcastEpisodes)
-		pr.Get("/podcast-episodes/latest", s.handleLatestPodcastEpisodes)
-		pr.Get("/podcast-episodes/in-progress", s.handleInProgressPodcastEpisodes)
-		pr.Get("/podcast-episodes/{id}", s.handleGetPodcastEpisode)
-		pr.Post("/podcast-episodes/{id}/download", s.handleDownloadPodcastEpisode)
-		pr.Delete("/podcast-episodes/{id}/file", s.handleDeletePodcastEpisodeFile)
-		pr.Get("/podcast-episodes/{id}/progress", s.handleGetPodcastProgress)
-		pr.Put("/podcast-episodes/{id}/progress", s.handleUpsertPodcastProgress)
+		// Podcast AI execution endpoints (admin or allowPodcasts + allowAI)
+		pr.Group(func(air chi.Router) {
+			air.Use(requireAIMiddleware)
 
-		// Podcast AI transcription & chapter summary
-		pr.Get("/ai/settings", s.handleGetAISettings)
-		pr.Put("/ai/settings", s.handleSaveAISettings)
-		pr.Post("/ai/settings/test", s.handleTestAISettings)
-		pr.Get("/podcast-episodes/{id}/ai", s.handleGetPodcastEpisodeAI)
-		pr.Post("/podcast-episodes/{id}/ai/transcribe", s.handleTranscribePodcastEpisode)
-		pr.Post("/podcast-episodes/{id}/ai/translate", s.handleTranslatePodcastEpisode)
-		pr.Post("/podcast-episodes/{id}/ai/summarize", s.handleSummarizePodcastEpisode)
-		pr.Patch("/podcast-episodes/{id}/ai/speakers", s.handleUpdatePodcastEpisodeSpeakers)
-		pr.Delete("/podcast-episodes/{id}/ai", s.handleDeletePodcastEpisodeAI)
+			air.Post("/podcast-episodes/{id}/ai/transcribe", s.handleTranscribePodcastEpisode)
+			air.Post("/podcast-episodes/{id}/ai/translate", s.handleTranslatePodcastEpisode)
+			air.Post("/podcast-episodes/{id}/ai/summarize", s.handleSummarizePodcastEpisode)
+			air.Patch("/podcast-episodes/{id}/ai/speakers", s.handleUpdatePodcastEpisodeSpeakers)
+			air.Delete("/podcast-episodes/{id}/ai", s.handleDeletePodcastEpisodeAI)
+		})
+
+		// Admin-only endpoints
+		pr.Group(func(adr chi.Router) {
+			adr.Use(requireAdminMiddleware)
+
+			adr.Post("/books/trash", s.handleTrashBooks)
+			adr.Put("/books/{id}/playback-prefs", s.handleUpdatePlaybackPrefs)
+			adr.Put("/books/{id}/metadata", s.handleUpdateBookMetadata)
+			adr.Post("/books/{id}/cover", s.handleUploadBookCover)
+			adr.Post("/books/{id}/apply-scrape", s.handleApplyBookScrape)
+			adr.Put("/books/{id}/episodes/order", s.handleReorderEpisodes)
+
+			adr.Get("/scraper/search", s.handleScraperSearch)
+			adr.Get("/scraper/status", s.handleScraperStatus)
+			adr.Post("/scraper/trigger-downloads", s.handleTriggerDownloads)
+			adr.Get("/scraper/logs", s.handleScrapeLogs)
+
+			adr.Get("/downloads/preview", s.handleDownloadsPreview)
+			adr.Post("/downloads/resolve-scrape", s.handleResolveDownloadScrape)
+			adr.Post("/downloads/resolve-manual", s.handleResolveDownloadManual)
+			adr.Post("/downloads/ignore", s.handleIgnoreDownload)
+			adr.Post("/downloads/retry-reviews", s.handleRetryDownloadReviews)
+			adr.Post("/downloads/reset-processed", s.handleResetProcessedDownloads)
+			adr.Post("/library/rescan", s.handleLibraryRescan)
+
+			adr.Get("/trash", s.handleListTrash)
+			adr.Post("/trash/restore", s.handleRestoreTrash)
+			adr.Delete("/trash", s.handlePurgeTrash)
+
+			adr.Get("/settings", s.handleGetSettings)
+			adr.Put("/settings", s.handleSaveSettings)
+			adr.Get("/fs/dirs", s.handleBrowseDirs)
+
+			adr.Get("/ai/settings", s.handleGetAISettings)
+			adr.Put("/ai/settings", s.handleSaveAISettings)
+			adr.Post("/ai/settings/test", s.handleTestAISettings)
+
+			adr.Get("/users", s.handleListUsers)
+			adr.Post("/users", s.handleCreateUser)
+			adr.Get("/users/{id}", s.handleGetUser)
+			adr.Put("/users/{id}", s.handleUpdateUser)
+			adr.Post("/users/{id}/password", s.handleResetUserPassword)
+			adr.Post("/users/{id}/revoke-tokens", s.handleRevokeUserTokens)
+			adr.Delete("/users/{id}", s.handleDeleteUser)
+		})
 	})
 
 	return r
@@ -207,6 +238,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	user, tok, err := s.Auth.Authenticate(r.Context(), req.Username, req.Password)
 	if err != nil {
+		if errors.Is(err, auth.ErrUserDisabled) {
+			httpx.WriteError(w, http.StatusForbidden, err.Error())
+			return
+		}
 		httpx.WriteError(w, http.StatusUnauthorized, err.Error())
 		return
 	}
@@ -244,7 +279,11 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	resp := map[string]any{"ok": true}
+	if updated, err := s.DB.GetUserByUsername(r.Context(), u.Username); err == nil && updated != nil {
+		resp["token"] = s.Auth.SignTokenForUser(updated)
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
@@ -1066,6 +1105,7 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 		DownloadDirs                  []string  `json:"downloadDirs"`
 		TransferMode                  string    `json:"transferMode"`
 		AbsCompatEnabled              bool      `json:"absCompatEnabled"`
+		PublicLoginUsersEnabled       *bool     `json:"publicLoginUsersEnabled"`
 		PauseUnmatchedScrape          *bool     `json:"pauseUnmatchedScrape"`
 		ScraperSources                *[]string `json:"scraperSources"`
 		PodcastAutoRefreshEnabled     *bool     `json:"podcastAutoRefreshEnabled"`
@@ -1077,6 +1117,10 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&rawReq); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
 		return
+	}
+	publicLoginUsers := cur.PublicLoginUsersEnabled
+	if rawReq.PublicLoginUsersEnabled != nil {
+		publicLoginUsers = *rawReq.PublicLoginUsersEnabled
 	}
 	pauseUnmatched := cur.PauseUnmatchedScrape
 	if rawReq.PauseUnmatchedScrape != nil {
@@ -1119,6 +1163,7 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 		DownloadDirs:                  rawReq.DownloadDirs,
 		TransferMode:                  rawReq.TransferMode,
 		AbsCompatEnabled:              rawReq.AbsCompatEnabled,
+		PublicLoginUsersEnabled:       publicLoginUsers,
 		PauseUnmatchedScrape:          pauseUnmatched,
 		ScraperSources:                scraperSources,
 		PodcastAutoRefreshEnabled:     podAutoRefresh,

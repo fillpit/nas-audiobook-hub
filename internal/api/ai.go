@@ -51,19 +51,7 @@ func buildAISettingsView(st config.AISettings, proxyURL string) AISettingsView {
 	}
 }
 
-func requireAdmin(w http.ResponseWriter, r *http.Request) bool {
-	u := auth.UserFromContext(r.Context())
-	if u == nil || !u.IsAdmin {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "仅管理员可修改 AI 配置"})
-		return false
-	}
-	return true
-}
-
 func (s *Server) handleGetAISettings(w http.ResponseWriter, r *http.Request) {
-	if !requireAdmin(w, r) {
-		return
-	}
 	st, err := s.DB.GetAISettings(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -76,9 +64,6 @@ func (s *Server) handleGetAISettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSaveAISettings(w http.ResponseWriter, r *http.Request) {
-	if !requireAdmin(w, r) {
-		return
-	}
 	cur, err := s.DB.GetAISettings(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -170,9 +155,6 @@ func (s *Server) handleSaveAISettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTestAISettings(w http.ResponseWriter, r *http.Request) {
-	if !requireAdmin(w, r) {
-		return
-	}
 	var req struct {
 		Target         string  `json:"target"` // "asr" | "llm"
 		UseProxy       *bool   `json:"useProxy"`
