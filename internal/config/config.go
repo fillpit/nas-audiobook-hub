@@ -47,6 +47,10 @@ type Config struct {
 	AdminUser           string
 	AdminPass           string
 	TranscodeCacheMaxMB int
+	LogLevel            string
+	LogFile             string
+	LogMaxSizeMB        int
+	LogMaxBackups       int
 }
 
 // DefaultScraperSources returns the ordered list of built-in online scraper source IDs.
@@ -259,6 +263,14 @@ func Load() Config {
 	if transcodeCacheMaxMB <= 0 {
 		transcodeCacheMaxMB = 512
 	}
+	logMaxSizeMB := ParseInt(getEnv("LOG_MAX_SIZE_MB", "10"), 10)
+	if logMaxSizeMB <= 0 {
+		logMaxSizeMB = 10
+	}
+	logMaxBackups := ParseInt(getEnv("LOG_MAX_BACKUPS", "3"), 3)
+	if logMaxBackups < 0 {
+		logMaxBackups = 3
+	}
 	cfg := Config{
 		Port:                getEnv("PORT", "4534"),
 		DownloadDir:         getEnv("DOWNLOAD_DIR", "./data/downloads"),
@@ -269,6 +281,10 @@ func Load() Config {
 		AdminUser:           getEnv("ADMIN_USER", "admin"),
 		AdminPass:           getEnv("ADMIN_PASS", "admin123"),
 		TranscodeCacheMaxMB: transcodeCacheMaxMB,
+		LogLevel:            strings.ToLower(strings.TrimSpace(getEnv("LOG_LEVEL", "info"))),
+		LogFile:             strings.TrimSpace(getEnv("LOG_FILE", "")),
+		LogMaxSizeMB:        logMaxSizeMB,
+		LogMaxBackups:       logMaxBackups,
 	}
 	if p, err := filepath.Abs(cfg.DownloadDir); err == nil {
 		cfg.DownloadDir = filepath.Clean(p)
@@ -339,6 +355,7 @@ func (c Config) EnsureDirs() error {
 		c.CoverThumbsDir(),
 		c.TranscodeCacheDir(),
 		c.AITmpDir(),
+		c.LogsDir(),
 	)
 	for _, d := range dirs {
 		if err := os.MkdirAll(d, 0o777); err != nil {
@@ -366,6 +383,23 @@ func (c Config) TranscodeCacheDir() string {
 
 func (c Config) AITmpDir() string {
 	return filepath.Join(c.DataDir, "cache", "ai-tmp")
+}
+
+func (c Config) LogsDir() string {
+	return filepath.Join(c.DataDir, "logs")
+}
+
+// LogFilePath returns the resolved rotating log file path, or "" if disabled via LOG_FILE=off/none.
+func (c Config) LogFilePath() string {
+	trimmed := strings.TrimSpace(c.LogFile)
+	switch strings.ToLower(trimmed) {
+	case "off", "none":
+		return ""
+	case "":
+		return filepath.Join(c.LogsDir(), "storyhub.log")
+	default:
+		return filepath.Clean(trimmed)
+	}
 }
 
 func (c Config) DBPath() string {

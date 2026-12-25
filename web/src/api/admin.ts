@@ -10,6 +10,7 @@ import type {
   RuntimeSettings,
   ScrapeLog,
   ScraperSourceInfo,
+  TranscodeCacheStats,
   UpdateUserPayload,
   User,
 } from './types'
@@ -104,7 +105,16 @@ export const adminApi = {
       podcastDir: string
       dataDir: string
       port: string
+      transcodeCache?: TranscodeCacheStats
     }>('/settings'),
+
+  getTranscodeCacheStats: () => request<TranscodeCacheStats>('/cache/transcode'),
+
+  clearTranscodeCache: () =>
+    request<{ removed: number; freedBytes: number; stats: TranscodeCacheStats }>(
+      '/cache/transcode',
+      { method: 'DELETE' },
+    ),
 
   saveSettings: (settings: RuntimeSettings) =>
     request<{ settings: RuntimeSettings; downloadDirStatuses: DownloadDirStatus[] }>('/settings', {

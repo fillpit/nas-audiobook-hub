@@ -42,7 +42,17 @@ interface PlayerProjectedFields {
   lastLocalActivityAt: number
 }
 
+let airPlayPickerHandler: (() => void) | null = null
+
+export function registerAirPlayPicker(fn: (() => void) | null): void {
+  airPlayPickerHandler = fn
+}
+
 export interface PlayerState extends PlayerProjectedFields {
+  airplayAvailable: boolean
+  airplayActive: boolean
+  setAirPlayState: (partial: { airplayAvailable?: boolean; airplayActive?: boolean }) => void
+  showAirPlayPicker: () => void
   playBookEpisode: (
     book: Book,
     episode: Episode,
@@ -168,8 +178,14 @@ function projectSnapshotToState(snap: PlaybackSnapshot): PlayerProjectedFields {
   }
 }
 
-export const usePlayerStore = create<PlayerState>(() => ({
+export const usePlayerStore = create<PlayerState>((set) => ({
   ...projectSnapshotToState(playbackEngine.getSnapshot()),
+  airplayAvailable: false,
+  airplayActive: false,
+  setAirPlayState: (partial) => set((state) => ({ ...state, ...partial })),
+  showAirPlayPicker: () => {
+    airPlayPickerHandler?.()
+  },
   playBookEpisode: playbackEngine.playBookEpisode,
   resumeBook: playbackEngine.resumeBook,
   relistenBook: playbackEngine.relistenBook,

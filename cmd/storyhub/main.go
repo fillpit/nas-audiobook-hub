@@ -21,6 +21,7 @@ import (
 	"nas-audiobook-hub/internal/crypto"
 	"nas-audiobook-hub/internal/db"
 	"nas-audiobook-hub/internal/library"
+	"nas-audiobook-hub/internal/logging"
 	"nas-audiobook-hub/internal/media"
 	"nas-audiobook-hub/internal/netutil"
 	"nas-audiobook-hub/internal/playback"
@@ -37,6 +38,23 @@ func main() {
 		log.Fatalf("初始化目录失败: %v", err)
 	}
 
+	logHandle, err := logging.Setup(logging.Options{
+		FilePath:   cfg.LogFilePath(),
+		MaxSizeMB:  cfg.LogMaxSizeMB,
+		MaxBackups: cfg.LogMaxBackups,
+		Level:      cfg.LogLevel,
+	})
+	if err != nil {
+		log.Fatalf("初始化日志失败: %v", err)
+	}
+	defer func() { _ = logHandle.Close() }()
+	logTarget := logHandle.FilePath()
+	if logTarget == "" {
+		logTarget = "stderr-only"
+	}
+	log.Printf("[LOG] 日志系统已就绪: level=%s file=%s maxSizeMB=%d maxBackups=%d",
+		cfg.LogLevel, logTarget, cfg.LogMaxSizeMB, cfg.LogMaxBackups)
+
 	key, err := crypto.LoadOrCreateKey(cfg.SecretKeyPath())
 	if err != nil {
 		log.Fatalf("初始化加密密钥失败: %v", err)
@@ -50,6 +68,8 @@ func main() {
 
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	defer bgCancel()
+
+	startDiagnosticSignalHandler(bgCtx, store)
 
 	httpPool := netutil.NewTransportPool()
 	mediaMgr := media.NewManager(cfg)
@@ -138,6 +158,7 @@ func NewRouterWithAll(cfg config.Config, store *db.Store, libMgr *library.Manage
 	r := chi.NewRouter()
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.RealIP)
+	r.Use(requestLoggingMiddleware(store, 10*time.Second, 30*time.Second))
 	r.Use(conditionalCompressMiddleware)
 
 	if mediaMgr == nil {

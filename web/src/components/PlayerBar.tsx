@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import {
+  Airplay,
   BookOpenText,
   ListMusic,
   Loader2,
@@ -41,6 +42,9 @@ export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: P
     duration,
     speed,
     buffering,
+    airplayAvailable,
+    airplayActive,
+    showAirPlayPicker,
   } = usePlayerStore(
     useShallow((s) => ({
       book: s.book,
@@ -55,6 +59,9 @@ export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: P
       duration: s.duration,
       speed: s.speed,
       buffering: s.buffering,
+      airplayAvailable: s.airplayAvailable,
+      airplayActive: s.airplayActive,
+      showAirPlayPicker: s.showAirPlayPicker,
     })),
   )
   void duration
@@ -242,6 +249,27 @@ export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: P
             >
               <BookOpenText className="h-3.5 w-3.5" />
               <span>逐字稿/摘要</span>
+            </button>
+          )}
+
+          {airplayAvailable && (
+            <button
+              type="button"
+              onClick={() => {
+                closeQueuePopover()
+                showAirPlayPicker()
+              }}
+              title={airplayActive ? '已通过隔空播放投射（点击切换设备）' : '隔空播放（AirPlay）'}
+              aria-label={airplayActive ? '已通过隔空播放投射，点击切换设备' : '隔空播放'}
+              aria-pressed={airplayActive}
+              className={`flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
+                airplayActive
+                  ? 'border-amber-500/50 bg-amber-500/20 text-amber-200'
+                  : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              <Airplay className="h-3.5 w-3.5" />
+              <span className="hidden xl:inline">{airplayActive ? '已投射' : '隔空播放'}</span>
             </button>
           )}
 

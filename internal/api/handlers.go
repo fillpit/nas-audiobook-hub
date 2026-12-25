@@ -193,6 +193,8 @@ func (s *Server) Routes() http.Handler {
 
 			adr.Get("/settings", s.handleGetSettings)
 			adr.Put("/settings", s.handleSaveSettings)
+			adr.Get("/cache/transcode", s.handleGetTranscodeCacheStats)
+			adr.Delete("/cache/transcode", s.handleClearTranscodeCache)
 			adr.Get("/fs/dirs", s.handleBrowseDirs)
 
 			adr.Get("/ai/settings", s.handleGetAISettings)
@@ -1080,7 +1082,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	requireWritable := st.TransferMode != config.TransferModeCopy
 	statuses := library.CheckDownloadDirStatuses(st.DownloadDirs, requireWritable)
-	writeJSON(w, http.StatusOK, map[string]any{
+	payload := map[string]any{
 		"settings":             st,
 		"downloadDirStatuses":  statuses,
 		"scraperSourceCatalog": scraper.AllSources(),
@@ -1088,6 +1090,33 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		"podcastDir":           s.Cfg.EffectivePodcastDir(),
 		"dataDir":              s.Cfg.DataDir,
 		"port":                 s.Cfg.Port,
+	}
+	if s.Media != nil {
+		payload["transcodeCache"] = s.Media.GetTranscodeCacheStats()
+	}
+	writeJSON(w, http.StatusOK, payload)
+}
+
+func (s *Server) handleGetTranscodeCacheStats(w http.ResponseWriter, _ *http.Request) {
+	if !s.requireMedia(w) {
+		return
+	}
+	writeJSON(w, http.StatusOK, s.Media.GetTranscodeCacheStats())
+}
+
+func (s *Server) handleClearTranscodeCache(w http.ResponseWriter, _ *http.Request) {
+	if !s.requireMedia(w) {
+		return
+	}
+	removed, freedBytes, err := s.Media.ClearTranscodeCache()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"removed":    removed,
+		"freedBytes": freedBytes,
+		"stats":      s.Media.GetTranscodeCacheStats(),
 	})
 }
 

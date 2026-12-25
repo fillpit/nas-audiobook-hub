@@ -529,6 +529,13 @@ export interface PodcastDownloadStatus {
   }[]
 }
 
+export interface TranscodeCacheStats {
+  fileCount: number
+  totalBytes: number
+  maxBytes: number
+  cacheDir: string
+}
+
 export interface OPMLImportResult {
   total: number
   added: number

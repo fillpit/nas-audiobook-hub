@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
-import { Bot, CheckCircle2, FolderPlus, KeyRound, Loader2, Radio, Save, Sparkles, Trash2, XCircle } from 'lucide-react'
+import { Bot, CheckCircle2, FolderPlus, HardDrive, KeyRound, Loader2, Radio, RefreshCw, Save, Sparkles, Trash2, XCircle } from 'lucide-react'
 import {
   api,
+  formatBytes,
   setToken,
   type AISettingsUpdate,
   type AISettingsView,
@@ -9,6 +10,7 @@ import {
   type DownloadDirStatus,
   type RuntimeSettings,
   type ScraperSourceInfo,
+  type TranscodeCacheStats,
 } from '../../api/client'
 import { DirectoryBrowserModal } from '../../components/DirectoryBrowserModal'
 
@@ -38,6 +40,11 @@ export function AdminSettingsPage() {
   const [oldPass, setOldPass] = useState('')
   const [newPass, setNewPass] = useState('')
   const [passMsg, setPassMsg] = useState('')
+
+  const [cacheStats, setCacheStats] = useState<TranscodeCacheStats | null>(null)
+  const [cacheRefreshing, setCacheRefreshing] = useState(false)
+  const [cacheClearing, setCacheClearing] = useState(false)
+  const [cacheMsg, setCacheMsg] = useState<{ tone: 'ok' | 'danger'; text: string } | null>(null)
 
   const [aiView, setAiView] = useState<AISettingsView | null>(null)
   const [aiForm, setAiForm] = useState<{
@@ -96,6 +103,14 @@ export function AdminSettingsPage() {
       setBookDir(res.bookDir)
       setPodcastDir(res.podcastDir || '')
       setDataDir(res.dataDir)
+      if (res.transcodeCache) {
+        setCacheStats(res.transcodeCache)
+      } else {
+        api
+          .getTranscodeCacheStats()
+          .then((cs) => setCacheStats(cs))
+          .catch(() => {})
+      }
     })
     api
       .getAISettings()
@@ -132,6 +147,40 @@ export function AdminSettingsPage() {
       setPassMsg('密码已更新（其他设备需重新登录）')
     } catch (e) {
       setPassMsg(e instanceof Error ? e.message : '修改失败')
+    }
+  }
+
+  const refreshCacheStats = async () => {
+    setCacheRefreshing(true)
+    setCacheMsg(null)
+    try {
+      const stats = await api.getTranscodeCacheStats()
+      setCacheStats(stats)
+    } catch (e) {
+      setCacheMsg({ tone: 'danger', text: e instanceof Error ? e.message : '刷新缓存状态失败' })
+    } finally {
+      setCacheRefreshing(false)
+    }
+  }
+
+  const clearCache = async () => {
+    if (!cacheStats || cacheStats.fileCount === 0) return
+    if (!window.confirm(`确定要清空全部 ${cacheStats.fileCount} 个转码缓存文件（${formatBytes(cacheStats.totalBytes)}）吗？后续播放低码率时会自动重新生成。`)) {
+      return
+    }
+    setCacheClearing(true)
+    setCacheMsg(null)
+    try {
+      const res = await api.clearTranscodeCache()
+      setCacheStats(res.stats)
+      setCacheMsg({
+        tone: 'ok',
+        text: `已清理 ${res.removed} 个缓存文件，释放 ${formatBytes(res.freedBytes)} 空间`,
+      })
+    } catch (e) {
+      setCacheMsg({ tone: 'danger', text: e instanceof Error ? e.message : '清空缓存失败' })
+    } finally {
+      setCacheClearing(false)
     }
   }
 
@@ -920,6 +969,85 @@ export function AdminSettingsPage() {
           })}
         </div>
       </div>
+
+      {/* Audio Transcode Cache */}
+      {cacheStats && (
+        <div className="rounded-2xl border border-white/8 bg-[#141923] p-5 space-y-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                <HardDrive className="h-4 w-4 text-amber-400" />
+                <span>音频转码缓存</span>
+              </div>
+              <p className="mt-1 text-slate-400">
+                上限由环境变量 <code className="font-mono text-slate-300">TRANSCODE_CACHE_MAX_MB</code> 控制，超出时按最近最少使用自动淘汰
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={cacheRefreshing || cacheClearing}
+                onClick={() => void refreshCacheStats()}
+                className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-slate-200 hover:bg-white/10 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${cacheRefreshing ? 'animate-spin' : ''}`} />
+                <span>刷新</span>
+              </button>
+              <button
+                type="button"
+                disabled={cacheClearing || cacheStats.fileCount === 0}
+                onClick={() => void clearCache()}
+                className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-1.5 font-medium text-red-300 hover:bg-red-500/20 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                {cacheClearing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+                <span>{cacheClearing ? '清理中...' : '清空缓存'}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-white/8 bg-black/25 p-4 space-y-2.5">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="font-medium text-slate-300">缓存磁盘占用</span>
+              <span className="font-mono text-white">
+                {formatBytes(cacheStats.totalBytes)} / {formatBytes(cacheStats.maxBytes)}
+              </span>
+            </div>
+            <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
+              <div
+                className="h-full rounded-full bg-amber-500 transition-all"
+                style={{
+                  width: `${Math.min(
+                    100,
+                    Math.max(0, cacheStats.maxBytes > 0 ? Math.round((cacheStats.totalBytes / cacheStats.maxBytes) * 100) : 0),
+                  )}%`,
+                }}
+              />
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+              <span>共 {cacheStats.fileCount} 个已缓存转码文件</span>
+              <span className="font-mono break-all">{cacheStats.cacheDir}</span>
+            </div>
+          </div>
+
+          {cacheMsg && (
+            <div
+              role={cacheMsg.tone === 'danger' ? 'alert' : 'status'}
+              className={`flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs ${
+                cacheMsg.tone === 'danger'
+                  ? 'border-red-500/30 bg-red-500/10 text-red-300'
+                  : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+              }`}
+            >
+              {cacheMsg.tone === 'danger' ? (
+                <XCircle className="h-4 w-4 shrink-0" />
+              ) : (
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+              )}
+              <span>{cacheMsg.text}</span>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Password */}
       <div className="rounded-2xl border border-white/8 bg-[#141923] p-5 space-y-3 text-xs">

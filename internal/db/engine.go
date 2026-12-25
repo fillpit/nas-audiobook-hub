@@ -149,6 +149,22 @@ func (s *Store) Close() error {
 	return errors.Join(readErr, writeErr)
 }
 
+// StatsSummary formats current SQLite connection pool metrics for diagnostic logs.
+func (s *Store) StatsSummary() string {
+	if s == nil || s.writer == nil {
+		return "db=nil"
+	}
+	wst := s.writer.Stats()
+	if s.readDB == nil || s.readDB == s.writer {
+		return fmt.Sprintf("write={open=%d inUse=%d idle=%d waitCount=%d waitDur=%s}",
+			wst.OpenConnections, wst.InUse, wst.Idle, wst.WaitCount, wst.WaitDuration.Round(time.Millisecond))
+	}
+	rst := s.readDB.Stats()
+	return fmt.Sprintf("write={open=%d inUse=%d idle=%d waitCount=%d waitDur=%s} read={open=%d inUse=%d idle=%d waitCount=%d waitDur=%s}",
+		wst.OpenConnections, wst.InUse, wst.Idle, wst.WaitCount, wst.WaitDuration.Round(time.Millisecond),
+		rst.OpenConnections, rst.InUse, rst.Idle, rst.WaitCount, rst.WaitDuration.Round(time.Millisecond))
+}
+
 func (s *Store) migrate(ctx context.Context) error {
 	stmts := []string{
 		`CREATE TABLE IF NOT EXISTS settings (

@@ -242,6 +242,73 @@ func (m *Manager) evictTranscodeCache() {
 	}
 }
 
+// TranscodeCacheStats describes disk usage for the audio transcode cache directory.
+type TranscodeCacheStats struct {
+	FileCount  int    `json:"fileCount"`
+	TotalBytes int64  `json:"totalBytes"`
+	MaxBytes   int64  `json:"maxBytes"`
+	CacheDir   string `json:"cacheDir"`
+}
+
+// GetTranscodeCacheStats scans completed transcode cache files and returns usage statistics.
+func (m *Manager) GetTranscodeCacheStats() TranscodeCacheStats {
+	dir := m.cfg.TranscodeCacheDir()
+	stats := TranscodeCacheStats{
+		MaxBytes: m.maxCacheBytes,
+		CacheDir: dir,
+	}
+	if dir == "" {
+		return stats
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return stats
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || strings.Contains(entry.Name(), ".tmp.") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		stats.FileCount++
+		stats.TotalBytes += info.Size()
+	}
+	return stats
+}
+
+// ClearTranscodeCache removes all completed transcode cache files and returns the removed count and freed bytes.
+func (m *Manager) ClearTranscodeCache() (removed int, freedBytes int64, err error) {
+	dir := m.cfg.TranscodeCacheDir()
+	if dir == "" {
+		return 0, 0, nil
+	}
+	entries, readErr := os.ReadDir(dir)
+	if readErr != nil {
+		if os.IsNotExist(readErr) {
+			return 0, 0, nil
+		}
+		return 0, 0, readErr
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || strings.Contains(entry.Name(), ".tmp.") {
+			continue
+		}
+		info, infoErr := entry.Info()
+		sz := int64(0)
+		if infoErr == nil {
+			sz = info.Size()
+		}
+		fullPath := filepath.Join(dir, entry.Name())
+		if rmErr := os.Remove(fullPath); rmErr == nil {
+			removed++
+			freedBytes += sz
+		}
+	}
+	return removed, freedBytes, nil
+}
+
 func touchCacheFile(path string, modTime time.Time) {
 	if time.Since(modTime) > time.Minute {
 		now := time.Now()

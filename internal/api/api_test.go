@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"nas-audiobook-hub/internal/config"
 	"nas-audiobook-hub/internal/crypto"
 	"nas-audiobook-hub/internal/db"
+	"nas-audiobook-hub/internal/media"
 	"nas-audiobook-hub/internal/playback"
 )
 
@@ -438,5 +440,109 @@ func TestMultiUserCRUDPermissionsAndIsolation(t *testing.T) {
 	// Delete alice -> 200
 	if rec := doReq(http.MethodDelete, "/users/"+aliceID, adminTok, nil); rec.Code != http.StatusOK {
 		t.Fatalf("delete alice expected 200, got %d", rec.Code)
+	}
+}
+
+func TestAdminTranscodeCacheEndpoints(t *testing.T) {
+	srv, store, h := newTestAPIServer(t)
+	srv.Media = media.NewManager(srv.Cfg)
+	ctx := context.Background()
+
+	// Seed cache directory with two completed files and one .tmp. file
+	cacheDir := srv.Cfg.TranscodeCacheDir()
+	if err := os.WriteFile(filepath.Join(cacheDir, "a.m4a"), bytes.Repeat([]byte("a"), 128), 0o644); err != nil {
+		t.Fatalf("write a.m4a: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "b.mp3"), bytes.Repeat([]byte("b"), 256), 0o644); err != nil {
+		t.Fatalf("write b.mp3: %v", err)
+	}
+	tmpFile := filepath.Join(cacheDir, "c.m4a.tmp.123")
+	if err := os.WriteFile(tmpFile, bytes.Repeat([]byte("t"), 64), 0o644); err != nil {
+		t.Fatalf("write tmp: %v", err)
+	}
+
+	// Unauthenticated -> 401
+	unauthRec := httptest.NewRecorder()
+	h.ServeHTTP(unauthRec, httptest.NewRequest(http.MethodGet, "/cache/transcode", nil))
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 unauthenticated, got %d", unauthRec.Code)
+	}
+
+	// Non-admin user -> 403
+	_, err := store.CreateUser(ctx, db.CreateUserInput{
+		Username: "listener",
+		Password: "password123",
+	})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	code, userTok := loginAPI(t, h, "listener", "password123")
+	if code != http.StatusOK || userTok == "" {
+		t.Fatalf("listener login failed: %d", code)
+	}
+	reqUser := httptest.NewRequest(http.MethodGet, "/cache/transcode", nil)
+	reqUser.Header.Set("Authorization", "Bearer "+userTok)
+	recUser := httptest.NewRecorder()
+	h.ServeHTTP(recUser, reqUser)
+	if recUser.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-admin GET /cache/transcode, got %d", recUser.Code)
+	}
+
+	// Admin login
+	_, adminTok := loginAPI(t, h, "admin", "admin123")
+	doAdmin := func(method, path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil)
+		req.Header.Set("Authorization", "Bearer "+adminTok)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// GET /settings includes transcodeCache
+	settingsRec := doAdmin(http.MethodGet, "/settings")
+	if settingsRec.Code != http.StatusOK {
+		t.Fatalf("GET /settings expected 200, got %d", settingsRec.Code)
+	}
+	var settingsPayload struct {
+		TranscodeCache *media.TranscodeCacheStats `json:"transcodeCache"`
+	}
+	if err := json.Unmarshal(settingsRec.Body.Bytes(), &settingsPayload); err != nil {
+		t.Fatalf("decode settings: %v", err)
+	}
+	if settingsPayload.TranscodeCache == nil || settingsPayload.TranscodeCache.FileCount != 2 || settingsPayload.TranscodeCache.TotalBytes != 384 {
+		t.Fatalf("unexpected transcodeCache in /settings: %+v", settingsPayload.TranscodeCache)
+	}
+
+	// GET /cache/transcode
+	statsRec := doAdmin(http.MethodGet, "/cache/transcode")
+	if statsRec.Code != http.StatusOK {
+		t.Fatalf("GET /cache/transcode expected 200, got %d", statsRec.Code)
+	}
+	var stats media.TranscodeCacheStats
+	if err := json.Unmarshal(statsRec.Body.Bytes(), &stats); err != nil {
+		t.Fatalf("decode stats: %v", err)
+	}
+	if stats.FileCount != 2 || stats.TotalBytes != 384 {
+		t.Fatalf("unexpected stats: %+v", stats)
+	}
+
+	// DELETE /cache/transcode
+	delRec := doAdmin(http.MethodDelete, "/cache/transcode")
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("DELETE /cache/transcode expected 200, got %d", delRec.Code)
+	}
+	var delPayload struct {
+		Removed    int                       `json:"removed"`
+		FreedBytes int64                     `json:"freedBytes"`
+		Stats      media.TranscodeCacheStats `json:"stats"`
+	}
+	if err := json.Unmarshal(delRec.Body.Bytes(), &delPayload); err != nil {
+		t.Fatalf("decode clear payload: %v", err)
+	}
+	if delPayload.Removed != 2 || delPayload.FreedBytes != 384 || delPayload.Stats.FileCount != 0 || delPayload.Stats.TotalBytes != 0 {
+		t.Fatalf("unexpected clear payload: %+v", delPayload)
+	}
+	if _, err := os.Stat(tmpFile); err != nil {
+		t.Fatalf("expected .tmp. file to remain untouched, err=%v", err)
 	}
 }

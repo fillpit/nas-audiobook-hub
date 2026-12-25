@@ -346,3 +346,46 @@ func TestEvictTranscodeCacheAndCleanStaleTempFiles(t *testing.T) {
 		t.Fatal("expected .tmp. file ignored by LRU eviction")
 	}
 }
+
+func TestTranscodeCacheStatsAndClear(t *testing.T) {
+	cfg := newTestConfig(t)
+	txDir := cfg.TranscodeCacheDir()
+	if err := os.MkdirAll(txDir, 0o755); err != nil {
+		t.Fatalf("mkdir txDir: %v", err)
+	}
+	mgr := NewManager(cfg, WithMaxCacheBytes(1024))
+
+	f1 := filepath.Join(txDir, "one.mp3")
+	f2 := filepath.Join(txDir, "two.m4a")
+	tmpFile := filepath.Join(txDir, "three.tmp.999.m4a")
+	if err := os.WriteFile(f1, bytes.Repeat([]byte("1"), 100), 0o644); err != nil {
+		t.Fatalf("write f1: %v", err)
+	}
+	if err := os.WriteFile(f2, bytes.Repeat([]byte("2"), 200), 0o644); err != nil {
+		t.Fatalf("write f2: %v", err)
+	}
+	if err := os.WriteFile(tmpFile, bytes.Repeat([]byte("t"), 50), 0o644); err != nil {
+		t.Fatalf("write tmp: %v", err)
+	}
+
+	stats := mgr.GetTranscodeCacheStats()
+	if stats.FileCount != 2 || stats.TotalBytes != 300 || stats.MaxBytes != 1024 || stats.CacheDir != txDir {
+		t.Fatalf("unexpected cache stats: %+v", stats)
+	}
+
+	removed, freed, err := mgr.ClearTranscodeCache()
+	if err != nil {
+		t.Fatalf("ClearTranscodeCache: %v", err)
+	}
+	if removed != 2 || freed != 300 {
+		t.Fatalf("unexpected clear result: removed=%d freed=%d", removed, freed)
+	}
+	if _, err := os.Stat(tmpFile); err != nil {
+		t.Fatalf("expected .tmp. file preserved, err=%v", err)
+	}
+
+	after := mgr.GetTranscodeCacheStats()
+	if after.FileCount != 0 || after.TotalBytes != 0 {
+		t.Fatalf("expected empty stats after clear, got %+v", after)
+	}
+}

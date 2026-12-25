@@ -24,6 +24,11 @@ services:
       - DATA_DIR=/data
       - ADMIN_USER=admin
       - ADMIN_PASS=admin123
+      - LOG_LEVEL=info
+      # 可选：自定义日志文件路径（默认 /data/logs/storyhub.log；设为 off 可仅输出到 stderr）
+      # - LOG_FILE=/data/logs/storyhub.log
+      # 可选：转码缓存上限（单位 MB，默认 512）
+      # - TRANSCODE_CACHE_MAX_MB=512
     volumes:
       # 挂载你的有声书下载目录（支持 书名目录 + 明文 mp3/m4a，刮削整理后自动归档至 /audiobooks）
       - /volume1/downloads/audiobooks:/downloads
