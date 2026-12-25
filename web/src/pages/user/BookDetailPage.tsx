@@ -182,7 +182,7 @@ export function BookDetailPage({
   const playedSet = useMemo(() => new Set(playedEpisodeIds), [playedEpisodeIds])
 
   if (loading || !book) {
-    return <div className="py-16 text-center text-sm text-slate-400">正在加载书籍详情...</div>
+    return <div className="py-16 text-center text-sm text-sh-secondary">正在加载书籍详情...</div>
   }
 
   const pct = book.progress ? Math.round((book.progress.progressRatio || 0) * 100) : 0
@@ -226,14 +226,14 @@ export function BookDetailPage({
       <button
         type="button"
         onClick={onBack}
-        className="flex cursor-pointer items-center gap-1.5 text-xs text-slate-400 hover:text-white"
+        className="flex cursor-pointer items-center gap-1.5 text-xs text-sh-secondary hover:text-sh-heading"
       >
         <ArrowLeft className="h-4 w-4" />
         <span>返回</span>
       </button>
 
       {/* Hero */}
-      <div className="flex flex-col gap-6 rounded-2xl border border-white/10 bg-[#141923] p-6 md:flex-row">
+      <div className="flex flex-col gap-6 rounded-2xl border border-sh-border bg-sh-surface p-6 md:flex-row">
         <BookCover
           bookId={book.id}
           title={book.title}
@@ -245,9 +245,9 @@ export function BookDetailPage({
         <div className="flex flex-1 flex-col justify-between gap-4">
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-2xl font-bold text-white">{book.title}</h2>
+              <h2 className="text-2xl font-bold text-sh-heading">{book.title}</h2>
               {book.genre && (
-                <span className="rounded-md bg-amber-500/15 px-2 py-0.5 text-xs text-amber-300">
+                <span className="rounded-md bg-sh-accent-soft px-2 py-0.5 text-xs text-sh-accent-text">
                   {book.genre}
                 </span>
               )}
@@ -255,31 +255,31 @@ export function BookDetailPage({
                 <span
                   className={`rounded-md px-2 py-0.5 text-xs ${
                     listenBadge.variant === 'finished'
-                      ? 'bg-emerald-500/15 text-emerald-300'
-                      : 'bg-amber-500/15 text-amber-300'
+                      ? 'bg-sh-success-soft text-sh-success-text'
+                      : 'bg-sh-accent-soft text-sh-accent-text'
                   }`}
                 >
                   {listenBadge.text}
                 </span>
               )}
               {listenBadge?.variant === 'relistening' && (book.progress?.finishCount || 0) > 0 && (
-                <span className="rounded-md bg-emerald-500/12 px-2 py-0.5 text-xs text-emerald-300/90">
+                <span className="rounded-md bg-sh-success-soft px-2 py-0.5 text-xs text-sh-success-text">
                   已听完 {book.progress?.finishCount} 遍
                 </span>
               )}
             </div>
 
-            <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-xs text-slate-300">
+            <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-xs text-sh-fg">
               <span>作者：{book.author || '未知作者'}</span>
               {book.narrator && <span>演播：{book.narrator}</span>}
               {book.series && <span>系列：{book.series}</span>}
               <span>{book.episodeCount} 集</span>
               <span>总时长：{formatTotalHours(book.totalDuration)}</span>
-              {pct > 0 && <span className="text-amber-400">当前进度：{pct}%</span>}
+              {pct > 0 && <span className="text-sh-accent">当前进度：{pct}%</span>}
             </div>
 
             {book.description && (
-              <p className="mt-3 line-clamp-4 text-xs leading-relaxed text-slate-400">
+              <p className="mt-3 line-clamp-4 text-xs leading-relaxed text-sh-secondary">
                 {book.description}
               </p>
             )}
@@ -290,7 +290,7 @@ export function BookDetailPage({
               <button
                 type="button"
                 onClick={() => void relistenBook(book)}
-                className="flex cursor-pointer items-center gap-2 rounded-xl bg-amber-500 px-5 py-2.5 text-sm font-semibold text-slate-950 hover:bg-amber-400"
+                className="flex cursor-pointer items-center gap-2 rounded-xl bg-sh-accent px-5 py-2.5 text-sm font-semibold text-sh-on-accent hover:bg-sh-accent-hover"
               >
                 <RotateCcw className="h-4 w-4" />
                 <span>再听一遍（第 {(book.progress.finishCount || 1) + 1} 遍）</span>
@@ -299,7 +299,7 @@ export function BookDetailPage({
               <button
                 type="button"
                 onClick={() => void resumeBook(book)}
-                className="flex cursor-pointer items-center gap-2 rounded-xl bg-amber-500 px-5 py-2.5 text-sm font-semibold text-slate-950 hover:bg-amber-400"
+                className="flex cursor-pointer items-center gap-2 rounded-xl bg-sh-accent px-5 py-2.5 text-sm font-semibold text-sh-on-accent hover:bg-sh-accent-hover"
               >
                 <Play className="h-4 w-4 fill-current" />
                 <span>{pct > 0 ? '继续收听' : '从第 1 集播放'}</span>
@@ -309,9 +309,9 @@ export function BookDetailPage({
             <button
               type="button"
               onClick={() => void toggleFinished()}
-              className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2 text-xs text-slate-200 hover:bg-white/10"
+              className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-sh-border bg-sh-tint px-3.5 py-2 text-xs text-sh-fg hover:bg-sh-tint-hover"
             >
-              <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+              <CheckCircle2 className="h-4 w-4 text-sh-success-text" />
               <span>{book.progress?.isFinished ? '取消已听完' : '标记已听完'}</span>
             </button>
 
@@ -319,9 +319,9 @@ export function BookDetailPage({
               <button
                 type="button"
                 onClick={() => void resetPlayedEpisodes()}
-                className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2 text-xs text-slate-200 hover:bg-white/10"
+                className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-sh-border bg-sh-tint px-3.5 py-2 text-xs text-sh-fg hover:bg-sh-tint-hover"
               >
-                <RotateCcw className="h-3.5 w-3.5 text-slate-400" />
+                <RotateCcw className="h-3.5 w-3.5 text-sh-secondary" />
                 <span>重置已播</span>
               </button>
             )}
@@ -331,16 +331,16 @@ export function BookDetailPage({
                 <button
                   type="button"
                   onClick={() => setShowScrape(true)}
-                  className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2 text-xs text-slate-200 hover:bg-white/10"
+                  className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-sh-border bg-sh-tint px-3.5 py-2 text-xs text-sh-fg hover:bg-sh-tint-hover"
                 >
-                  <Sparkles className="h-4 w-4 text-amber-400" />
+                  <Sparkles className="h-4 w-4 text-sh-accent" />
                   <span>在线刮削</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setShowEdit(true)}
-                  className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2 text-xs text-slate-200 hover:bg-white/10"
+                  className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-sh-border bg-sh-tint px-3.5 py-2 text-xs text-sh-fg hover:bg-sh-tint-hover"
                 >
                   <Edit3 className="h-4 w-4" />
                   <span>编辑信息</span>
@@ -353,10 +353,10 @@ export function BookDetailPage({
 
       {/* Skip Intro / Outro Preferences */}
       {isAdmin && (
-        <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-white/8 bg-[#141923] px-5 py-3.5 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-sh-border bg-sh-surface px-5 py-3.5 text-xs">
           <div className="flex flex-wrap items-center gap-4">
-            <span className="font-medium text-slate-200">专属跳过片头/片尾：</span>
-            <label className="flex items-center gap-2 text-slate-400">
+            <span className="font-medium text-sh-fg">专属跳过片头/片尾：</span>
+            <label className="flex items-center gap-2 text-sh-secondary">
               <span>跳过片头</span>
               <input
                 type="number"
@@ -364,11 +364,11 @@ export function BookDetailPage({
                 max={600}
                 value={skipIntro}
                 onChange={(e) => setSkipIntro(Number(e.target.value) || 0)}
-                className="w-16 rounded-lg border border-white/10 bg-black/30 px-2 py-1 text-center text-white"
+                className="w-16 rounded-lg border border-sh-border bg-sh-recessed px-2 py-1 text-center text-sh-heading"
               />
               <span>秒</span>
             </label>
-            <label className="flex items-center gap-2 text-slate-400">
+            <label className="flex items-center gap-2 text-sh-secondary">
               <span>跳过片尾</span>
               <input
                 type="number"
@@ -376,7 +376,7 @@ export function BookDetailPage({
                 max={600}
                 value={skipOutro}
                 onChange={(e) => setSkipOutro(Number(e.target.value) || 0)}
-                className="w-16 rounded-lg border border-white/10 bg-black/30 px-2 py-1 text-center text-white"
+                className="w-16 rounded-lg border border-sh-border bg-sh-recessed px-2 py-1 text-center text-sh-heading"
               />
               <span>秒</span>
             </label>
@@ -384,7 +384,7 @@ export function BookDetailPage({
           <button
             type="button"
             onClick={() => void savePrefs()}
-            className="cursor-pointer rounded-lg bg-amber-500/20 px-3 py-1.5 font-medium text-amber-300 hover:bg-amber-500/30"
+            className="cursor-pointer rounded-lg bg-sh-accent-soft px-3 py-1.5 font-medium text-sh-accent-text hover:bg-sh-accent-soft"
           >
             {prefsSaved ? '已保存并同步' : '保存跳过设置'}
           </button>
@@ -393,28 +393,28 @@ export function BookDetailPage({
 
       {/* Bookmarks */}
       {bookmarks.length > 0 && (
-        <div className="rounded-2xl border border-white/8 bg-[#141923] p-4">
-          <div className="mb-2.5 flex items-center gap-1.5 text-xs font-semibold text-slate-300">
-            <BookmarkIcon className="h-4 w-4 text-amber-400" />
+        <div className="rounded-2xl border border-sh-border bg-sh-surface p-4">
+          <div className="mb-2.5 flex items-center gap-1.5 text-xs font-semibold text-sh-fg">
+            <BookmarkIcon className="h-4 w-4 text-sh-accent" />
             <span>听书书签（{bookmarks.length}）</span>
           </div>
           <div className="flex flex-wrap gap-2">
             {bookmarks.map((bm) => (
               <div
                 key={bm.id}
-                className="flex items-center gap-2 rounded-xl border border-white/10 bg-black/25 px-3 py-1.5 text-xs"
+                className="flex items-center gap-2 rounded-xl border border-sh-border bg-sh-recessed px-3 py-1.5 text-xs"
               >
                 <button
                   type="button"
                   onClick={() => void jumpToBookmark(bm)}
-                  className="cursor-pointer text-slate-200 hover:text-amber-300"
+                  className="cursor-pointer text-sh-fg hover:text-sh-accent-text"
                 >
                   {bm.title || formatDuration(bm.totalPositionSec)}
                 </button>
                 <button
                   type="button"
                   onClick={() => void removeBookmark(bm.id)}
-                  className="cursor-pointer text-slate-500 hover:text-red-400"
+                  className="cursor-pointer text-sh-tertiary hover:text-sh-danger-text"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
@@ -425,12 +425,12 @@ export function BookDetailPage({
       )}
 
       {/* Episode List with 50-episode Chunk Tabs */}
-      <div className="rounded-2xl border border-white/8 bg-[#141923] p-5">
+      <div className="rounded-2xl border border-sh-border bg-sh-surface p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">
-            <div className="text-sm font-semibold text-white">章节选集（共 {totalEpisodes} 集）</div>
+            <div className="text-sm font-semibold text-sh-heading">章节选集（共 {totalEpisodes} 集）</div>
             {playedCount > 0 && (
-              <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/12 px-2 py-0.5 text-xs tabular-nums text-emerald-300">
+              <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/12 px-2 py-0.5 text-xs tabular-nums text-sh-success-text">
                 <CheckCircle2 className="h-3.5 w-3.5" />
                 已播 {playedCount}/{totalEpisodes} 集
               </span>
@@ -442,7 +442,7 @@ export function BookDetailPage({
               setOrder((o) => (o === 'asc' ? 'desc' : 'asc'))
               setChunkIdx(0)
             }}
-            className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-slate-300 hover:bg-white/10"
+            className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-sh-border bg-sh-tint px-3 py-1.5 text-xs text-sh-fg hover:bg-sh-tint-hover"
           >
             <ArrowUpDown className="h-3.5 w-3.5" />
             <span>{order === 'asc' ? '正序' : '倒序'}</span>
@@ -459,10 +459,10 @@ export function BookDetailPage({
                 activeIndexNum <= tab.maxIndex
               const isSelected = chunkIdx === tab.idx
               const tabColorClass = isSelected
-                ? 'bg-amber-500 text-slate-950'
+                ? 'bg-sh-accent text-sh-on-accent'
                 : tabHasActive
-                  ? 'border border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20'
-                  : 'bg-white/5 text-slate-300 hover:bg-white/10'
+                  ? 'border border-sh-accent-border bg-sh-accent-soft text-sh-accent-text hover:bg-sh-accent-soft'
+                  : 'bg-sh-tint text-sh-fg hover:bg-sh-tint-hover'
               return (
                 <button
                   key={tab.idx}
@@ -480,23 +480,23 @@ export function BookDetailPage({
           </div>
         )}
 
-        <div className="divide-y divide-white/5">
+        <div className="divide-y divide-sh-border-subtle">
           {episodes.map((ep) => {
             const state = getEpisodePlaybackState(ep)
             const rowClass =
               state === 'current'
-                ? 'bg-amber-500/15 text-amber-300'
+                ? 'bg-sh-accent-soft text-sh-accent-text'
                 : state === 'lastPlayed'
-                  ? 'bg-amber-500/8 text-amber-200 hover:bg-amber-500/15'
+                  ? 'bg-sh-accent-soft text-sh-accent-text hover:bg-sh-accent-soft'
                   : state === 'played'
-                    ? 'text-slate-400 hover:bg-white/5 hover:text-slate-200'
-                    : 'text-slate-200 hover:bg-white/5'
+                    ? 'text-sh-secondary hover:bg-sh-tint hover:text-sh-fg'
+                    : 'text-sh-fg hover:bg-sh-tint'
             const indexClass =
               state === 'current' || state === 'lastPlayed'
-                ? 'text-amber-400/80'
+                ? 'text-sh-accent'
                 : state === 'played'
-                  ? 'text-slate-600'
-                  : 'text-slate-500'
+                  ? 'text-sh-tertiary'
+                  : 'text-sh-tertiary'
             const isManualPlayed = playedSet.has(ep.id)
             return (
               <div
@@ -511,16 +511,16 @@ export function BookDetailPage({
                   <span className="flex w-4 shrink-0 items-center justify-center">
                     {state === 'current' ? (
                       playing ? (
-                        <Volume2 className="h-3.5 w-3.5 text-amber-400" />
+                        <Volume2 className="h-3.5 w-3.5 text-sh-accent" />
                       ) : (
-                        <Play className="h-3.5 w-3.5 fill-current text-amber-400" />
+                        <Play className="h-3.5 w-3.5 fill-current text-sh-accent" />
                       )
                     ) : state === 'lastPlayed' ? (
-                      <Play className="h-3.5 w-3.5 fill-current text-amber-400" />
+                      <Play className="h-3.5 w-3.5 fill-current text-sh-accent" />
                     ) : state === 'played' ? (
-                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400/75" />
+                      <CheckCircle2 className="h-3.5 w-3.5 text-sh-success-text/75" />
                     ) : (
-                      <span className="h-1.5 w-1.5 rounded-full bg-white/15" />
+                      <span className="h-1.5 w-1.5 rounded-full bg-sh-tint" />
                     )}
                   </span>
                   <span className={`w-10 shrink-0 text-xs tabular-nums ${indexClass}`}>
@@ -528,12 +528,12 @@ export function BookDetailPage({
                   </span>
                   <span className="truncate font-medium">{ep.title}</span>
                   {state === 'current' && (
-                    <span className="shrink-0 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-200">
+                    <span className="shrink-0 rounded bg-sh-accent-soft px-1.5 py-0.5 text-[10px] font-medium text-sh-accent-text">
                       {playing ? '正在播放' : '已暂停'}
                     </span>
                   )}
                   {state === 'lastPlayed' && (
-                    <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300">
+                    <span className="shrink-0 rounded bg-sh-accent-soft px-1.5 py-0.5 text-[10px] text-sh-accent-text">
                       上次听到
                       {book.progress && book.progress.episodePositionSec > 0
                         ? ` · ${formatDuration(book.progress.episodePositionSec)}`
@@ -550,7 +550,7 @@ export function BookDetailPage({
                         e.stopPropagation()
                         void markUpToEpisodePlayed(ep)
                       }}
-                      className="cursor-pointer rounded bg-white/5 px-1.5 py-0.5 text-[10px] text-slate-400 opacity-0 transition hover:bg-white/12 hover:text-slate-200 group-hover:opacity-100 focus:opacity-100"
+                      className="cursor-pointer rounded bg-sh-tint px-1.5 py-0.5 text-[10px] text-sh-secondary opacity-0 transition hover:bg-sh-tint-hover hover:text-sh-fg group-hover:opacity-100 focus:opacity-100"
                     >
                       此前已播
                     </button>
@@ -564,13 +564,13 @@ export function BookDetailPage({
                     }}
                     className={`cursor-pointer rounded px-1.5 py-0.5 text-[10px] transition ${
                       isManualPlayed
-                        ? 'bg-emerald-500/12 text-emerald-300/90 hover:bg-emerald-500/20'
-                        : 'bg-white/5 text-slate-400 opacity-0 hover:bg-white/12 hover:text-slate-200 group-hover:opacity-100 focus:opacity-100'
+                        ? 'bg-sh-success-soft text-sh-success-text hover:opacity-90'
+                        : 'bg-sh-tint text-sh-secondary opacity-0 hover:bg-sh-tint-hover hover:text-sh-fg group-hover:opacity-100 focus:opacity-100'
                     }`}
                   >
                     {isManualPlayed ? '已播' : '标已播'}
                   </button>
-                  <span className="ml-1 text-xs tabular-nums text-slate-500">
+                  <span className="ml-1 text-xs tabular-nums text-sh-tertiary">
                     {ep.duration > 0 ? formatDuration(ep.duration) : ep.suffix.toUpperCase()}
                   </span>
                 </div>

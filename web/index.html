@@ -1,14 +1,32 @@
 <!doctype html>
-<html lang="zh-CN" class="dark">
+<html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="dark" />
+    <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#0b0d12" />
+    <script>
+      (function () {
+        var meta = document.querySelector('meta[name="color-scheme"]');
+        var themeMeta = document.querySelector('meta[name="theme-color"]');
+        var stored = null;
+        try {
+          stored = localStorage.getItem('storyhub_color_scheme');
+        } catch (e) {}
+        var content = stored === 'light' || stored === 'dark' ? stored : 'light dark';
+        if (meta) meta.setAttribute('content', content);
+        var isDark =
+          content === 'dark' ||
+          (content === 'light dark' &&
+            typeof window.matchMedia === 'function' &&
+            window.matchMedia('(prefers-color-scheme: dark)').matches);
+        if (themeMeta) themeMeta.setAttribute('content', isDark ? '#0b0d12' : '#f6f5f2');
+      })();
+    </script>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>StoryHub · 私人有声书房</title>
   </head>
-  <body class="bg-[#0b0d12] text-slate-100 antialiased selection:bg-amber-500/30 selection:text-amber-200">
+  <body class="bg-sh-canvas text-sh-fg antialiased selection:bg-sh-accent-soft selection:text-sh-accent-text">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

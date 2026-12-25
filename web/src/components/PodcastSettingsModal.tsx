@@ -74,14 +74,14 @@ export function PodcastSettingsModal({
   }
 
   return (
-    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
-      <div className="w-full max-w-lg rounded-2xl border border-white/10 bg-[#141923] shadow-2xl">
-        <div className="flex items-center justify-between border-b border-white/8 px-5 py-4">
-          <h3 className="text-base font-bold text-white">播客订阅与归档设置</h3>
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+      <div className="w-full max-w-lg rounded-2xl border border-sh-border bg-sh-surface shadow-2xl">
+        <div className="flex items-center justify-between border-b border-sh-border px-5 py-4">
+          <h3 className="text-base font-bold text-sh-heading">播客订阅与归档设置</h3>
           <button
             type="button"
             onClick={onClose}
-            className="cursor-pointer rounded-lg p-1 text-slate-400 hover:bg-white/8 hover:text-white"
+            className="cursor-pointer rounded-lg p-1 text-sh-secondary hover:bg-sh-tint-hover hover:text-sh-heading"
           >
             <X className="h-5 w-5" />
           </button>
@@ -89,10 +89,10 @@ export function PodcastSettingsModal({
 
         <div className="space-y-4 p-5 text-xs">
           {err && (
-            <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-red-300">{err}</div>
+            <div className="rounded-xl border border-sh-danger-border bg-sh-danger-soft px-3 py-2 text-sh-danger-text">{err}</div>
           )}
 
-          <label className="flex cursor-pointer items-center justify-between rounded-xl border border-white/8 bg-black/25 px-3.5 py-2.5 text-slate-200">
+          <label className="flex cursor-pointer items-center justify-between rounded-xl border border-sh-border bg-sh-recessed px-3.5 py-2.5 text-sh-fg">
             <span>RSS 刷新发现新单集时自动归档下载</span>
             <input
               type="checkbox"
@@ -104,64 +104,64 @@ export function PodcastSettingsModal({
 
           <div className="grid grid-cols-2 gap-3">
             <label className="block">
-              <span className="mb-1 block text-slate-400">单次刷新最大自动下载数（0=不限）</span>
+              <span className="mb-1 block text-sh-secondary">单次刷新最大自动下载数（0=不限）</span>
               <input
                 type="number"
                 min={0}
                 value={autoDownloadLimit}
                 onChange={(e) => setAutoDownloadLimit(Math.max(0, Number(e.target.value) || 0))}
-                className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-white"
+                className="w-full rounded-xl border border-sh-border bg-sh-recessed px-3 py-2 text-sh-heading"
               />
             </label>
 
             <label className="block">
-              <span className="mb-1 block text-slate-400">本地保留最新期数（0=永久防下架）</span>
+              <span className="mb-1 block text-sh-secondary">本地保留最新期数（0=永久防下架）</span>
               <input
                 type="number"
                 min={0}
                 value={retentionCount}
                 onChange={(e) => setRetentionCount(Math.max(0, Number(e.target.value) || 0))}
-                className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-white"
+                className="w-full rounded-xl border border-sh-border bg-sh-recessed px-3 py-2 text-sh-heading"
               />
             </label>
 
             <label className="block">
-              <span className="mb-1 block text-slate-400">跳过片头（秒）</span>
+              <span className="mb-1 block text-sh-secondary">跳过片头（秒）</span>
               <input
                 type="number"
                 min={0}
                 value={skipIntroSec}
                 onChange={(e) => setSkipIntroSec(Math.max(0, Number(e.target.value) || 0))}
-                className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-white"
+                className="w-full rounded-xl border border-sh-border bg-sh-recessed px-3 py-2 text-sh-heading"
               />
             </label>
 
             <label className="block">
-              <span className="mb-1 block text-slate-400">跳过片尾（秒）</span>
+              <span className="mb-1 block text-sh-secondary">跳过片尾（秒）</span>
               <input
                 type="number"
                 min={0}
                 value={skipOutroSec}
                 onChange={(e) => setSkipOutroSec(Math.max(0, Number(e.target.value) || 0))}
-                className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-white"
+                className="w-full rounded-xl border border-sh-border bg-sh-recessed px-3 py-2 text-sh-heading"
               />
             </label>
           </div>
 
-          <div className="rounded-xl border border-white/6 bg-black/20 p-3 text-[11px] text-slate-400">
-            <div>订阅地址：<span className="font-mono text-slate-300 break-all">{podcast.feedUrl}</span></div>
-            <div className="mt-1">本地归档子目录：<span className="font-mono text-slate-300">{podcast.relDir || '-'}</span></div>
+          <div className="rounded-xl border border-sh-border-subtle bg-sh-recessed p-3 text-[11px] text-sh-secondary">
+            <div>订阅地址：<span className="font-mono text-sh-fg break-all">{podcast.feedUrl}</span></div>
+            <div className="mt-1">本地归档子目录：<span className="font-mono text-sh-fg">{podcast.relDir || '-'}</span></div>
           </div>
 
           {/* Danger zone: unsubscribe */}
-          <div className="rounded-xl border border-red-500/20 bg-red-500/5 p-3.5 space-y-2.5">
+          <div className="rounded-xl border border-sh-danger-border bg-red-500/5 p-3.5 space-y-2.5">
             {!confirmUnsub ? (
               <div className="flex items-center justify-between">
-                <span className="text-slate-300">不再订阅该播客？</span>
+                <span className="text-sh-fg">不再订阅该播客？</span>
                 <button
                   type="button"
                   onClick={() => setConfirmUnsub(true)}
-                  className="flex cursor-pointer items-center gap-1 rounded-lg border border-red-500/30 px-3 py-1.5 text-red-300 hover:bg-red-500/15"
+                  className="flex cursor-pointer items-center gap-1 rounded-lg border border-sh-danger-border px-3 py-1.5 text-sh-danger-text hover:bg-sh-danger-soft"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                   <span>取消订阅</span>
@@ -169,7 +169,7 @@ export function PodcastSettingsModal({
               </div>
             ) : (
               <div className="space-y-2.5">
-                <label className="flex cursor-pointer items-center gap-2 text-red-200">
+                <label className="flex cursor-pointer items-center gap-2 text-sh-danger-text">
                   <input
                     type="checkbox"
                     checked={deleteFiles}
@@ -182,7 +182,7 @@ export function PodcastSettingsModal({
                   <button
                     type="button"
                     onClick={() => setConfirmUnsub(false)}
-                    className="cursor-pointer rounded-lg bg-white/10 px-3 py-1.5 text-slate-300 hover:bg-white/15"
+                    className="cursor-pointer rounded-lg bg-sh-tint px-3 py-1.5 text-sh-fg hover:bg-sh-tint-hover"
                   >
                     取消
                   </button>
@@ -201,11 +201,11 @@ export function PodcastSettingsModal({
           </div>
         </div>
 
-        <div className="flex justify-end gap-2 border-t border-white/8 px-5 py-3.5 text-xs">
+        <div className="flex justify-end gap-2 border-t border-sh-border px-5 py-3.5 text-xs">
           <button
             type="button"
             onClick={onClose}
-            className="cursor-pointer rounded-xl bg-white/8 px-4 py-2 text-slate-300 hover:bg-white/12"
+            className="cursor-pointer rounded-xl bg-sh-tint px-4 py-2 text-sh-fg hover:bg-sh-tint-hover"
           >
             关闭
           </button>
@@ -213,7 +213,7 @@ export function PodcastSettingsModal({
             type="button"
             disabled={saving}
             onClick={() => void save()}
-            className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+            className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-sh-accent px-4 py-2 font-semibold text-sh-on-accent hover:bg-sh-accent-hover disabled:opacity-50"
           >
             {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
             <span>保存设置</span>

@@ -861,6 +861,73 @@ func (s *Store) ListLatestPodcastEpisodes(ctx context.Context, username string, 
 	return res, total, rows.Err()
 }
 
+// SearchPodcastEpisodes searches podcast episodes by title, summary, podcast metadata, or completed AI overview.
+func (s *Store) SearchPodcastEpisodes(ctx context.Context, username, query string, limit int) ([]PodcastEpisode, int, error) {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return []PodcastEpisode{}, 0, nil
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	like := "%" + q + "%"
+	whereSQL := ` WHERE (
+		pe.title LIKE ?
+		OR pe.summary LIKE ?
+		OR p.title LIKE ?
+		OR p.author LIKE ?
+		OR (ai.summary_status = 'completed' AND ai.overview LIKE ?)
+	)`
+	filterArgs := []any{like, like, like, like, like}
+
+	var total int
+	countSQL := `SELECT COUNT(*)
+		FROM podcast_episodes pe
+		JOIN podcasts p ON p.id = pe.podcast_id
+		LEFT JOIN podcast_episode_ai ai ON ai.episode_id = pe.id` + whereSQL
+	if err := s.reader().QueryRowContext(ctx, countSQL, filterArgs...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	listSQL := `SELECT ` + episodeSelectCols(true) + `,
+		p.title, p.author, p.cover_art_id,
+		pp.username, pp.podcast_id, pp.episode_id, pp.position_sec, pp.duration_sec,
+		pp.progress_ratio, pp.playback_speed, pp.is_finished, pp.last_played_at, pp.updated_at,
+		pp.updated_at_ms, pp.device_id,
+		ai.transcript_status, ai.summary_status, ai.translation_status
+		FROM podcast_episodes pe
+		JOIN podcasts p ON p.id = pe.podcast_id
+		LEFT JOIN podcast_progress pp ON pp.episode_id = pe.id AND pp.username = ?
+		LEFT JOIN podcast_episode_ai ai ON ai.episode_id = pe.id` +
+		whereSQL +
+		` ORDER BY pe.published_at DESC, pe.created_at DESC LIMIT ?`
+
+	listArgs := make([]any, 0, 1+len(filterArgs)+1)
+	listArgs = append(listArgs, username)
+	listArgs = append(listArgs, filterArgs...)
+	listArgs = append(listArgs, limit)
+
+	rows, err := s.reader().QueryContext(ctx, listSQL, listArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	res := make([]PodcastEpisode, 0)
+	for rows.Next() {
+		ep, err := scanPodcastEpisodeWithMeta(rows, true)
+		if err != nil {
+			return nil, 0, err
+		}
+		res = append(res, ep)
+	}
+	return res, total, rows.Err()
+}
+
 func (s *Store) ListInProgressPodcastEpisodes(ctx context.Context, username string, limit int) ([]PodcastEpisode, error) {
 	if limit <= 0 {
 		limit = 12

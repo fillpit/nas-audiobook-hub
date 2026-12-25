@@ -92,6 +92,7 @@ func (s *Server) Routes() http.Handler {
 		pr.Put("/auth/profile", s.handleUpdateProfile)
 		pr.Post("/auth/password", s.handleChangePassword)
 		pr.Get("/events/progress", s.handleProgressEvents)
+		pr.Get("/search", s.handleGlobalSearch)
 
 		// Audiobook read & personal progress endpoints
 		pr.Group(func(ar chi.Router) {

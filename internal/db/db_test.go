@@ -1112,3 +1112,68 @@ func TestUserCRUDAndLifecycle(t *testing.T) {
 		t.Fatalf("expected bob played episodes deleted, got %+v", played)
 	}
 }
+
+func TestSearchPodcastEpisodes(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+
+	pod := Podcast{
+		ID:      "pod-search-1",
+		FeedURL: "https://example.com/search.xml",
+		Title:   "深度科技电台",
+		Author:  "张明",
+	}
+	if err := st.UpsertPodcast(ctx, &pod); err != nil {
+		t.Fatalf("UpsertPodcast: %v", err)
+	}
+	eps := []PodcastEpisode{
+		{
+			ID:          "pe-s-1",
+			PodcastID:   pod.ID,
+			GUID:        "g1",
+			Title:       "量子计算入门",
+			Summary:     "聊聊超导量子比特",
+			AudioURL:    "https://example.com/1.mp3",
+			PublishedAt: 200,
+		},
+		{
+			ID:          "pe-s-2",
+			PodcastID:   pod.ID,
+			GUID:        "g2",
+			Title:       "普通日常闲聊",
+			Summary:     "没有什么特别关键词",
+			AudioURL:    "https://example.com/2.mp3",
+			PublishedAt: 100,
+		},
+	}
+	if _, err := st.UpsertPodcastEpisodes(ctx, pod.ID, eps); err != nil {
+		t.Fatalf("UpsertPodcastEpisodes: %v", err)
+	}
+	if err := st.SavePodcastEpisodeAISummaryResult(ctx, "pe-s-2", pod.ID, "gpt-test", "本集深入探讨火星殖民与星舰推进", nil, nil); err != nil {
+		t.Fatalf("SavePodcastEpisodeAISummaryResult: %v", err)
+	}
+
+	// Empty query returns empty without error
+	emptyItems, emptyTotal, err := st.SearchPodcastEpisodes(ctx, "admin", "   ", 10)
+	if err != nil || len(emptyItems) != 0 || emptyTotal != 0 {
+		t.Fatalf("expected empty result for blank query, got len=%d total=%d err=%v", len(emptyItems), emptyTotal, err)
+	}
+
+	// Match by episode title
+	byTitle, total, err := st.SearchPodcastEpisodes(ctx, "admin", "量子", 10)
+	if err != nil || total != 1 || len(byTitle) != 1 || byTitle[0].ID != "pe-s-1" {
+		t.Fatalf("title search unexpected: total=%d len=%d err=%v", total, len(byTitle), err)
+	}
+
+	// Match by podcast title (hits both episodes)
+	byPod, total, err := st.SearchPodcastEpisodes(ctx, "admin", "深度科技", 1)
+	if err != nil || total != 2 || len(byPod) != 1 || byPod[0].ID != "pe-s-1" {
+		t.Fatalf("podcast title search unexpected: total=%d len=%d err=%v", total, len(byPod), err)
+	}
+
+	// Match by completed AI overview
+	byAI, total, err := st.SearchPodcastEpisodes(ctx, "admin", "火星殖民", 10)
+	if err != nil || total != 1 || len(byAI) != 1 || byAI[0].ID != "pe-s-2" {
+		t.Fatalf("AI overview search unexpected: total=%d len=%d err=%v", total, len(byAI), err)
+	}
+}

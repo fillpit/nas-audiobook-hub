@@ -40,8 +40,8 @@ function PolicySwitch({ label, desc, checked, disabled, onChange }: PolicySwitch
     <label
       className={`flex items-start gap-2.5 rounded-xl border p-3 transition ${
         disabled
-          ? 'cursor-not-allowed border-white/5 bg-black/15 opacity-60'
-          : 'cursor-pointer border-white/10 bg-black/25 hover:border-white/20'
+          ? 'cursor-not-allowed border-sh-border-subtle bg-sh-recessed opacity-60'
+          : 'cursor-pointer border-sh-border bg-sh-recessed hover:border-sh-border-strong'
       }`}
     >
       <input
@@ -52,8 +52,8 @@ function PolicySwitch({ label, desc, checked, disabled, onChange }: PolicySwitch
         className="mt-0.5 accent-amber-500"
       />
       <div className="min-w-0 flex-1">
-        <div className="text-xs font-medium text-white">{label}</div>
-        <div className="mt-0.5 text-[11px] text-slate-400">{desc}</div>
+        <div className="text-xs font-medium text-sh-heading">{label}</div>
+        <div className="mt-0.5 text-[11px] text-sh-secondary">{desc}</div>
       </div>
     </label>
   )
@@ -241,11 +241,11 @@ export function AdminUsersPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="flex items-center gap-2 text-xl font-bold text-white">
-            <Users className="h-5 w-5 text-amber-400" />
+          <h2 className="flex items-center gap-2 text-xl font-bold text-sh-heading">
+            <Users className="h-5 w-5 text-sh-accent" />
             <span>用户管理</span>
           </h2>
-          <p className="mt-1 text-xs text-slate-400">
+          <p className="mt-1 text-xs text-sh-secondary">
             参考 Emby 多成员策略：共享有声书与播客媒体库，按成员隔离收听进度、书签与功能权限
           </p>
         </div>
@@ -253,7 +253,7 @@ export function AdminUsersPage() {
         <button
           type="button"
           onClick={openCreateModal}
-          className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400"
+          className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-sh-accent px-4 py-2 text-xs font-semibold text-sh-on-accent hover:bg-sh-accent-hover"
         >
           <Plus className="h-4 w-4" />
           <span>添加用户</span>
@@ -261,18 +261,18 @@ export function AdminUsersPage() {
       </div>
 
       {msg && (
-        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-300">
+        <div className="rounded-xl border border-sh-success-border bg-sh-success-soft px-4 py-2.5 text-xs text-sh-success-text">
           {msg}
         </div>
       )}
       {err && (
-        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-300">
+        <div className="rounded-xl border border-sh-danger-border bg-sh-danger-soft px-4 py-2.5 text-xs text-sh-danger-text">
           {err}
         </div>
       )}
 
       {loading ? (
-        <div className="py-12 text-center text-xs text-slate-500">正在加载用户列表...</div>
+        <div className="py-12 text-center text-xs text-sh-tertiary">正在加载用户列表...</div>
       ) : (
         <div className="grid grid-cols-1 gap-3">
           {users.map((u) => {
@@ -284,8 +284,8 @@ export function AdminUsersPage() {
                 key={u.id}
                 className={`flex flex-col gap-4 rounded-2xl border p-4 sm:flex-row sm:items-center sm:justify-between ${
                   u.isDisabled
-                    ? 'border-rose-500/20 bg-[#141923]/60 opacity-75'
-                    : 'border-white/8 bg-[#141923]'
+                    ? 'border-sh-danger-border bg-sh-surface-soft opacity-75'
+                    : 'border-sh-border bg-sh-surface'
                 }`}
               >
                 <div className="flex min-w-0 items-start gap-3.5">
@@ -297,30 +297,30 @@ export function AdminUsersPage() {
 
                   <div className="min-w-0 flex-1 space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="truncate text-sm font-semibold text-white">{label}</span>
-                      <span className="text-xs text-slate-400">@{u.username}</span>
+                      <span className="truncate text-sm font-semibold text-sh-heading">{label}</span>
+                      <span className="text-xs text-sh-secondary">@{u.username}</span>
                       {u.isAdmin ? (
-                        <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                        <span className="inline-flex items-center gap-1 rounded-md bg-sh-accent-soft px-1.5 py-0.5 text-[10px] font-medium text-sh-accent-text">
                           <Shield className="h-3 w-3" />
                           管理员
                         </span>
                       ) : (
-                        <span className="rounded-md bg-white/8 px-1.5 py-0.5 text-[10px] text-slate-300">
+                        <span className="rounded-md bg-sh-tint px-1.5 py-0.5 text-[10px] text-sh-fg">
                           普通成员
                         </span>
                       )}
                       {isSelf && (
-                        <span className="rounded-md bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-300">
+                        <span className="rounded-md bg-sh-info-soft px-1.5 py-0.5 text-[10px] text-sh-info-text">
                           当前账号
                         </span>
                       )}
                       {u.isDisabled && (
-                        <span className="rounded-md bg-rose-500/15 px-1.5 py-0.5 text-[10px] text-rose-300">
+                        <span className="rounded-md bg-sh-danger-soft px-1.5 py-0.5 text-[10px] text-sh-danger-text">
                           已禁用
                         </span>
                       )}
                       {policy.hideFromLogin && (
-                        <span className="inline-flex items-center gap-1 rounded-md bg-white/8 px-1.5 py-0.5 text-[10px] text-slate-400">
+                        <span className="inline-flex items-center gap-1 rounded-md bg-sh-tint px-1.5 py-0.5 text-[10px] text-sh-secondary">
                           <EyeOff className="h-3 w-3" />
                           登录页隐藏
                         </span>
@@ -331,8 +331,8 @@ export function AdminUsersPage() {
                       <span
                         className={`rounded-md px-2 py-0.5 ${
                           u.isAdmin || policy.allowAudiobooks
-                            ? 'bg-emerald-500/12 text-emerald-300'
-                            : 'bg-white/5 text-slate-500 line-through'
+                            ? 'bg-emerald-500/12 text-sh-success-text'
+                            : 'bg-sh-tint text-sh-tertiary line-through'
                         }`}
                       >
                         有声书
@@ -340,8 +340,8 @@ export function AdminUsersPage() {
                       <span
                         className={`rounded-md px-2 py-0.5 ${
                           u.isAdmin || policy.allowPodcasts
-                            ? 'bg-emerald-500/12 text-emerald-300'
-                            : 'bg-white/5 text-slate-500 line-through'
+                            ? 'bg-emerald-500/12 text-sh-success-text'
+                            : 'bg-sh-tint text-sh-tertiary line-through'
                         }`}
                       >
                         播客
@@ -349,8 +349,8 @@ export function AdminUsersPage() {
                       <span
                         className={`rounded-md px-2 py-0.5 ${
                           u.isAdmin || (policy.allowPodcasts && policy.allowManagePodcast)
-                            ? 'bg-sky-500/12 text-sky-300'
-                            : 'bg-white/5 text-slate-500 line-through'
+                            ? 'bg-sky-500/12 text-sh-info-text'
+                            : 'bg-sh-tint text-sh-tertiary line-through'
                         }`}
                       >
                         播客管理
@@ -359,14 +359,14 @@ export function AdminUsersPage() {
                         className={`rounded-md px-2 py-0.5 ${
                           u.isAdmin || (policy.allowPodcasts && policy.allowAI)
                             ? 'bg-violet-500/12 text-violet-300'
-                            : 'bg-white/5 text-slate-500 line-through'
+                            : 'bg-sh-tint text-sh-tertiary line-through'
                         }`}
                       >
                         AI 转写总结
                       </span>
                     </div>
 
-                    <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-slate-500">
+                    <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-sh-tertiary">
                       <span>最近登录：{formatRelativeTime(u.lastLoginAt)}</span>
                       <span>最近活跃：{formatRelativeTime(u.lastActiveAt)}</span>
                     </div>
@@ -377,7 +377,7 @@ export function AdminUsersPage() {
                   <button
                     type="button"
                     onClick={() => openEditModal(u)}
-                    className="flex cursor-pointer items-center gap-1 rounded-xl border border-white/10 bg-white/5 px-2.5 py-1.5 text-slate-200 hover:bg-white/10"
+                    className="flex cursor-pointer items-center gap-1 rounded-xl border border-sh-border bg-sh-tint px-2.5 py-1.5 text-sh-fg hover:bg-sh-tint-hover"
                   >
                     <Edit3 className="h-3.5 w-3.5" />
                     <span>编辑</span>
@@ -390,7 +390,7 @@ export function AdminUsersPage() {
                       setResetPass('')
                       setResetErr('')
                     }}
-                    className="flex cursor-pointer items-center gap-1 rounded-xl border border-white/10 bg-white/5 px-2.5 py-1.5 text-slate-200 hover:bg-white/10"
+                    className="flex cursor-pointer items-center gap-1 rounded-xl border border-sh-border bg-sh-tint px-2.5 py-1.5 text-sh-fg hover:bg-sh-tint-hover"
                   >
                     <KeyRound className="h-3.5 w-3.5" />
                     <span>改密</span>
@@ -401,16 +401,16 @@ export function AdminUsersPage() {
                       <button
                         type="button"
                         onClick={() => void handleToggleDisabled(u)}
-                        className="flex cursor-pointer items-center gap-1 rounded-xl border border-white/10 bg-white/5 px-2.5 py-1.5 text-slate-200 hover:bg-white/10"
+                        className="flex cursor-pointer items-center gap-1 rounded-xl border border-sh-border bg-sh-tint px-2.5 py-1.5 text-sh-fg hover:bg-sh-tint-hover"
                       >
                         {u.isDisabled ? (
                           <>
-                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                            <CheckCircle2 className="h-3.5 w-3.5 text-sh-success-text" />
                             <span>启用</span>
                           </>
                         ) : (
                           <>
-                            <Ban className="h-3.5 w-3.5 text-amber-400" />
+                            <Ban className="h-3.5 w-3.5 text-sh-accent" />
                             <span>禁用</span>
                           </>
                         )}
@@ -420,7 +420,7 @@ export function AdminUsersPage() {
                         type="button"
                         onClick={() => void handleRevoke(u)}
                         title="强制下线该用户所有设备"
-                        className="flex cursor-pointer items-center gap-1 rounded-xl border border-white/10 bg-white/5 px-2.5 py-1.5 text-slate-300 hover:bg-white/10"
+                        className="flex cursor-pointer items-center gap-1 rounded-xl border border-sh-border bg-sh-tint px-2.5 py-1.5 text-sh-fg hover:bg-sh-tint-hover"
                       >
                         <LogOut className="h-3.5 w-3.5" />
                         <span>下线</span>
@@ -430,7 +430,7 @@ export function AdminUsersPage() {
                         type="button"
                         onClick={() => void handleDelete(u)}
                         title="删除用户"
-                        className="flex cursor-pointer items-center gap-1 rounded-xl border border-white/10 bg-white/5 px-2.5 py-1.5 text-slate-400 hover:border-rose-500/30 hover:text-rose-300"
+                        className="flex cursor-pointer items-center gap-1 rounded-xl border border-sh-border bg-sh-tint px-2.5 py-1.5 text-sh-secondary hover:border-sh-danger-border hover:text-sh-danger-text"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -445,19 +445,19 @@ export function AdminUsersPage() {
 
       {/* Create / Edit Modal */}
       {(showCreate || editing) && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs">
           <form
             onSubmit={handleSubmitForm}
-            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-white/10 bg-[#141923] shadow-2xl"
+            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-sh-border bg-sh-surface shadow-2xl"
           >
-            <div className="flex items-center justify-between border-b border-white/8 px-5 py-4">
-              <div className="text-sm font-semibold text-white">
+            <div className="flex items-center justify-between border-b border-sh-border px-5 py-4">
+              <div className="text-sm font-semibold text-sh-heading">
                 {showCreate ? '添加家庭成员' : `编辑用户 · @${editing?.username}`}
               </div>
               <button
                 type="button"
                 onClick={closeFormModal}
-                className="cursor-pointer rounded-lg p-1.5 text-slate-400 hover:bg-white/8 hover:text-white"
+                className="cursor-pointer rounded-lg p-1.5 text-sh-secondary hover:bg-sh-tint-hover hover:text-sh-heading"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -466,39 +466,39 @@ export function AdminUsersPage() {
             <div className="space-y-4 p-5 text-xs">
               {showCreate && (
                 <label className="block">
-                  <span className="mb-1 block text-slate-300">用户名（登录用，2-32 位字母数字 . _ -）</span>
+                  <span className="mb-1 block text-sh-fg">用户名（登录用，2-32 位字母数字 . _ -）</span>
                   <input
                     type="text"
                     value={formUsername}
                     onChange={(e) => setFormUsername(e.target.value)}
                     required
                     placeholder="例如 alice"
-                    className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-white"
+                    className="w-full rounded-xl border border-sh-border bg-sh-recessed px-3 py-2 text-sh-heading"
                   />
                 </label>
               )}
 
               <label className="block">
-                <span className="mb-1 block text-slate-300">显示名称</span>
+                <span className="mb-1 block text-sh-fg">显示名称</span>
                 <input
                   type="text"
                   value={formDisplayName}
                   onChange={(e) => setFormDisplayName(e.target.value)}
                   placeholder="例如 小明 / 爸爸"
-                  className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-white"
+                  className="w-full rounded-xl border border-sh-border bg-sh-recessed px-3 py-2 text-sh-heading"
                 />
               </label>
 
               {showCreate && (
                 <label className="block">
-                  <span className="mb-1 block text-slate-300">初始密码（至少 4 位）</span>
+                  <span className="mb-1 block text-sh-fg">初始密码（至少 4 位）</span>
                   <input
                     type="password"
                     value={formPassword}
                     onChange={(e) => setFormPassword(e.target.value)}
                     required
                     placeholder="请输入初始密码"
-                    className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-white"
+                    className="w-full rounded-xl border border-sh-border bg-sh-recessed px-3 py-2 text-sh-heading"
                   />
                 </label>
               )}
@@ -531,9 +531,9 @@ export function AdminUsersPage() {
                 />
               </div>
 
-              <div className="space-y-2 border-t border-white/8 pt-3">
-                <div className="font-semibold text-slate-200">
-                  访问与功能策略 {formIsAdmin && <span className="text-amber-300">（管理员默认全部开启）</span>}
+              <div className="space-y-2 border-t border-sh-border pt-3">
+                <div className="font-semibold text-sh-fg">
+                  访问与功能策略 {formIsAdmin && <span className="text-sh-accent-text">（管理员默认全部开启）</span>}
                 </div>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <PolicySwitch
@@ -574,7 +574,7 @@ export function AdminUsersPage() {
               </div>
 
               {formErr && (
-                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-rose-300">
+                <div className="rounded-xl border border-sh-danger-border bg-sh-danger-soft px-3 py-2 text-sh-danger-text">
                   {formErr}
                 </div>
               )}
@@ -583,14 +583,14 @@ export function AdminUsersPage() {
                 <button
                   type="button"
                   onClick={closeFormModal}
-                  className="cursor-pointer rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-slate-300 hover:bg-white/10"
+                  className="cursor-pointer rounded-xl border border-sh-border bg-sh-tint px-4 py-2 text-sh-fg hover:bg-sh-tint-hover"
                 >
                   取消
                 </button>
                 <button
                   type="submit"
                   disabled={formSaving}
-                  className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+                  className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-sh-accent px-4 py-2 font-semibold text-sh-on-accent hover:bg-sh-accent-hover disabled:opacity-50"
                 >
                   {formSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                   <span>{showCreate ? '创建用户' : '保存更改'}</span>
@@ -603,19 +603,19 @@ export function AdminUsersPage() {
 
       {/* Reset Password Modal */}
       {resetTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs">
           <form
             onSubmit={handleResetPassword}
-            className="w-full max-w-sm rounded-2xl border border-white/10 bg-[#141923] shadow-2xl"
+            className="w-full max-w-sm rounded-2xl border border-sh-border bg-sh-surface shadow-2xl"
           >
-            <div className="flex items-center justify-between border-b border-white/8 px-5 py-4">
-              <div className="text-sm font-semibold text-white">
+            <div className="flex items-center justify-between border-b border-sh-border px-5 py-4">
+              <div className="text-sm font-semibold text-sh-heading">
                 重置密码 · @{resetTarget.username}
               </div>
               <button
                 type="button"
                 onClick={() => setResetTarget(null)}
-                className="cursor-pointer rounded-lg p-1.5 text-slate-400 hover:bg-white/8 hover:text-white"
+                className="cursor-pointer rounded-lg p-1.5 text-sh-secondary hover:bg-sh-tint-hover hover:text-sh-heading"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -628,24 +628,24 @@ export function AdminUsersPage() {
                 required
                 autoFocus
                 placeholder="新密码（至少 4 位）"
-                className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-white"
+                className="w-full rounded-xl border border-sh-border bg-sh-recessed px-3 py-2 text-sh-heading"
               />
-              <div className="text-[11px] text-slate-400">
+              <div className="text-[11px] text-sh-secondary">
                 重置后该用户所有已登录设备的旧令牌将立即失效。
               </div>
-              {resetErr && <div className="text-rose-300">{resetErr}</div>}
+              {resetErr && <div className="text-sh-danger-text">{resetErr}</div>}
               <div className="flex justify-end gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => setResetTarget(null)}
-                  className="cursor-pointer rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-slate-300 hover:bg-white/10"
+                  className="cursor-pointer rounded-xl border border-sh-border bg-sh-tint px-4 py-2 text-sh-fg hover:bg-sh-tint-hover"
                 >
                   取消
                 </button>
                 <button
                   type="submit"
                   disabled={resetSaving}
-                  className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+                  className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-sh-accent px-4 py-2 font-semibold text-sh-on-accent hover:bg-sh-accent-hover disabled:opacity-50"
                 >
                   {resetSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                   <span>确认重置</span>

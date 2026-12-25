@@ -33,11 +33,11 @@ import { usePlayerStore } from '../../stores/usePlayerStore'
 import { canUseAI } from '../../utils/permissions'
 
 const SPEAKER_BADGE_STYLES = [
-  'border-amber-500/30 bg-amber-500/15 text-amber-300',
-  'border-sky-500/30 bg-sky-500/15 text-sky-300',
-  'border-emerald-500/30 bg-emerald-500/15 text-emerald-300',
+  'border-sh-accent-border bg-sh-accent-soft text-sh-accent-text',
+  'border-sh-info-border bg-sh-info-soft text-sh-info-text',
+  'border-sh-success-border bg-sh-success-soft text-sh-success-text',
   'border-violet-500/30 bg-violet-500/15 text-violet-300',
-  'border-rose-500/30 bg-rose-500/15 text-rose-300',
+  'border-sh-danger-border bg-sh-danger-soft text-sh-danger-text',
   'border-cyan-500/30 bg-cyan-500/15 text-cyan-300',
 ]
 
@@ -49,7 +49,7 @@ function highlightText(text: string, query: string) {
   const parts = text.split(re)
   return parts.map((part, idx) =>
     part.toLowerCase() === kw.toLowerCase() ? (
-      <mark key={idx} className="rounded bg-amber-400/30 px-0.5 text-amber-200">
+      <mark key={idx} className="rounded bg-amber-400/30 px-0.5 text-sh-accent-text">
         {part}
       </mark>
     ) : (
@@ -407,7 +407,7 @@ export function PodcastEpisodePage({
   }
 
   if (loading && !episode) {
-    return <div className="py-16 text-center text-xs text-slate-500">正在加载单集精读工作台...</div>
+    return <div className="py-16 text-center text-xs text-sh-tertiary">正在加载单集精读工作台...</div>
   }
 
   if (!episode) {
@@ -416,12 +416,12 @@ export function PodcastEpisodePage({
         <button
           type="button"
           onClick={onBack}
-          className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-slate-400 hover:text-white"
+          className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-sh-secondary hover:text-sh-heading"
         >
           <ArrowLeft className="h-4 w-4" />
           <span>返回</span>
         </button>
-        <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-xs text-red-300">
+        <div className="rounded-xl border border-sh-danger-border bg-sh-danger-soft p-4 text-xs text-sh-danger-text">
           {err || '单集不存在'}
         </div>
       </div>
@@ -440,7 +440,7 @@ export function PodcastEpisodePage({
         <button
           type="button"
           onClick={onBack}
-          className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-white"
+          className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-sh-secondary hover:text-sh-heading"
         >
           <ArrowLeft className="h-4 w-4" />
           <span>返回上一页</span>
@@ -450,7 +450,7 @@ export function PodcastEpisodePage({
           <button
             type="button"
             onClick={() => onOpenPodcast(episode.podcastId)}
-            className="cursor-pointer text-xs text-amber-300 hover:underline"
+            className="cursor-pointer text-xs text-sh-accent-text hover:underline"
           >
             查看所属节目：{episode.podcastTitle || '播客详情'}
           </button>
@@ -458,43 +458,43 @@ export function PodcastEpisodePage({
       </div>
 
       {/* Episode Header */}
-      <div className="flex flex-col gap-5 rounded-2xl border border-white/8 bg-[#141923] p-5 sm:flex-row">
+      <div className="flex flex-col gap-5 rounded-2xl border border-sh-border bg-sh-surface p-5 sm:flex-row">
         <PodcastCover
           podcastId={episode.podcastId}
           title={episode.podcastTitle || episode.title}
           coverArtId={episode.podcastCoverArtId}
           size={320}
-          className="h-28 w-28 shrink-0 rounded-2xl border border-white/10 object-cover shadow-xl sm:h-32 sm:w-32"
+          className="h-28 w-28 shrink-0 rounded-2xl border border-sh-border object-cover shadow-xl sm:h-32 sm:w-32"
         />
 
         <div className="min-w-0 flex-1 flex flex-col justify-between gap-4">
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-300">
+              <span className="inline-flex items-center gap-1 rounded-md bg-sh-accent-soft px-2 py-0.5 text-[11px] font-medium text-sh-accent-text">
                 <BookOpenText className="h-3 w-3" />
                 AI 精读工作台
               </span>
               {ai?.hasDiarization && (
-                <span className="rounded-md bg-sky-500/15 px-2 py-0.5 text-[11px] text-sky-300">
+                <span className="rounded-md bg-sh-info-soft px-2 py-0.5 text-[11px] text-sh-info-text">
                   说话人分离 · {ai.speakerCount} 人
                 </span>
               )}
               {ai?.transcriptLanguage && (
-                <span className="rounded-md bg-white/8 px-2 py-0.5 font-mono text-[10px] text-slate-300">
+                <span className="rounded-md bg-sh-tint px-2 py-0.5 font-mono text-[10px] text-sh-fg">
                   {ai.transcriptLanguage}
                 </span>
               )}
               {episode.progress?.isFinished && (
-                <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+                <span className="inline-flex items-center gap-1 rounded-md bg-sh-success-soft px-2 py-0.5 text-[11px] font-medium text-sh-success-text">
                   <CheckCircle2 className="h-3 w-3" />
                   已听完
                 </span>
               )}
             </div>
 
-            <h1 className="text-lg font-bold text-white sm:text-xl">{episode.title}</h1>
+            <h1 className="text-lg font-bold text-sh-heading sm:text-xl">{episode.title}</h1>
 
-            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400">
+            <div className="flex flex-wrap items-center gap-3 text-xs text-sh-secondary">
               {episode.podcastTitle && <span>{episode.podcastTitle}</span>}
               {episode.publishedAt > 0 && (
                 <span>{new Date(episode.publishedAt * 1000).toLocaleDateString('zh-CN')}</span>
@@ -515,7 +515,7 @@ export function PodcastEpisodePage({
                   void playPodcastEpisode(null, episode)
                 }
               }}
-              className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 font-semibold text-slate-950 hover:bg-amber-400"
+              className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-sh-accent px-3.5 py-2 font-semibold text-sh-on-accent hover:bg-sh-accent-hover"
             >
               {isPlaying ? <Pause className="h-3.5 w-3.5 fill-current" /> : <Play className="h-3.5 w-3.5 fill-current" />}
               <span>{isPlaying ? '暂停播放' : isCurrent ? '继续播放' : '播放单集'}</span>
@@ -527,8 +527,8 @@ export function PodcastEpisodePage({
               onClick={() => void handleToggleFinished()}
               className={`flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-2 font-medium disabled:opacity-50 ${
                 episode.progress?.isFinished
-                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                  : 'border-white/10 bg-white/5 text-slate-200 hover:bg-white/10'
+                  ? 'border-sh-success-border bg-sh-success-soft text-sh-success-text'
+                  : 'border-sh-border bg-sh-tint text-sh-fg hover:bg-sh-tint-hover'
               }`}
             >
               <CheckCircle2 className="h-3.5 w-3.5" />
@@ -543,7 +543,7 @@ export function PodcastEpisodePage({
                       type="button"
                       disabled={busyAction !== ''}
                       onClick={() => void handleTranscribe(true, caps.llmConfigured, false)}
-                      className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-2 font-medium text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
+                      className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-sh-accent-border bg-sh-accent-soft px-3.5 py-2 font-medium text-sh-accent-text hover:bg-sh-accent-soft disabled:opacity-50"
                     >
                       <Sparkles className="h-3.5 w-3.5" />
                       <span>{caps.llmConfigured ? 'AI 转写 · 双语 · 摘要' : '开始 AI 转写'}</span>
@@ -553,7 +553,7 @@ export function PodcastEpisodePage({
                         type="button"
                         disabled={busyAction !== ''}
                         onClick={() => void handleTranscribe(false, false, false)}
-                        className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-slate-300 hover:bg-white/10 disabled:opacity-50"
+                        className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-sh-border bg-sh-tint px-3 py-2 text-sh-fg hover:bg-sh-tint-hover disabled:opacity-50"
                       >
                         <span>仅转写</span>
                       </button>
@@ -566,7 +566,7 @@ export function PodcastEpisodePage({
                         type="button"
                         disabled={busyAction !== ''}
                         onClick={() => void handleTranslate(translationReady)}
-                        className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-2 font-medium text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
+                        className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-sh-accent-border bg-sh-accent-soft px-3 py-2 font-medium text-sh-accent-text hover:bg-sh-accent-soft disabled:opacity-50"
                       >
                         <Languages className="h-3.5 w-3.5" />
                         <span>{translationReady ? '重新翻译' : 'AI 翻译'}</span>
@@ -577,9 +577,9 @@ export function PodcastEpisodePage({
                         type="button"
                         disabled={busyAction !== ''}
                         onClick={() => void handleSummarize(summaryReady)}
-                        className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 py-2 font-medium text-slate-200 hover:bg-white/10 disabled:opacity-50"
+                        className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-sh-border bg-sh-tint px-3 py-2 font-medium text-sh-fg hover:bg-sh-tint-hover disabled:opacity-50"
                       >
-                        <Sparkles className="h-3.5 w-3.5 text-amber-300" />
+                        <Sparkles className="h-3.5 w-3.5 text-sh-accent-text" />
                         <span>{summaryReady ? '重新生成摘要' : '生成 AI 章节摘要'}</span>
                       </button>
                     )}
@@ -587,7 +587,7 @@ export function PodcastEpisodePage({
                       type="button"
                       disabled={busyAction !== ''}
                       onClick={() => void handleTranscribe(caps.llmConfigured, translationReady, true)}
-                      className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-slate-300 hover:bg-white/10 disabled:opacity-50"
+                      className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-sh-border bg-sh-tint px-3 py-2 text-sh-fg hover:bg-sh-tint-hover disabled:opacity-50"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
                       <span>重新转写</span>
@@ -601,7 +601,7 @@ export function PodcastEpisodePage({
               <button
                 type="button"
                 onClick={handleExportMarkdown}
-                className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-slate-200 hover:bg-white/10"
+                className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-sh-border bg-sh-tint px-3 py-2 text-sh-fg hover:bg-sh-tint-hover"
               >
                 <Download className="h-3.5 w-3.5" />
                 <span>导出 Markdown</span>
@@ -614,7 +614,7 @@ export function PodcastEpisodePage({
                 disabled={busyAction !== ''}
                 onClick={() => void handleDeleteAI()}
                 title="清空本集 AI 转写与摘要数据"
-                className="flex cursor-pointer items-center gap-1 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-slate-400 hover:border-red-500/30 hover:text-red-300"
+                className="flex cursor-pointer items-center gap-1 rounded-xl border border-sh-border bg-sh-tint px-3 py-2 text-sh-secondary hover:border-sh-danger-border hover:text-sh-danger-text"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 <span>清空</span>
@@ -626,7 +626,7 @@ export function PodcastEpisodePage({
 
       {/* Disabled or unconfigured prompt */}
       {caps && (!caps.enabled || !caps.asrConfigured) && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-sh-accent-border bg-sh-accent-soft px-4 py-3 text-xs text-sh-accent-text">
           <div>
             {!caps.enabled
               ? 'AI 播客转写功能尚未开启，开启并配置云端 ASR / LLM Key 后即可按单集按需转写与摘要。'
@@ -636,7 +636,7 @@ export function PodcastEpisodePage({
             <button
               type="button"
               onClick={onOpenSettings}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-amber-500 px-3 py-1.5 font-semibold text-slate-950 hover:bg-amber-400"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-sh-accent px-3 py-1.5 font-semibold text-sh-on-accent hover:bg-sh-accent-hover"
             >
               <Settings className="h-3.5 w-3.5" />
               <span>前往系统设置</span>
@@ -647,11 +647,11 @@ export function PodcastEpisodePage({
 
       {/* Running banner */}
       {isJobRunning && (
-        <div className="flex items-center gap-3 rounded-2xl border border-sky-500/30 bg-sky-500/10 px-4 py-3 text-xs text-sky-200">
-          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-sky-300" />
+        <div className="flex items-center gap-3 rounded-2xl border border-sh-info-border bg-sh-info-soft px-4 py-3 text-xs text-sh-info-text">
+          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-sh-info-text" />
           <div className="flex-1">
             <div className="font-medium">{stageText}</div>
-            <div className="mt-0.5 text-[11px] text-sky-300/80">
+            <div className="mt-0.5 text-[11px] text-sh-info-text/80">
               云端处理中，页面每 2 秒自动刷新状态，你可以继续收听或浏览其他页面。
             </div>
           </div>
@@ -659,27 +659,27 @@ export function PodcastEpisodePage({
       )}
 
       {msg && (
-        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-300">
+        <div className="rounded-xl border border-sh-success-border bg-sh-success-soft px-4 py-2.5 text-xs text-sh-success-text">
           {msg}
         </div>
       )}
       {err && (
-        <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-300">
+        <div className="rounded-xl border border-sh-danger-border bg-sh-danger-soft px-4 py-2.5 text-xs text-sh-danger-text">
           {err}
         </div>
       )}
       {ai?.transcriptStatus === 'failed' && ai.transcriptError && (
-        <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-300">
+        <div className="rounded-xl border border-sh-danger-border bg-sh-danger-soft px-4 py-2.5 text-xs text-sh-danger-text">
           转写失败：{ai.transcriptError}
         </div>
       )}
       {ai?.summaryStatus === 'failed' && ai.summaryError && (
-        <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-300">
+        <div className="rounded-xl border border-sh-danger-border bg-sh-danger-soft px-4 py-2.5 text-xs text-sh-danger-text">
           摘要失败：{ai.summaryError}
         </div>
       )}
       {ai?.translationStatus === 'failed' && ai.translationError && (
-        <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-300">
+        <div className="rounded-xl border border-sh-danger-border bg-sh-danger-soft px-4 py-2.5 text-xs text-sh-danger-text">
           翻译失败：{ai.translationError}
         </div>
       )}
@@ -691,8 +691,8 @@ export function PodcastEpisodePage({
           onClick={() => setMobileTab('transcript')}
           className={`flex-1 cursor-pointer rounded-xl py-2 text-xs font-semibold transition ${
             mobileTab === 'transcript'
-              ? 'bg-amber-500 text-slate-950'
-              : 'border border-white/10 bg-[#141923] text-slate-300'
+              ? 'bg-sh-accent text-sh-on-accent'
+              : 'border border-sh-border bg-sh-surface text-sh-fg'
           }`}
         >
           翻译与逐字稿
@@ -702,8 +702,8 @@ export function PodcastEpisodePage({
           onClick={() => setMobileTab('summary')}
           className={`flex-1 cursor-pointer rounded-xl py-2 text-xs font-semibold transition ${
             mobileTab === 'summary'
-              ? 'bg-amber-500 text-slate-950'
-              : 'border border-white/10 bg-[#141923] text-slate-300'
+              ? 'bg-sh-accent text-sh-on-accent'
+              : 'border border-sh-border bg-sh-surface text-sh-fg'
           }`}
         >
           AI 总结与章节
@@ -714,21 +714,21 @@ export function PodcastEpisodePage({
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Left: Summary & Chapters */}
         <div className={`space-y-4 lg:col-span-5 ${mobileTab === 'summary' ? 'block' : 'hidden lg:block'}`}>
-          <div className="rounded-2xl border border-white/8 bg-[#141923] p-5 space-y-4">
+          <div className="rounded-2xl border border-sh-border bg-sh-surface p-5 space-y-4">
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-sm font-semibold text-white">
-                <Sparkles className="h-4 w-4 text-amber-400" />
+              <div className="flex items-center gap-2 text-sm font-semibold text-sh-heading">
+                <Sparkles className="h-4 w-4 text-sh-accent" />
                 <span>AI 章节摘要</span>
               </div>
               {summaryReady && ai?.chapters && (
-                <span className="rounded bg-white/8 px-2 py-0.5 text-[11px] text-slate-400">
+                <span className="rounded bg-sh-tint px-2 py-0.5 text-[11px] text-sh-secondary">
                   {ai.chapters.length} 个章节
                 </span>
               )}
             </div>
 
             {!summaryReady ? (
-              <div className="rounded-xl border border-dashed border-white/10 bg-black/20 p-5 text-center text-xs text-slate-400 space-y-2">
+              <div className="rounded-xl border border-dashed border-sh-border bg-sh-recessed p-5 text-center text-xs text-sh-secondary space-y-2">
                 <div>
                   {ai?.summaryStatus === 'queued' || ai?.summaryStatus === 'processing'
                     ? '正在生成核心摘要与章节大纲...'
@@ -740,17 +740,17 @@ export function PodcastEpisodePage({
             ) : (
               <div className="space-y-4">
                 {ai?.overview && (
-                  <div className="rounded-xl border border-amber-500/20 bg-amber-500/8 p-3.5 text-xs leading-relaxed text-slate-200">
+                  <div className="rounded-xl border border-sh-accent-border bg-sh-accent-soft p-3.5 text-xs leading-relaxed text-sh-fg">
                     {ai.overview}
                   </div>
                 )}
 
                 {ai?.keyPoints && ai.keyPoints.length > 0 && (
                   <div className="space-y-2">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-sh-secondary">
                       关键要点
                     </div>
-                    <ul className="space-y-1.5 text-xs text-slate-300">
+                    <ul className="space-y-1.5 text-xs text-sh-fg">
                       {ai.keyPoints.map((kp, idx) => (
                         <li key={idx} className="flex items-start gap-2">
                           <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400" />
@@ -763,7 +763,7 @@ export function PodcastEpisodePage({
 
                 {ai?.chapters && ai.chapters.length > 0 && (
                   <div className="space-y-2">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-sh-secondary">
                       章节时间轴（点击跳转播放）
                     </div>
                     <div className="space-y-2">
@@ -776,24 +776,24 @@ export function PodcastEpisodePage({
                             onClick={() => void jumpAndPlay(ch.startSec)}
                             className={`w-full cursor-pointer rounded-xl border p-3 text-left transition ${
                               active
-                                ? 'border-amber-500/50 bg-amber-500/12'
-                                : 'border-white/8 bg-black/20 hover:border-white/20 hover:bg-white/5'
+                                ? 'border-sh-accent-border bg-sh-accent-soft'
+                                : 'border-sh-border bg-sh-recessed hover:border-sh-border-strong hover:bg-sh-tint'
                             }`}
                           >
                             <div className="flex items-center justify-between gap-2">
-                              <span className="text-xs font-semibold text-white">{ch.title}</span>
+                              <span className="text-xs font-semibold text-sh-heading">{ch.title}</span>
                               <span
                                 className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] ${
                                   active
-                                    ? 'bg-amber-500 text-slate-950 font-semibold'
-                                    : 'bg-white/8 text-amber-300'
+                                    ? 'bg-sh-accent text-sh-on-accent font-semibold'
+                                    : 'bg-sh-tint text-sh-accent-text'
                                 }`}
                               >
                                 {formatDuration(ch.startSec)}
                               </span>
                             </div>
                             {ch.summary && (
-                              <p className="mt-1.5 text-[11px] leading-relaxed text-slate-400">
+                              <p className="mt-1.5 text-[11px] leading-relaxed text-sh-secondary">
                                 {ch.summary}
                               </p>
                             )}
@@ -808,20 +808,20 @@ export function PodcastEpisodePage({
           </div>
 
           {episode.summary && (
-            <div className="rounded-2xl border border-white/8 bg-[#141923] p-4 text-xs">
+            <div className="rounded-2xl border border-sh-border bg-sh-surface p-4 text-xs">
               <button
                 type="button"
                 onClick={() => setShowNotes((v) => !v)}
-                className="flex w-full cursor-pointer items-center justify-between font-medium text-slate-300 hover:text-white"
+                className="flex w-full cursor-pointer items-center justify-between font-medium text-sh-fg hover:text-sh-heading"
               >
                 <span className="flex items-center gap-2">
-                  <FileText className="h-3.5 w-3.5 text-slate-400" />
+                  <FileText className="h-3.5 w-3.5 text-sh-secondary" />
                   原始 Show Notes
                 </span>
-                <span className="text-[11px] text-slate-500">{showNotes ? '收起' : '展开'}</span>
+                <span className="text-[11px] text-sh-tertiary">{showNotes ? '收起' : '展开'}</span>
               </button>
               {showNotes && (
-                <div className="mt-3 border-t border-white/8 pt-3 text-xs leading-relaxed text-slate-400 whitespace-pre-line break-words">
+                <div className="mt-3 border-t border-sh-border pt-3 text-xs leading-relaxed text-sh-secondary whitespace-pre-line break-words">
                   {episode.summary}
                 </div>
               )}
@@ -831,18 +831,18 @@ export function PodcastEpisodePage({
 
         {/* Right: Timestamped Speaker Transcript & Bilingual */}
         <div className={`lg:col-span-7 ${mobileTab === 'transcript' ? 'block' : 'hidden lg:block'}`}>
-          <div className="rounded-2xl border border-white/8 bg-[#141923] p-5 space-y-4">
+          <div className="rounded-2xl border border-sh-border bg-sh-surface p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-white">
-                <Users className="h-4 w-4 text-amber-400" />
+              <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-sh-heading">
+                <Users className="h-4 w-4 text-sh-accent" />
                 <span>双语逐字稿</span>
                 {transcriptReady && ai?.segments && (
-                  <span className="rounded bg-white/8 px-2 py-0.5 text-[11px] text-slate-400">
+                  <span className="rounded bg-sh-tint px-2 py-0.5 text-[11px] text-sh-secondary">
                     {filteredSegments.length} / {ai.segments.length} 句
                   </span>
                 )}
                 {transcriptReady && (
-                  <div className="inline-flex rounded-full border border-white/10 bg-black/40 p-0.5 text-[11px] font-medium">
+                  <div className="inline-flex rounded-full border border-sh-border bg-sh-recessed p-0.5 text-[11px] font-medium">
                     {(
                       [
                         { id: 'original', label: '原文' },
@@ -859,8 +859,8 @@ export function PodcastEpisodePage({
                         }}
                         className={`cursor-pointer rounded-full px-2.5 py-0.5 transition ${
                           displayMode === opt.id
-                            ? 'bg-amber-500 text-slate-950 font-semibold'
-                            : 'text-slate-400 hover:text-white'
+                            ? 'bg-sh-accent text-sh-on-accent font-semibold'
+                            : 'text-sh-secondary hover:text-sh-heading'
                         }`}
                       >
                         {opt.label}
@@ -877,14 +877,14 @@ export function PodcastEpisodePage({
                       type="button"
                       disabled={busyAction !== ''}
                       onClick={() => void handleTranslate(false)}
-                      className="flex cursor-pointer items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
+                      className="flex cursor-pointer items-center gap-1 rounded-lg border border-sh-accent-border bg-sh-accent-soft px-2.5 py-1 text-sh-accent-text hover:bg-sh-accent-soft disabled:opacity-50"
                     >
                       <Languages className="h-3 w-3" />
                       <span>生成译文</span>
                     </button>
                   )}
 
-                  <label className="flex cursor-pointer items-center gap-1.5 text-slate-300">
+                  <label className="flex cursor-pointer items-center gap-1.5 text-sh-fg">
                     <input
                       type="checkbox"
                       checked={autoScroll}
@@ -901,7 +901,7 @@ export function PodcastEpisodePage({
                         setSpeakerDraft(ai?.speakerNames || {})
                         setEditingSpeakers((v) => !v)
                       }}
-                      className="flex cursor-pointer items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-slate-300 hover:bg-white/10"
+                      className="flex cursor-pointer items-center gap-1 rounded-lg border border-sh-border bg-sh-tint px-2.5 py-1 text-sh-fg hover:bg-sh-tint-hover"
                     >
                       <Edit3 className="h-3 w-3" />
                       <span>编辑说话人</span>
@@ -912,12 +912,12 @@ export function PodcastEpisodePage({
             </div>
 
             {editingSpeakers && speakersList.length > 0 && (
-              <div className="rounded-xl border border-white/10 bg-black/30 p-3.5 space-y-3 text-xs">
-                <div className="text-slate-300 font-medium">自定义说话人名称（将同步保存）</div>
+              <div className="rounded-xl border border-sh-border bg-sh-recessed p-3.5 space-y-3 text-xs">
+                <div className="text-sh-fg font-medium">自定义说话人名称（将同步保存）</div>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {speakersList.map((spk) => (
                     <label key={spk} className="flex items-center gap-2">
-                      <span className="w-20 shrink-0 text-slate-400">{spk}</span>
+                      <span className="w-20 shrink-0 text-sh-secondary">{spk}</span>
                       <input
                         type="text"
                         value={speakerDraft[spk] ?? ''}
@@ -925,7 +925,7 @@ export function PodcastEpisodePage({
                           setSpeakerDraft((prev) => ({ ...prev, [spk]: e.target.value }))
                         }
                         placeholder="如 主播 / 嘉宾"
-                        className="min-w-0 flex-1 rounded-lg border border-white/10 bg-[#141923] px-2.5 py-1.5 text-white placeholder-slate-600"
+                        className="min-w-0 flex-1 rounded-lg border border-sh-border bg-sh-surface px-2.5 py-1.5 text-sh-heading placeholder-slate-600"
                       />
                     </label>
                   ))}
@@ -934,7 +934,7 @@ export function PodcastEpisodePage({
                   <button
                     type="button"
                     onClick={() => setEditingSpeakers(false)}
-                    className="cursor-pointer rounded-lg border border-white/10 px-3 py-1 text-slate-400 hover:text-white"
+                    className="cursor-pointer rounded-lg border border-sh-border px-3 py-1 text-sh-secondary hover:text-sh-heading"
                   >
                     取消
                   </button>
@@ -942,7 +942,7 @@ export function PodcastEpisodePage({
                     type="button"
                     disabled={savingSpeakers}
                     onClick={() => void handleSaveSpeakerNames()}
-                    className="flex cursor-pointer items-center gap-1 rounded-lg bg-amber-500 px-3 py-1 font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+                    className="flex cursor-pointer items-center gap-1 rounded-lg bg-sh-accent px-3 py-1 font-semibold text-sh-on-accent hover:bg-sh-accent-hover disabled:opacity-50"
                   >
                     <Check className="h-3 w-3" />
                     <span>{savingSpeakers ? '保存中...' : '保存名称'}</span>
@@ -954,13 +954,13 @@ export function PodcastEpisodePage({
             {transcriptReady && (
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <div className="relative min-w-48 flex-1">
-                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-sh-tertiary" />
                   <input
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="搜索逐字稿关键词..."
-                    className="w-full rounded-xl border border-white/10 bg-black/30 py-1.5 pl-8 pr-3 text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+                    className="w-full rounded-xl border border-sh-border bg-sh-recessed py-1.5 pl-8 pr-3 text-sh-heading placeholder:text-sh-tertiary focus:border-sh-accent focus:outline-none"
                   />
                 </div>
 
@@ -971,8 +971,8 @@ export function PodcastEpisodePage({
                       onClick={() => setSpeakerFilter('all')}
                       className={`cursor-pointer rounded-lg px-2.5 py-1 transition ${
                         speakerFilter === 'all'
-                          ? 'bg-amber-500/20 text-amber-300'
-                          : 'bg-white/5 text-slate-400 hover:text-slate-200'
+                          ? 'bg-sh-accent-soft text-sh-accent-text'
+                          : 'bg-sh-tint text-sh-secondary hover:text-sh-fg'
                       }`}
                     >
                       全部
@@ -984,8 +984,8 @@ export function PodcastEpisodePage({
                         onClick={() => setSpeakerFilter(spk)}
                         className={`cursor-pointer rounded-lg px-2.5 py-1 transition ${
                           speakerFilter === spk
-                            ? 'bg-amber-500/20 text-amber-300'
-                            : 'bg-white/5 text-slate-400 hover:text-slate-200'
+                            ? 'bg-sh-accent-soft text-sh-accent-text'
+                            : 'bg-sh-tint text-sh-secondary hover:text-sh-fg'
                         }`}
                       >
                         {speakerDisplayName(spk)}
@@ -997,7 +997,7 @@ export function PodcastEpisodePage({
             )}
 
             {!transcriptReady ? (
-              <div className="rounded-xl border border-dashed border-white/10 bg-black/20 py-16 text-center text-xs text-slate-500 space-y-2">
+              <div className="rounded-xl border border-dashed border-sh-border bg-sh-recessed py-16 text-center text-xs text-sh-tertiary space-y-2">
                 <div>
                   {isJobRunning
                     ? stageText
@@ -1005,7 +1005,7 @@ export function PodcastEpisodePage({
                 </div>
               </div>
             ) : filteredSegments.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-white/10 bg-black/20 py-12 text-center text-xs text-slate-500">
+              <div className="rounded-xl border border-dashed border-sh-border bg-sh-recessed py-12 text-center text-xs text-sh-tertiary">
                 没有匹配当前搜索或说话人筛选的段落
               </div>
             ) : (
@@ -1022,16 +1022,16 @@ export function PodcastEpisodePage({
                       onClick={() => void jumpAndPlay(seg.startSec)}
                       className={`group flex cursor-pointer items-start gap-3 rounded-xl border px-3 py-2.5 transition ${
                         active
-                          ? 'border-amber-500/45 bg-amber-500/12'
-                          : 'border-transparent hover:border-white/10 hover:bg-white/5'
+                          ? 'border-amber-500/45 bg-sh-accent-soft'
+                          : 'border-transparent hover:border-sh-border hover:bg-sh-tint'
                       }`}
                     >
                       <div className="flex w-14 shrink-0 flex-col items-start gap-1 pt-0.5">
                         <span
                           className={`rounded px-1.5 py-0.5 font-mono text-[11px] tabular-nums ${
                             active
-                              ? 'bg-amber-500 text-slate-950 font-semibold'
-                              : 'text-slate-400 group-hover:text-amber-300'
+                              ? 'bg-sh-accent text-sh-on-accent font-semibold'
+                              : 'text-sh-secondary group-hover:text-sh-accent-text'
                           }`}
                         >
                           {formatDuration(seg.startSec)}
@@ -1049,12 +1049,12 @@ export function PodcastEpisodePage({
 
                       <div className="min-w-0 flex-1 space-y-1">
                         {showOrig && (
-                          <p className="text-[13px] leading-relaxed text-slate-100">
+                          <p className="text-[13px] leading-relaxed text-sh-fg">
                             {highlightText(seg.text, searchQuery)}
                           </p>
                         )}
                         {showTrans && (
-                          <p className="text-xs leading-relaxed text-amber-300/90">
+                          <p className="text-xs leading-relaxed text-sh-accent-text">
                             {highlightText(seg.translatedText || '', searchQuery)}
                           </p>
                         )}

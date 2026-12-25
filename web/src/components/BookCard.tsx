@@ -15,8 +15,8 @@ export function BookCard({
   const listenBadge = formatBookListenBadge(book.progress)
 
   return (
-    <div className="group flex flex-col overflow-hidden rounded-2xl border border-white/8 bg-[#141923] transition hover:border-amber-500/40 hover:bg-[#19202d]">
-      <div className="relative aspect-square w-full overflow-hidden bg-slate-900">
+    <div className="group flex flex-col overflow-hidden rounded-2xl border border-sh-border bg-sh-surface transition hover:border-sh-accent-border hover:bg-sh-surface-hover">
+      <div className="relative aspect-square w-full overflow-hidden bg-sh-recessed">
         <button
           type="button"
           onClick={() => onOpen(book)}
@@ -31,8 +31,8 @@ export function BookCard({
             />
           ) : (
             <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-slate-800 to-slate-950 p-4 text-center">
-              <BookOpen className="h-9 w-9 text-amber-500/50" />
-              <span className="line-clamp-2 text-xs font-medium text-slate-300">{book.title}</span>
+              <BookOpen className="h-9 w-9 text-amber-400/70" />
+              <span className="line-clamp-2 text-xs font-medium text-slate-200">{book.title}</span>
             </div>
           )}
         </button>
@@ -41,8 +41,8 @@ export function BookCard({
           <span
             className={`pointer-events-none absolute top-2 right-2 rounded-full px-2 py-0.5 text-[10px] font-medium backdrop-blur-md ${
               listenBadge.variant === 'finished'
-                ? 'bg-emerald-500/85 text-slate-950'
-                : 'bg-amber-500/90 text-slate-950'
+                ? 'bg-emerald-600/90 text-white'
+                : 'bg-amber-500/95 text-slate-950'
             }`}
           >
             {listenBadge.text}
@@ -57,9 +57,9 @@ export function BookCard({
               onResume(book)
             }}
             title="立即播放 / 续听"
-            className="absolute bottom-2.5 right-2.5 flex h-10 w-10 cursor-pointer items-center justify-center rounded-full bg-amber-500 text-slate-950 opacity-0 shadow-lg transition group-hover:opacity-100 hover:bg-amber-400"
+            className="absolute bottom-2.5 right-2.5 flex h-10 w-10 cursor-pointer items-center justify-center rounded-full bg-sh-accent text-sh-on-accent opacity-0 shadow-lg transition group-hover:opacity-100 hover:bg-sh-accent-hover"
           >
-            <Play className="h-4 w-4 fill-current ml-0.5" />
+            <Play className="ml-0.5 h-4 w-4 fill-current" />
           </button>
         )}
 
@@ -79,12 +79,12 @@ export function BookCard({
         className="flex flex-1 cursor-pointer flex-col justify-between p-3 text-left"
       >
         <div>
-          <div className="line-clamp-1 text-sm font-semibold text-white">{book.title}</div>
-          <div className="mt-0.5 line-clamp-1 text-xs text-slate-400">
+          <div className="line-clamp-1 text-sm font-semibold text-sh-heading">{book.title}</div>
+          <div className="mt-0.5 line-clamp-1 text-xs text-sh-secondary">
             {book.narrator ? `播讲：${book.narrator}` : book.author || '未知演播者'}
           </div>
         </div>
-        <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500">
+        <div className="mt-2 flex items-center justify-between text-[11px] text-sh-tertiary">
           <span>{book.episodeCount} 集</span>
           <span>
             {book.progress?.isFinished

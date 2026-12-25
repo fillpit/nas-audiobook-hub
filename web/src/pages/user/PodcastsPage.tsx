@@ -135,8 +135,8 @@ export function PodcastsPage({
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-2xl font-bold text-white">播客订阅</h2>
-          <p className="mt-1 text-xs text-slate-400">
+          <h2 className="text-2xl font-bold text-sh-heading">播客订阅</h2>
+          <p className="mt-1 text-xs text-sh-secondary">
             订阅 RSS / 小宇宙 / Apple Podcasts / Spotify / YouTube 等多平台播客并归档到本地 NAS，远端下架也能永久收听
           </p>
         </div>
@@ -155,7 +155,7 @@ export function PodcastsPage({
                 type="button"
                 disabled={importing}
                 onClick={() => fileInputRef.current?.click()}
-                className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-slate-200 hover:bg-white/10 disabled:opacity-50"
+                className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-sh-border bg-sh-tint px-3 py-2 text-sh-fg hover:bg-sh-tint-hover disabled:opacity-50"
               >
                 {importing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
                 <span>导入 OPML</span>
@@ -166,7 +166,7 @@ export function PodcastsPage({
           <a
             href={podcastExportOpmlUrl()}
             download="storyhub-podcasts.opml"
-            className="flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-slate-200 hover:bg-white/10"
+            className="flex items-center gap-1.5 rounded-xl border border-sh-border bg-sh-tint px-3 py-2 text-sh-fg hover:bg-sh-tint-hover"
           >
             <Download className="h-3.5 w-3.5" />
             <span>导出 OPML</span>
@@ -178,16 +178,16 @@ export function PodcastsPage({
                 type="button"
                 disabled={refreshingAll}
                 onClick={() => void onRefreshAll()}
-                className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-slate-200 hover:bg-white/10 disabled:opacity-50"
+                className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-sh-border bg-sh-tint px-3 py-2 text-sh-fg hover:bg-sh-tint-hover disabled:opacity-50"
               >
-                <RefreshCw className={`h-3.5 w-3.5 ${refreshingAll ? 'animate-spin text-amber-400' : ''}`} />
+                <RefreshCw className={`h-3.5 w-3.5 ${refreshingAll ? 'animate-spin text-sh-accent' : ''}`} />
                 <span>全部刷新</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setShowAdd(true)}
-                className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 font-semibold text-slate-950 hover:bg-amber-400"
+                className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-sh-accent px-3.5 py-2 font-semibold text-sh-on-accent hover:bg-sh-accent-hover"
               >
                 <Plus className="h-3.5 w-3.5" />
                 <span>添加播客</span>
@@ -199,17 +199,17 @@ export function PodcastsPage({
 
       {/* Feedback banners */}
       {msg && (
-        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-300">
+        <div className="rounded-xl border border-sh-success-border bg-sh-success-soft px-4 py-2.5 text-xs text-sh-success-text">
           {msg}
         </div>
       )}
       {err && (
-        <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-300">
+        <div className="rounded-xl border border-sh-danger-border bg-sh-danger-soft px-4 py-2.5 text-xs text-sh-danger-text">
           {err}
         </div>
       )}
       {importRes && (
-        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
+        <div className="rounded-xl border border-sh-accent-border bg-sh-accent-soft px-4 py-3 text-xs text-sh-accent-text">
           OPML 导入完成：共 {importRes.total} 项，新增 {importRes.added}，跳过已存在 {importRes.skipped}，失败 {importRes.failed}
         </div>
       )}
@@ -223,19 +223,19 @@ export function PodcastsPage({
         className="flex flex-wrap items-center gap-3"
       >
         <div className="relative min-w-[220px] flex-1">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-sh-tertiary" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="搜索已订阅播客名称、主播、分类..."
-            className="w-full rounded-xl border border-white/10 bg-[#141923] py-2 pl-9 pr-3 text-xs text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+            className="w-full rounded-xl border border-sh-border bg-sh-surface py-2 pl-9 pr-3 text-xs text-sh-heading placeholder:text-sh-tertiary focus:border-sh-accent focus:outline-none"
           />
         </div>
         <select
           value={sort}
           onChange={(e) => setSort(e.target.value as 'recent' | 'title' | 'added')}
-          className="rounded-xl border border-white/10 bg-[#141923] px-3 py-2 text-xs text-slate-200"
+          className="rounded-xl border border-sh-border bg-sh-surface px-3 py-2 text-xs text-sh-fg"
         >
           <option value="recent">按最新更新</option>
           <option value="added">按订阅时间</option>
@@ -243,7 +243,7 @@ export function PodcastsPage({
         </select>
         <button
           type="submit"
-          className="cursor-pointer rounded-xl border border-white/10 bg-white/8 px-3.5 py-2 text-xs text-white hover:bg-white/15"
+          className="cursor-pointer rounded-xl border border-sh-border bg-sh-tint px-3.5 py-2 text-xs text-sh-heading hover:bg-sh-tint-hover"
         >
           筛选
         </button>
@@ -251,18 +251,18 @@ export function PodcastsPage({
 
       {/* Grid */}
       {loading ? (
-        <div className="py-12 text-center text-xs text-slate-500">正在加载播客订阅...</div>
+        <div className="py-12 text-center text-xs text-sh-tertiary">正在加载播客订阅...</div>
       ) : podcasts.length === 0 ? (
-        <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-white/10 bg-[#141923]/60 py-16 text-center">
-          <Radio className="mb-3 h-10 w-10 text-slate-600" />
-          <div className="text-sm font-medium text-slate-300">尚未订阅任何播客</div>
-          <p className="mt-1 text-xs text-slate-500">
+        <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-sh-border bg-sh-surface-soft py-16 text-center">
+          <Radio className="mb-3 h-10 w-10 text-sh-tertiary" />
+          <div className="text-sm font-medium text-sh-fg">尚未订阅任何播客</div>
+          <p className="mt-1 text-xs text-sh-tertiary">
             点击右上角「添加播客」搜索节目、粘贴小宇宙/Apple/Spotify/Overcast/YouTube 等多平台链接，或导入 OPML
           </p>
           <button
             type="button"
             onClick={() => setShowAdd(true)}
-            className="mt-4 flex cursor-pointer items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400"
+            className="mt-4 flex cursor-pointer items-center gap-1.5 rounded-xl bg-sh-accent px-4 py-2 text-xs font-semibold text-sh-on-accent hover:bg-sh-accent-hover"
           >
             <Plus className="h-3.5 w-3.5" />
             <span>立即添加播客</span>
@@ -299,9 +299,9 @@ export function PodcastsPage({
                 key={pod.id}
                 type="button"
                 onClick={() => onOpenPodcast(pod.id)}
-                className="group flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-white/8 bg-[#141923] text-left transition hover:border-amber-500/40 hover:bg-[#19202d]"
+                className="group flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-sh-border bg-sh-surface text-left transition hover:border-sh-accent-border hover:bg-sh-surface-hover"
               >
-                <div className="relative aspect-square w-full overflow-hidden bg-slate-900">
+                <div className="relative aspect-square w-full overflow-hidden bg-sh-elevated">
                   <PodcastCover
                     podcastId={pod.id}
                     title={pod.title}
@@ -317,8 +317,8 @@ export function PodcastsPage({
                           aria-label={dlTooltip}
                           className={`flex h-7 w-7 items-center justify-center rounded-full bg-black/85 shadow-md ring-1 ${
                             activeCount > 0
-                              ? 'text-amber-400 ring-amber-400/35'
-                              : 'text-amber-300/80 ring-white/15'
+                              ? 'text-sh-accent ring-amber-400/35'
+                              : 'text-sh-accent-text ring-white/15'
                           }`}
                         >
                           <svg
@@ -342,7 +342,7 @@ export function PodcastsPage({
                         <span
                           title={errTooltip}
                           aria-label={errTooltip}
-                          className="flex h-7 w-7 items-center justify-center rounded-full bg-red-950/90 text-red-400 ring-1 ring-red-400/50 shadow-md"
+                          className="flex h-7 w-7 items-center justify-center rounded-full bg-red-950/90 text-sh-danger-text ring-1 ring-red-400/50 shadow-md"
                         >
                           <AlertTriangle className="h-3.5 w-3.5" />
                         </span>
@@ -350,19 +350,19 @@ export function PodcastsPage({
                     </div>
                   )}
                   {pod.downloadedCount > 0 && (
-                    <span className="absolute right-2 top-2 rounded-md bg-black/80 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+                    <span className="absolute right-2 top-2 rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300 backdrop-blur-sm">
                       已归档 {pod.downloadedCount}
                     </span>
                   )}
                 </div>
                 <div className="flex flex-1 flex-col justify-between p-3">
                   <div>
-                    <div className="line-clamp-1 text-sm font-semibold text-white">{pod.title}</div>
-                    <div className="mt-0.5 line-clamp-1 text-xs text-slate-400">
+                    <div className="line-clamp-1 text-sm font-semibold text-sh-heading">{pod.title}</div>
+                    <div className="mt-0.5 line-clamp-1 text-xs text-sh-secondary">
                       {pod.author || pod.category || '独立播客'}
                     </div>
                   </div>
-                  <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500">
+                  <div className="mt-2 flex items-center justify-between text-[11px] text-sh-tertiary">
                     <span>共 {pod.episodeCount} 期</span>
                     <span>
                       {pod.lastEpisodeAt > 0

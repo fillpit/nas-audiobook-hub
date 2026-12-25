@@ -108,7 +108,7 @@ export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: P
   if (isPodcast ? !podcast || !currentPodcastEpisode : !book || !currentEpisode) return null
 
   return (
-    <footer className="border-t border-white/10 bg-[#0e121a] px-4 py-2.5 shrink-0">
+    <footer className="border-t border-sh-border bg-sh-sidebar px-4 py-2.5 shrink-0">
       <div className="mx-auto max-w-7xl flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
         {/* Left: Cover & Title */}
         <button
@@ -128,7 +128,7 @@ export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: P
               title={podcast.title}
               coverArtId={podcast.coverArtId}
               size={128}
-              className="w-11 h-11 rounded-lg shrink-0 border border-white/10 object-cover"
+              className="w-11 h-11 rounded-lg shrink-0 border border-sh-border object-cover"
             />
           ) : (
             <BookCover
@@ -136,14 +136,14 @@ export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: P
               title={book!.title}
               coverArtId={book!.coverArtId}
               size={128}
-              className="w-11 h-11 rounded-lg shrink-0 border border-white/10"
+              className="w-11 h-11 rounded-lg shrink-0 border border-sh-border"
             />
           )}
           <div className="min-w-0">
-            <div className="text-sm font-medium text-white truncate group-hover:text-amber-300 transition">
+            <div className="text-sm font-medium text-sh-heading truncate group-hover:text-sh-accent-text transition">
               {epTitle}
             </div>
-            <div className="flex items-center gap-1.5 text-xs text-slate-400 truncate">
+            <div className="flex items-center gap-1.5 text-xs text-sh-secondary truncate">
               {isPodcast && podcast ? (
                 <>
                   <span className="truncate">{podcast.title}</span>
@@ -151,8 +151,8 @@ export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: P
                   <span
                     className={`shrink-0 rounded px-1 py-0.5 text-[10px] ${
                       currentPodcastEpisode?.downloadStatus === 'downloaded'
-                        ? 'bg-emerald-500/15 text-emerald-300'
-                        : 'bg-sky-500/15 text-sky-300'
+                        ? 'bg-sh-success-soft text-sh-success-text'
+                        : 'bg-sh-info-soft text-sh-info-text'
                     }`}
                   >
                     {currentPodcastEpisode?.downloadStatus === 'downloaded' ? 'NAS已归档' : '在线流'}
@@ -175,7 +175,7 @@ export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: P
               disabled={!hasPrev}
               onClick={() => void prevEpisode()}
               title="上一集"
-              className="p-1.5 text-slate-400 hover:text-white transition cursor-pointer disabled:opacity-35 disabled:cursor-default disabled:hover:text-slate-400"
+              className="p-1.5 text-sh-secondary hover:text-sh-heading transition cursor-pointer disabled:opacity-35 disabled:cursor-default disabled:hover:text-sh-secondary"
             >
               <SkipBack className="w-4 h-4" />
             </button>
@@ -183,7 +183,7 @@ export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: P
               type="button"
               onClick={() => skipBy(-15)}
               title="快退 15 秒"
-              className="flex items-center gap-0.5 px-2 py-1 rounded-lg text-xs text-slate-300 hover:bg-white/10 hover:text-white transition cursor-pointer"
+              className="flex items-center gap-0.5 px-2 py-1 rounded-lg text-xs text-sh-fg hover:bg-sh-tint-hover hover:text-sh-heading transition cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>15</span>
@@ -192,7 +192,7 @@ export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: P
             <button
               type="button"
               onClick={togglePlay}
-              className="flex h-9 w-9 items-center justify-center rounded-full bg-amber-500 hover:bg-amber-400 text-slate-950 transition shadow-lg cursor-pointer"
+              className="flex h-9 w-9 items-center justify-center rounded-full bg-sh-accent hover:bg-sh-accent-hover text-sh-on-accent transition shadow-lg cursor-pointer"
             >
               {buffering ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -207,7 +207,7 @@ export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: P
               type="button"
               onClick={() => skipBy(30)}
               title="快进 30 秒"
-              className="flex items-center gap-0.5 px-2 py-1 rounded-lg text-xs text-slate-300 hover:bg-white/10 hover:text-white transition cursor-pointer"
+              className="flex items-center gap-0.5 px-2 py-1 rounded-lg text-xs text-sh-fg hover:bg-sh-tint-hover hover:text-sh-heading transition cursor-pointer"
             >
               <span>30</span>
               <RotateCw className="w-3.5 h-3.5" />
@@ -217,13 +217,13 @@ export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: P
               disabled={!hasNext}
               onClick={() => void nextEpisode()}
               title="下一集"
-              className="p-1.5 text-slate-400 hover:text-white transition cursor-pointer disabled:opacity-35 disabled:cursor-default disabled:hover:text-slate-400"
+              className="p-1.5 text-sh-secondary hover:text-sh-heading transition cursor-pointer disabled:opacity-35 disabled:cursor-default disabled:hover:text-sh-secondary"
             >
               <SkipForward className="w-4 h-4" />
             </button>
           </div>
 
-          <div className="flex items-center gap-2.5 text-[11px] tabular-nums text-slate-400">
+          <div className="flex items-center gap-2.5 text-[11px] tabular-nums text-sh-secondary">
             <span className="w-12 text-right">{formatDuration(currentTime)}</span>
             <input
               type="range"
@@ -245,7 +245,7 @@ export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: P
               type="button"
               onClick={() => onOpenPodcastEpisode(currentPodcastEpisode.id)}
               title="打开 AI 逐字稿与章节摘要"
-              className="flex cursor-pointer items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] font-medium text-amber-300 hover:bg-amber-500/20"
+              className="flex cursor-pointer items-center gap-1 rounded-lg border border-sh-accent-border bg-sh-accent-soft px-2 py-1 text-[11px] font-medium text-sh-accent-text hover:bg-sh-accent-soft"
             >
               <BookOpenText className="h-3.5 w-3.5" />
               <span>逐字稿/摘要</span>
@@ -264,8 +264,8 @@ export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: P
               aria-pressed={airplayActive}
               className={`flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
                 airplayActive
-                  ? 'border-amber-500/50 bg-amber-500/20 text-amber-200'
-                  : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white'
+                  ? 'border-sh-accent-border bg-sh-accent-soft text-sh-accent-text'
+                  : 'border-sh-border bg-sh-tint text-sh-fg hover:bg-sh-tint-hover hover:text-sh-heading'
               }`}
             >
               <Airplay className="h-3.5 w-3.5" />
@@ -286,8 +286,8 @@ export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: P
             title="播放列表"
             className={`sh-queue-trigger flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
               queueOpen
-                ? 'border-amber-500/50 bg-amber-500/20 text-amber-200'
-                : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white'
+                ? 'border-sh-accent-border bg-sh-accent-soft text-sh-accent-text'
+                : 'border-sh-border bg-sh-tint text-sh-fg hover:bg-sh-tint-hover hover:text-sh-heading'
             }`}
           >
             <ListMusic className="h-3.5 w-3.5" />
@@ -300,10 +300,10 @@ export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: P
             value={speed}
             onChange={(e) => setSpeed(Number(e.target.value) as PlaybackSpeed)}
             aria-label="播放倍速"
-            className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-xs font-medium text-amber-300 focus:border-amber-400 cursor-pointer"
+            className="rounded-lg border border-sh-border bg-sh-tint px-2.5 py-1 text-xs font-medium text-sh-accent-text focus:border-sh-accent cursor-pointer"
           >
             {SPEEDS.map((sp) => (
-              <option key={sp} value={sp} className="bg-slate-900 text-slate-100">
+              <option key={sp} value={sp} className="bg-sh-elevated text-sh-fg">
                 {sp}x 倍速
               </option>
             ))}
@@ -322,22 +322,22 @@ export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: P
         }}
         className={`sh-queue-popover ${!supportsNativePopover && !queueOpen ? 'hidden' : ''}`}
       >
-        <div className="flex max-h-[min(65vh,520px)] w-[min(24rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border border-white/12 bg-[#121722]/98 shadow-2xl backdrop-blur-xl">
-          <div className="flex items-center justify-between gap-2 border-b border-white/10 px-4 py-3">
+        <div className="flex max-h-[min(65vh,520px)] w-[min(24rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border border-sh-border bg-sh-elevated shadow-2xl backdrop-blur-xl">
+          <div className="flex items-center justify-between gap-2 border-b border-sh-border px-4 py-3">
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold text-white">播放列表</span>
-                <span className="rounded bg-white/8 px-1.5 py-0.5 text-[10px] tabular-nums text-slate-300">
+                <span className="text-xs font-semibold text-sh-heading">播放列表</span>
+                <span className="rounded bg-sh-tint px-1.5 py-0.5 text-[10px] tabular-nums text-sh-fg">
                   {currentIdx >= 0 ? `${currentIdx + 1}/${totalCount}` : `${totalCount} 集`}
                 </span>
                 {isPodcast && podcastQueueLoading && (
-                  <span className="inline-flex items-center gap-1 text-[10px] text-amber-300">
+                  <span className="inline-flex items-center gap-1 text-[10px] text-sh-accent-text">
                     <Loader2 className="h-3 w-3 animate-spin" />
                     <span>加载中...</span>
                   </span>
                 )}
               </div>
-              <div className="mt-0.5 truncate text-[11px] text-slate-400">{queueLabel}</div>
+              <div className="mt-0.5 truncate text-[11px] text-sh-secondary">{queueLabel}</div>
             </div>
 
             <div className="flex shrink-0 items-center gap-1">
@@ -349,7 +349,7 @@ export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: P
                     clearPodcastQueue()
                   }}
                   title="清空播放列表"
-                  className="flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-slate-400 transition hover:bg-white/8 hover:text-red-300"
+                  className="flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-sh-secondary transition hover:bg-sh-tint-hover hover:text-sh-danger-text"
                 >
                   <Trash2 className="h-3 w-3" />
                   <span>清空</span>
@@ -359,17 +359,17 @@ export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: P
                 type="button"
                 onClick={closeQueuePopover}
                 aria-label="关闭播放列表"
-                className="cursor-pointer rounded-lg p-1 text-slate-400 transition hover:bg-white/8 hover:text-white"
+                className="cursor-pointer rounded-lg p-1 text-sh-secondary transition hover:bg-sh-tint-hover hover:text-sh-heading"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
           </div>
 
-          <div className="sh-scroll flex-1 divide-y divide-white/6 overflow-y-auto p-1.5">
+          <div className="sh-scroll flex-1 divide-y divide-sh-border-subtle overflow-y-auto p-1.5">
             {isPodcast ? (
               podcastEpisodes.length === 0 ? (
-                <div className="py-10 text-center text-xs text-slate-500">播放列表为空</div>
+                <div className="py-10 text-center text-xs text-sh-tertiary">播放列表为空</div>
               ) : (
                 podcastEpisodes.map((ep) => {
                   const isActive = ep.id === currentPodcastEpisode?.id
@@ -380,7 +380,7 @@ export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: P
                       key={ep.id}
                       ref={isActive ? activeItemRef : undefined}
                       className={`group flex items-center gap-2.5 rounded-xl px-2.5 py-2 transition ${
-                        isActive ? 'bg-amber-500/12' : 'hover:bg-white/6'
+                        isActive ? 'bg-sh-accent-soft' : 'hover:bg-sh-tint'
                       }`}
                     >
                       <button
@@ -393,23 +393,23 @@ export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: P
                           title={ep.podcastTitle || ep.title}
                           coverArtId={ep.podcastCoverArtId}
                           size={96}
-                          className="h-9 w-9 shrink-0 rounded-lg border border-white/10 object-cover"
+                          className="h-9 w-9 shrink-0 rounded-lg border border-sh-border object-cover"
                         />
                         <div className="min-w-0 flex-1">
                           <div
                             className={`truncate text-xs font-medium ${
-                              isActive ? 'text-amber-300' : 'text-slate-100'
+                              isActive ? 'text-sh-accent-text' : 'text-sh-fg'
                             }`}
                           >
                             {ep.title}
                           </div>
-                          <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-slate-400">
+                          <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-sh-secondary">
                             <span className="truncate">{ep.podcastTitle || '播客节目'}</span>
                             {ep.duration > 0 && <span className="shrink-0">· {formatDuration(ep.duration)}</span>}
                             {isFin ? (
-                              <span className="shrink-0 text-emerald-400">· 已听完</span>
+                              <span className="shrink-0 text-sh-success-text">· 已听完</span>
                             ) : (
-                              pct > 0 && <span className="shrink-0 text-amber-300/90">· {pct}%</span>
+                              pct > 0 && <span className="shrink-0 text-sh-accent-text">· {pct}%</span>
                             )}
                           </div>
                         </div>
@@ -417,7 +417,7 @@ export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: P
 
                       <div className="flex shrink-0 items-center gap-1">
                         {isActive && (
-                          <span className="flex h-6 w-6 items-center justify-center text-amber-400">
+                          <span className="flex h-6 w-6 items-center justify-center text-sh-accent">
                             {playing ? (
                               <Pause className="h-3.5 w-3.5 fill-current" />
                             ) : (
@@ -433,7 +433,7 @@ export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: P
                           }}
                           title="从队列移除"
                           aria-label={`从队列移除 ${ep.title}`}
-                          className="cursor-pointer rounded-md p-1 text-slate-500 transition hover:bg-white/10 hover:text-red-300"
+                          className="cursor-pointer rounded-md p-1 text-sh-tertiary transition hover:bg-sh-tint-hover hover:text-sh-danger-text"
                         >
                           <X className="h-3.5 w-3.5" />
                         </button>
@@ -443,7 +443,7 @@ export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: P
                 })
               )
             ) : episodes.length === 0 ? (
-              <div className="py-10 text-center text-xs text-slate-500">暂无章节</div>
+              <div className="py-10 text-center text-xs text-sh-tertiary">暂无章节</div>
             ) : (
               episodes.map((ep) => {
                 const isActive = ep.id === currentEpisode?.id
@@ -451,7 +451,7 @@ export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: P
                   <div
                     key={ep.id}
                     ref={isActive ? activeItemRef : undefined}
-                    className={`rounded-xl transition ${isActive ? 'bg-amber-500/12' : 'hover:bg-white/6'}`}
+                    className={`rounded-xl transition ${isActive ? 'bg-sh-accent-soft' : 'hover:bg-sh-tint'}`}
                   >
                     <button
                       type="button"
@@ -467,16 +467,16 @@ export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: P
                       <div className="min-w-0 flex-1">
                         <div
                           className={`truncate text-xs font-medium ${
-                            isActive ? 'text-amber-300' : 'text-slate-100'
+                            isActive ? 'text-sh-accent-text' : 'text-sh-fg'
                           }`}
                         >
                           {ep.indexNum}. {ep.title}
                         </div>
                       </div>
-                      <div className="flex shrink-0 items-center gap-2 text-[10px] text-slate-400 tabular-nums">
+                      <div className="flex shrink-0 items-center gap-2 text-[10px] text-sh-secondary tabular-nums">
                         {ep.duration > 0 && <span>{formatDuration(ep.duration)}</span>}
                         {isActive && (
-                          <span className="text-amber-400">
+                          <span className="text-sh-accent">
                             {playing ? (
                               <Pause className="h-3.5 w-3.5 fill-current" />
                             ) : (

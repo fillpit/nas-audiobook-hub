@@ -2,15 +2,73 @@
 
 @layer base {
   :root {
-    color-scheme: dark;
-    accent-color: #f59e0b;
+    color-scheme: light dark;
 
-    --sh-bg: #0b0d12;
-    --sh-sidebar: #0e1219;
-    --sh-surface: #141923;
-    --sh-surface-hover: #1b2230;
-    --sh-border: rgba(255, 255, 255, 0.08);
-    --sh-accent: #f59e0b;
+    &:has(> head > meta[name="color-scheme"][content="dark"]) {
+      color-scheme: dark;
+    }
+    &:has(> head > meta[name="color-scheme"][content="light"]) {
+      color-scheme: light;
+    }
+
+    accent-color: var(--sh-accent);
+
+    /* Surfaces (warm reading paper in light, cozy study charcoal in dark) */
+    --sh-bg: light-dark(#f6f5f2, #0b0d12);
+    --sh-sidebar: light-dark(#eeece7, #0e1219);
+    --sh-sidebar-glass: light-dark(rgba(238, 236, 231, 0.88), rgba(14, 18, 25, 0.86));
+    --sh-surface: light-dark(#ffffff, #141923);
+    --sh-surface-soft: light-dark(rgba(255, 255, 255, 0.86), rgba(20, 25, 35, 0.65));
+    --sh-surface-hover: light-dark(#f0ede6, #1b2230);
+    --sh-elevated: light-dark(#ffffff, #171d29);
+    --sh-recessed: light-dark(#ebe8e1, rgba(0, 0, 0, 0.30));
+    --sh-tint: light-dark(rgba(28, 25, 23, 0.045), rgba(255, 255, 255, 0.05));
+    --sh-tint-hover: light-dark(rgba(28, 25, 23, 0.09), rgba(255, 255, 255, 0.10));
+
+    /* Borders */
+    --sh-border-subtle: light-dark(rgba(28, 25, 23, 0.07), rgba(255, 255, 255, 0.06));
+    --sh-border: light-dark(rgba(28, 25, 23, 0.11), rgba(255, 255, 255, 0.08));
+    --sh-border-strong: light-dark(rgba(28, 25, 23, 0.19), rgba(255, 255, 255, 0.15));
+
+    /* Text */
+    --sh-heading: light-dark(#1c1917, #f8fafc);
+    --sh-fg: light-dark(#292524, #f1f5f9);
+    --sh-secondary: light-dark(#57534e, #94a3b8);
+    --sh-tertiary: light-dark(#78716c, #64748b);
+
+    /* Amber Brand Accent */
+    --sh-accent: light-dark(#d97706, #f59e0b);
+    --sh-accent-hover: light-dark(#b45309, #fbbf24);
+    --sh-accent-soft: light-dark(rgba(217, 119, 6, 0.12), rgba(245, 158, 11, 0.15));
+    --sh-accent-border: light-dark(rgba(217, 119, 6, 0.34), rgba(245, 158, 11, 0.32));
+    --sh-accent-text: light-dark(#b45309, #fcd34d);
+    --sh-on-accent: light-dark(#ffffff, #0f172a);
+
+    /* Status Semantic Colors (high contrast in both light and dark) */
+    --sh-success-soft: light-dark(rgba(16, 185, 129, 0.12), rgba(16, 185, 129, 0.14));
+    --sh-success-border: light-dark(rgba(5, 150, 105, 0.30), rgba(16, 185, 129, 0.30));
+    --sh-success-text: light-dark(#047857, #6ee7b7);
+
+    --sh-danger-soft: light-dark(rgba(239, 68, 68, 0.10), rgba(239, 68, 68, 0.12));
+    --sh-danger-border: light-dark(rgba(220, 38, 38, 0.28), rgba(239, 68, 68, 0.30));
+    --sh-danger-text: light-dark(#b91c1c, #fca5a5);
+
+    --sh-info-soft: light-dark(rgba(14, 165, 233, 0.12), rgba(14, 165, 233, 0.14));
+    --sh-info-border: light-dark(rgba(2, 132, 199, 0.30), rgba(14, 165, 233, 0.30));
+    --sh-info-text: light-dark(#0369a1, #7dd3fc);
+
+    --sh-warning-soft: light-dark(rgba(245, 158, 11, 0.14), rgba(245, 158, 11, 0.14));
+    --sh-warning-border: light-dark(rgba(217, 119, 6, 0.34), rgba(245, 158, 11, 0.32));
+    --sh-warning-text: light-dark(#92400e, #fcd34d);
+
+    /* Backdrop, ambient glow & scrollbar */
+    --sh-backdrop: light-dark(rgba(28, 25, 23, 0.42), rgba(4, 6, 12, 0.82));
+    --sh-ambient-1: light-dark(rgba(217, 119, 6, 0.08), rgba(245, 158, 11, 0.10));
+    --sh-ambient-2: light-dark(rgba(234, 88, 12, 0.05), rgba(234, 88, 12, 0.08));
+    --sh-scrollbar-thumb: light-dark(rgba(28, 25, 23, 0.22), rgba(148, 163, 184, 0.22));
+    --sh-scrollbar-thumb-hover: light-dark(rgba(28, 25, 23, 0.38), rgba(148, 163, 184, 0.38));
+
+    scrollbar-color: var(--sh-scrollbar-thumb) transparent;
   }
 
   html,
@@ -21,7 +79,7 @@
     margin: 0;
     padding: 0;
     background-color: var(--sh-bg);
-    color: #f1f5f9;
+    color: var(--sh-fg);
     overflow: hidden;
   }
 
@@ -35,10 +93,55 @@
   }
 }
 
+@theme inline {
+  --color-sh-canvas: var(--sh-bg);
+  --color-sh-sidebar: var(--sh-sidebar);
+  --color-sh-sidebar-glass: var(--sh-sidebar-glass);
+  --color-sh-surface: var(--sh-surface);
+  --color-sh-surface-soft: var(--sh-surface-soft);
+  --color-sh-surface-hover: var(--sh-surface-hover);
+  --color-sh-elevated: var(--sh-elevated);
+  --color-sh-recessed: var(--sh-recessed);
+  --color-sh-tint: var(--sh-tint);
+  --color-sh-tint-hover: var(--sh-tint-hover);
+
+  --color-sh-border-subtle: var(--sh-border-subtle);
+  --color-sh-border: var(--sh-border);
+  --color-sh-border-strong: var(--sh-border-strong);
+
+  --color-sh-heading: var(--sh-heading);
+  --color-sh-fg: var(--sh-fg);
+  --color-sh-secondary: var(--sh-secondary);
+  --color-sh-tertiary: var(--sh-tertiary);
+
+  --color-sh-accent: var(--sh-accent);
+  --color-sh-accent-hover: var(--sh-accent-hover);
+  --color-sh-accent-soft: var(--sh-accent-soft);
+  --color-sh-accent-border: var(--sh-accent-border);
+  --color-sh-accent-text: var(--sh-accent-text);
+  --color-sh-on-accent: var(--sh-on-accent);
+
+  --color-sh-success-soft: var(--sh-success-soft);
+  --color-sh-success-border: var(--sh-success-border);
+  --color-sh-success-text: var(--sh-success-text);
+
+  --color-sh-danger-soft: var(--sh-danger-soft);
+  --color-sh-danger-border: var(--sh-danger-border);
+  --color-sh-danger-text: var(--sh-danger-text);
+
+  --color-sh-info-soft: var(--sh-info-soft);
+  --color-sh-info-border: var(--sh-info-border);
+  --color-sh-info-text: var(--sh-info-text);
+
+  --color-sh-warning-soft: var(--sh-warning-soft);
+  --color-sh-warning-border: var(--sh-warning-border);
+  --color-sh-warning-text: var(--sh-warning-text);
+}
+
 .sh-ambient-bg {
   background-image:
-    radial-gradient(65% 40% at 20% 0%, rgba(245, 158, 11, 0.10), transparent 70%),
-    radial-gradient(50% 35% at 85% 5%, rgba(234, 88, 12, 0.08), transparent 75%);
+    radial-gradient(65% 40% at 20% 0%, var(--sh-ambient-1), transparent 70%),
+    radial-gradient(50% 35% at 85% 5%, var(--sh-ambient-2), transparent 75%);
 }
 
 .sh-scroll {
@@ -48,25 +151,27 @@
 }
 
 dialog::backdrop {
-  background-color: rgba(4, 6, 12, 0.82);
+  background-color: var(--sh-backdrop);
 }
 
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
+@supports not (scrollbar-color: auto) {
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
 
-::-webkit-scrollbar-track {
-  background: transparent;
-}
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
 
-::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.22);
-  border-radius: 9999px;
-}
+  ::-webkit-scrollbar-thumb {
+    background: var(--sh-scrollbar-thumb);
+    border-radius: 9999px;
+  }
 
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.38);
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--sh-scrollbar-thumb-hover);
+  }
 }
 
 input[type="range"].sh-range {
@@ -79,7 +184,7 @@ input[type="range"].sh-range {
 input[type="range"].sh-range::-webkit-slider-runnable-track {
   height: 5px;
   border-radius: 9999px;
-  background: rgba(148, 163, 184, 0.25);
+  background: light-dark(rgba(28, 25, 23, 0.16), rgba(148, 163, 184, 0.25));
 }
 
 input[type="range"].sh-range::-webkit-slider-thumb {
@@ -89,8 +194,23 @@ input[type="range"].sh-range::-webkit-slider-thumb {
   height: 13px;
   margin-top: -4px;
   border-radius: 9999px;
-  background: #f59e0b;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  background: var(--sh-accent);
+  box-shadow: 0 1px 4px light-dark(rgba(28, 25, 23, 0.25), rgba(0, 0, 0, 0.5));
+}
+
+input[type="range"].sh-range::-moz-range-track {
+  height: 5px;
+  border-radius: 9999px;
+  background: light-dark(rgba(28, 25, 23, 0.16), rgba(148, 163, 184, 0.25));
+}
+
+input[type="range"].sh-range::-moz-range-thumb {
+  width: 13px;
+  height: 13px;
+  border: 0;
+  border-radius: 9999px;
+  background: var(--sh-accent);
+  box-shadow: 0 1px 4px light-dark(rgba(28, 25, 23, 0.25), rgba(0, 0, 0, 0.5));
 }
 
 @keyframes sh-download-arrow {
@@ -119,32 +239,29 @@ input[type="range"].sh-range::-webkit-slider-thumb {
   }
 }
 
+/* Native popover anchoring for PlayerBar queue panel */
 .sh-queue-trigger {
   anchor-name: --sh-queue-trigger;
 }
 
 .sh-queue-popover {
-  border: 0;
+  position: fixed;
+  inset: auto;
+  bottom: 5.25rem;
+  right: 1rem;
+  margin: 0;
   padding: 0;
+  border: 0;
   background: transparent;
-  color: inherit;
   overflow: visible;
 }
 
-@supports (position-area: block-start) {
-  .sh-queue-popover {
+@supports (position-anchor: --sh-queue-trigger) and (position-area: top) {
+  .sh-queue-popover:popover-open {
     position-anchor: --sh-queue-trigger;
     inset: auto;
-    margin: 0 0 12px 0;
-    position-area: block-start span-inline-start;
-    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
-  }
-}
-
-@supports not (position-area: block-start) {
-  .sh-queue-popover {
-    position: fixed;
-    inset: auto 16px 76px auto;
-    margin: 0;
+    bottom: anchor(top);
+    right: anchor(right);
+    margin-bottom: 0.75rem;
   }
 }

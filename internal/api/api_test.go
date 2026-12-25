@@ -546,3 +546,101 @@ func TestAdminTranscodeCacheEndpoints(t *testing.T) {
 		t.Fatalf("expected .tmp. file to remain untouched, err=%v", err)
 	}
 }
+
+func TestGlobalSearchPermissionsAndResults(t *testing.T) {
+	_, store, h := newTestAPIServer(t)
+	ctx := context.Background()
+
+	// Seed one audiobook, one podcast, and one podcast episode sharing keyword "星河"
+	if err := store.UpsertBookWithEpisodes(ctx, db.Book{
+		ID:            "bk-srch-1",
+		Title:         "星河漫游指南",
+		Author:        "星河作家",
+		Narrator:      "星河演播",
+		RelDir:        "bk-srch-1",
+		EpisodeCount:  1,
+		TotalDuration: 300,
+		Status:        "active",
+	}, []db.Episode{
+		{ID: "ep-srch-1", Title: "第 1 集", FileName: "01.mp3", RelPath: "bk-srch-1/01.mp3", Duration: 300, Suffix: "mp3", ContentType: "audio/mpeg"},
+	}); err != nil {
+		t.Fatalf("UpsertBookWithEpisodes: %v", err)
+	}
+
+	if err := store.UpsertPodcast(ctx, &db.Podcast{
+		ID:      "pod-srch-1",
+		FeedURL: "https://example.com/xinghe.xml",
+		Title:   "星河观察室",
+		Author:  "主播甲",
+	}); err != nil {
+		t.Fatalf("UpsertPodcast: %v", err)
+	}
+	if _, err := store.UpsertPodcastEpisodes(ctx, "pod-srch-1", []db.PodcastEpisode{
+		{
+			ID:          "pe-srch-1",
+			PodcastID:   "pod-srch-1",
+			GUID:        "g-srch-1",
+			Title:       "穿越星河第1期",
+			AudioURL:    "https://example.com/xh1.mp3",
+			PublishedAt: 100,
+		},
+	}); err != nil {
+		t.Fatalf("UpsertPodcastEpisodes: %v", err)
+	}
+
+	// Create books-only and podcasts-only users
+	booksOnlyPolicy := db.UserPolicy{AllowAudiobooks: true, AllowPodcasts: false}
+	if _, err := store.CreateUser(ctx, db.CreateUserInput{Username: "booker", Password: "password123", Policy: &booksOnlyPolicy}); err != nil {
+		t.Fatalf("CreateUser booker: %v", err)
+	}
+	podsOnlyPolicy := db.UserPolicy{AllowAudiobooks: false, AllowPodcasts: true}
+	if _, err := store.CreateUser(ctx, db.CreateUserInput{Username: "podder", Password: "password123", Policy: &podsOnlyPolicy}); err != nil {
+		t.Fatalf("CreateUser podder: %v", err)
+	}
+
+	_, adminTok := loginAPI(t, h, "admin", "admin123")
+	_, bookerTok := loginAPI(t, h, "booker", "password123")
+	_, podderTok := loginAPI(t, h, "podder", "password123")
+
+	doSearch := func(tok, path string) globalSearchResponse {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s expected 200, got %d body=%s", path, rec.Code, rec.Body.String())
+		}
+		var out globalSearchResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode search response: %v", err)
+		}
+		return out
+	}
+
+	// Blank query returns empty slices
+	empty := doSearch(adminTok, "/search?q=")
+	if empty.Books == nil || empty.Podcasts == nil || empty.PodcastEpisodes == nil || empty.Authors == nil || empty.Narrators == nil {
+		t.Fatalf("expected non-nil empty slices: %+v", empty)
+	}
+	if empty.BooksTotal != 0 || empty.PodcastsTotal != 0 || empty.PodcastEpisodesTotal != 0 {
+		t.Fatalf("expected zero totals for blank query: %+v", empty)
+	}
+
+	// Admin sees everything
+	all := doSearch(adminTok, "/search?q=%E6%98%9F%E6%B2%B3")
+	if all.BooksTotal != 1 || all.PodcastsTotal != 1 || all.PodcastEpisodesTotal != 1 || len(all.Authors) != 1 || len(all.Narrators) != 1 {
+		t.Fatalf("admin search unexpected: %+v", all)
+	}
+
+	// Books-only user sees only books/authors/narrators
+	bk := doSearch(bookerTok, "/search?q=%E6%98%9F%E6%B2%B3")
+	if bk.BooksTotal != 1 || len(bk.Authors) != 1 || len(bk.Narrators) != 1 || bk.PodcastsTotal != 0 || bk.PodcastEpisodesTotal != 0 {
+		t.Fatalf("books-only search unexpected: %+v", bk)
+	}
+
+	// Podcasts-only user sees only podcasts/episodes
+	pd := doSearch(podderTok, "/search?q=%E6%98%9F%E6%B2%B3")
+	if pd.BooksTotal != 0 || len(pd.Authors) != 0 || len(pd.Narrators) != 0 || pd.PodcastsTotal != 1 || pd.PodcastEpisodesTotal != 1 {
+		t.Fatalf("podcasts-only search unexpected: %+v", pd)
+	}
+}

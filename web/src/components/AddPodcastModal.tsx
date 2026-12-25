@@ -250,25 +250,25 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
   }
 
   return (
-    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
-      <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#141923] shadow-2xl">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+      <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-sh-border bg-sh-surface shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-white/8 px-5 py-4">
-          <div className="flex items-center gap-2 text-base font-bold text-white">
-            <Radio className="h-5 w-5 text-amber-400" />
+        <div className="flex items-center justify-between border-b border-sh-border px-5 py-4">
+          <div className="flex items-center gap-2 text-base font-bold text-sh-heading">
+            <Radio className="h-5 w-5 text-sh-accent" />
             <span>添加播客订阅</span>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="cursor-pointer rounded-lg p-1 text-slate-400 hover:bg-white/8 hover:text-white"
+            className="cursor-pointer rounded-lg p-1 text-sh-secondary hover:bg-sh-tint-hover hover:text-sh-heading"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
         {/* Tabs */}
-        <div className="flex gap-2 border-b border-white/8 px-5 pt-3 text-xs">
+        <div className="flex gap-2 border-b border-sh-border px-5 pt-3 text-xs">
           <button
             type="button"
             onClick={() => {
@@ -276,8 +276,8 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
             }}
             className={`cursor-pointer border-b-2 px-3 pb-2.5 font-semibold transition ${
               tab === 'search'
-                ? 'border-amber-400 text-amber-300'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
+                ? 'border-amber-400 text-sh-accent-text'
+                : 'border-transparent text-sh-secondary hover:text-sh-fg'
             }`}
           >
             <span className="inline-flex items-center gap-1.5">
@@ -293,8 +293,8 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
             }}
             className={`cursor-pointer border-b-2 px-3 pb-2.5 font-semibold transition ${
               tab === 'rss'
-                ? 'border-amber-400 text-amber-300'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
+                ? 'border-amber-400 text-sh-accent-text'
+                : 'border-transparent text-sh-secondary hover:text-sh-fg'
             }`}
           >
             <span className="inline-flex items-center gap-1.5">
@@ -305,14 +305,14 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
         </div>
 
         {/* Archive policy bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/8 bg-black/25 px-5 py-2.5 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sh-border bg-sh-recessed px-5 py-2.5 text-xs">
           <div className="flex flex-wrap items-center gap-3">
             <div className="flex items-center gap-2">
-              <span className="text-slate-400">首次归档策略</span>
+              <span className="text-sh-secondary">首次归档策略</span>
               <select
                 value={initialDownloadCount}
                 onChange={(e) => setInitialDownloadCount(Number(e.target.value))}
-                className="rounded-lg border border-white/10 bg-[#0e1219] px-2.5 py-1 text-slate-200"
+                className="rounded-lg border border-sh-border bg-sh-sidebar px-2.5 py-1 text-sh-fg"
               >
                 <option value={5}>下载最新 5 期</option>
                 <option value={20}>下载最新 20 期</option>
@@ -321,11 +321,11 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
               </select>
             </div>
             <div className="flex items-center gap-2">
-              <span className="text-slate-400">初始未听</span>
+              <span className="text-sh-secondary">初始未听</span>
               <select
                 value={initialUnplayedCount}
                 onChange={(e) => setInitialUnplayedCount(Number(e.target.value))}
-                className="rounded-lg border border-white/10 bg-[#0e1219] px-2.5 py-1 text-slate-200"
+                className="rounded-lg border border-sh-border bg-sh-sidebar px-2.5 py-1 text-sh-fg"
               >
                 <option value={3}>保留最新 3 期</option>
                 <option value={5}>保留最新 5 期</option>
@@ -335,7 +335,7 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
               </select>
             </div>
           </div>
-          <label className="flex cursor-pointer items-center gap-2 text-slate-300">
+          <label className="flex cursor-pointer items-center gap-2 text-sh-fg">
             <input
               type="checkbox"
               checked={autoDownload}
@@ -379,7 +379,7 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
                       <button
                         type="button"
                         onClick={closeSearchDetail}
-                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-white/10 hover:text-white"
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-sh-border bg-sh-tint px-2.5 py-1.5 text-xs font-medium text-sh-fg transition hover:bg-sh-tint-hover hover:text-sh-heading"
                       >
                         <ArrowLeft className="h-3.5 w-3.5" />
                         <span>返回搜索结果</span>
@@ -389,7 +389,7 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
                           href={externalLink}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-slate-400 transition hover:bg-white/5 hover:text-amber-300"
+                          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-sh-secondary transition hover:bg-sh-tint hover:text-sh-accent-text"
                         >
                           <span>查看原页面</span>
                           <ExternalLink className="h-3.5 w-3.5" />
@@ -398,42 +398,42 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
                     </div>
 
                     {/* Podcast header card */}
-                    <div className="space-y-3 rounded-2xl border border-white/10 bg-black/30 p-4">
+                    <div className="space-y-3 rounded-2xl border border-sh-border bg-sh-recessed p-4">
                       <div className="flex gap-4">
                         {detailImageUrl ? (
                           <img
                             src={detailImageUrl}
                             alt={detailTitle}
-                            className="h-20 w-20 shrink-0 rounded-xl border border-white/10 object-cover"
+                            className="h-20 w-20 shrink-0 rounded-xl border border-sh-border object-cover"
                           />
                         ) : (
-                          <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-xl bg-slate-800 text-slate-500">
+                          <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-xl bg-sh-tint text-sh-tertiary">
                             <Radio className="h-8 w-8" />
                           </div>
                         )}
                         <div className="min-w-0 flex-1 space-y-1">
                           <div className="flex items-center gap-2">
-                            <div className="truncate text-base font-bold text-white">{detailTitle}</div>
+                            <div className="truncate text-base font-bold text-sh-heading">{detailTitle}</div>
                             {detailSourceLabel && (
-                              <span className="shrink-0 rounded-md border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-300">
+                              <span className="shrink-0 rounded-md border border-sh-accent-border bg-sh-accent-soft px-2 py-0.5 text-[10px] font-medium text-sh-accent-text">
                                 {detailSourceLabel}
                               </span>
                             )}
                           </div>
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-400">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-sh-secondary">
                             <span>{detailAuthor}</span>
                             {detailGenre && <span>· {detailGenre}</span>}
                             {detailEpisodeCount > 0 && <span>· 共 {detailEpisodeCount} 期</span>}
                             {detailLanguage && <span>· {detailLanguage}</span>}
                             {latestEpAt > 0 && (
-                              <span className="text-amber-300/90">
+                              <span className="text-sh-accent-text">
                                 · 最近更新 {new Date(latestEpAt * 1000).toLocaleDateString('zh-CN')}
                               </span>
                             )}
                           </div>
                           <div
                             title={effectiveFeedUrl}
-                            className="truncate pt-0.5 font-mono text-[11px] text-slate-500"
+                            className="truncate pt-0.5 font-mono text-[11px] text-sh-tertiary"
                           >
                             {effectiveFeedUrl}
                           </div>
@@ -441,9 +441,9 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
                       </div>
 
                       {descText && (
-                        <div className="border-t border-white/8 pt-3">
+                        <div className="border-t border-sh-border pt-3">
                           <p
-                            className={`whitespace-pre-line text-xs leading-relaxed text-slate-300 ${
+                            className={`whitespace-pre-line text-xs leading-relaxed text-sh-fg ${
                               descExpanded ? '' : 'line-clamp-4'
                             }`}
                           >
@@ -453,7 +453,7 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
                             <button
                               type="button"
                               onClick={() => setDescExpanded((v) => !v)}
-                              className="mt-1 cursor-pointer text-[11px] font-medium text-amber-400 hover:text-amber-300"
+                              className="mt-1 cursor-pointer text-[11px] font-medium text-sh-accent hover:text-sh-accent-text"
                             >
                               {descExpanded ? '收起简介' : '展开全部'}
                             </button>
@@ -464,32 +464,32 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
 
                     {/* Episodes preview / loading / error */}
                     {detailLoading ? (
-                      <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-white/8 bg-black/20 py-10 text-xs text-slate-400">
-                        <Loader2 className="h-5 w-5 animate-spin text-amber-400" />
+                      <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-sh-border bg-sh-recessed py-10 text-xs text-sh-secondary">
+                        <Loader2 className="h-5 w-5 animate-spin text-sh-accent" />
                         <span>正在解析 RSS 获取简介与最新单集…</span>
                       </div>
                     ) : detailErr ? (
-                      <div className="flex items-center justify-between gap-3 rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300">
+                      <div className="flex items-center justify-between gap-3 rounded-xl border border-sh-danger-border bg-sh-danger-soft px-3.5 py-2.5 text-xs text-sh-danger-text">
                         <span>{detailErr}</span>
                         <button
                           type="button"
                           onClick={() => void openSearchDetail(selectedSearchItem, true)}
-                          className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-red-400/30 bg-red-500/15 px-2.5 py-1 text-[11px] font-medium text-red-200 hover:bg-red-500/25"
+                          className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-sh-danger-border bg-sh-danger-soft px-2.5 py-1 text-[11px] font-medium text-sh-danger-text hover:bg-sh-danger-soft"
                         >
                           <RefreshCw className="h-3 w-3" />
                           <span>重试</span>
                         </button>
                       </div>
                     ) : detailPreview ? (
-                      <div className="space-y-2 rounded-2xl border border-white/10 bg-black/25 p-4">
+                      <div className="space-y-2 rounded-2xl border border-sh-border bg-sh-recessed p-4">
                         <div className="flex items-center justify-between">
-                          <span className="text-xs font-semibold text-slate-300">最新单集预览</span>
-                          <span className="text-[11px] text-slate-500">
+                          <span className="text-xs font-semibold text-sh-fg">最新单集预览</span>
+                          <span className="text-[11px] text-sh-tertiary">
                             展示最近 {detailPreview.episodes.length} 期 / 共 {detailPreview.episodeCount} 期
                           </span>
                         </div>
                         {detailPreview.episodes.length === 0 ? (
-                          <div className="py-6 text-center text-xs text-slate-500">
+                          <div className="py-6 text-center text-xs text-sh-tertiary">
                             该 RSS 暂未解析到可播放单集
                           </div>
                         ) : (
@@ -497,11 +497,11 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
                             {detailPreview.episodes.map((ep) => (
                               <div
                                 key={ep.guid}
-                                className="space-y-1 rounded-xl bg-white/4 px-3 py-2 text-xs"
+                                className="space-y-1 rounded-xl bg-sh-tint px-3 py-2 text-xs"
                               >
                                 <div className="flex items-start justify-between gap-3">
-                                  <span className="font-medium text-slate-100">{ep.title}</span>
-                                  <span className="shrink-0 text-[11px] text-slate-500">
+                                  <span className="font-medium text-sh-fg">{ep.title}</span>
+                                  <span className="shrink-0 text-[11px] text-sh-tertiary">
                                     {ep.publishedAt > 0
                                       ? new Date(ep.publishedAt * 1000).toLocaleDateString('zh-CN')
                                       : ''}
@@ -509,7 +509,7 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
                                   </span>
                                 </div>
                                 {ep.summary && (
-                                  <p className="line-clamp-2 text-[11px] leading-relaxed text-slate-400">
+                                  <p className="line-clamp-2 text-[11px] leading-relaxed text-sh-secondary">
                                     {ep.summary}
                                   </p>
                                 )}
@@ -521,20 +521,20 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
                     ) : null}
 
                     {searchErr && (
-                      <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2 text-xs text-red-300">
+                      <div className="rounded-xl border border-sh-danger-border bg-sh-danger-soft px-3.5 py-2 text-xs text-sh-danger-text">
                         {searchErr}
                       </div>
                     )}
 
                     {/* Bottom action bar */}
-                    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/8 pt-3">
-                      <span className="text-[11px] text-slate-500">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-sh-border pt-3">
+                      <span className="text-[11px] text-sh-tertiary">
                         {isDetailDone
                           ? '该播客已在你的订阅列表中'
                           : '确认简介与最近更新单集无误后点击右侧订阅'}
                       </span>
                       {isDetailDone ? (
-                        <span className="inline-flex items-center gap-1 rounded-xl bg-emerald-500/20 px-3.5 py-2 text-xs font-semibold text-emerald-300">
+                        <span className="inline-flex items-center gap-1 rounded-xl bg-sh-success-soft px-3.5 py-2 text-xs font-semibold text-sh-success-text">
                           <Check className="h-3.5 w-3.5" />
                           <span>已订阅</span>
                         </span>
@@ -543,7 +543,7 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
                           type="button"
                           disabled={isDetailBusy}
                           onClick={() => void subscribeDirect(effectiveFeedUrl, selectedSearchItem.feedUrl)}
-                          className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+                          className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-sh-accent px-4 py-2 text-xs font-semibold text-sh-on-accent hover:bg-sh-accent-hover disabled:opacity-50"
                         >
                           {isDetailBusy ? (
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -563,7 +563,7 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
                   <select
                     value={country}
                     onChange={(e) => setCountry(e.target.value)}
-                    className="rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-xs text-slate-200"
+                    className="rounded-xl border border-sh-border bg-sh-recessed px-3 py-2 text-xs text-sh-fg"
                   >
                     {COUNTRIES.map((c) => (
                       <option key={c.code} value={c.code}>
@@ -576,12 +576,12 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
                     placeholder="搜索节目/主播，或直接粘贴小宇宙、Spotify、Apple、YouTube 等分享链接"
-                    className="min-w-0 flex-1 rounded-xl border border-white/10 bg-black/30 px-3.5 py-2 text-xs text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+                    className="min-w-0 flex-1 rounded-xl border border-sh-border bg-sh-recessed px-3.5 py-2 text-xs text-sh-heading placeholder:text-sh-tertiary focus:border-sh-accent focus:outline-none"
                   />
                   <button
                     type="submit"
                     disabled={searching || !query.trim()}
-                    className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+                    className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-sh-accent px-4 py-2 text-xs font-semibold text-sh-on-accent hover:bg-sh-accent-hover disabled:opacity-50"
                   >
                     {searching ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />}
                     <span>搜索</span>
@@ -589,14 +589,14 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
                 </form>
 
                 {searchErr && (
-                  <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2 text-xs text-red-300">
+                  <div className="rounded-xl border border-sh-danger-border bg-sh-danger-soft px-3.5 py-2 text-xs text-sh-danger-text">
                     {searchErr}
                   </div>
                 )}
 
                 <div className="space-y-2.5">
                   {searchResults.length === 0 && !searching && (
-                    <div className="py-10 text-center text-xs text-slate-500">
+                    <div className="py-10 text-center text-xs text-sh-tertiary">
                       输入节目名称搜索公开目录，或直接粘贴小宇宙、Apple Podcasts、Spotify、Overcast、Pocket Casts、Castro、Substack、Podbean、Castbox、Transistor、Buzzsprout、Snipd、YouTube 等链接与分享文案自动解析
                     </div>
                   )}
@@ -606,7 +606,7 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
                     return (
                       <div
                         key={`${item.trackId}-${item.feedUrl}`}
-                        className="flex items-center gap-3 rounded-xl border border-white/8 bg-black/25 p-3 transition hover:border-amber-400/35 hover:bg-black/35"
+                        className="flex items-center gap-3 rounded-xl border border-sh-border bg-sh-recessed p-3 transition hover:border-sh-accent-border hover:bg-sh-recessed"
                       >
                         <button
                           type="button"
@@ -618,32 +618,32 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
                             <img
                               src={item.imageUrl}
                               alt={item.title}
-                              className="h-14 w-14 shrink-0 rounded-lg border border-white/10 object-cover"
+                              className="h-14 w-14 shrink-0 rounded-lg border border-sh-border object-cover"
                             />
                           ) : (
-                            <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg bg-slate-800 text-slate-500">
+                            <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg bg-sh-tint text-sh-tertiary">
                               <Radio className="h-6 w-6" />
                             </div>
                           )}
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2">
-                              <div className="truncate text-sm font-semibold text-white group-hover:text-amber-300">
+                              <div className="truncate text-sm font-semibold text-sh-heading group-hover:text-sh-accent-text">
                                 {item.title}
                               </div>
                               {item.sourceLabel && (
-                                <span className="shrink-0 rounded-md border border-amber-500/25 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                                <span className="shrink-0 rounded-md border border-sh-accent-border bg-sh-accent-soft px-1.5 py-0.5 text-[10px] font-medium text-sh-accent-text">
                                   {item.sourceLabel}
                                 </span>
                               )}
                             </div>
-                            <div className="mt-0.5 truncate text-xs text-slate-400">
+                            <div className="mt-0.5 truncate text-xs text-sh-secondary">
                               {item.author || '未知主播'}
                               {item.genre ? ` · ${item.genre}` : ''}
                               {item.episodeCount > 0 ? ` · ${item.episodeCount} 期` : ''}
                             </div>
-                            <div className="mt-1 truncate font-mono text-[10px] text-slate-500">{item.feedUrl}</div>
+                            <div className="mt-1 truncate font-mono text-[10px] text-sh-tertiary">{item.feedUrl}</div>
                           </div>
-                          <ChevronRight className="h-4 w-4 shrink-0 text-slate-600 transition group-hover:translate-x-0.5 group-hover:text-amber-300" />
+                          <ChevronRight className="h-4 w-4 shrink-0 text-sh-tertiary transition group-hover:translate-x-0.5 group-hover:text-sh-accent-text" />
                         </button>
                         <button
                           type="button"
@@ -651,8 +651,8 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
                           onClick={() => void subscribeDirect(item.feedUrl)}
                           className={`flex shrink-0 cursor-pointer items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
                             isDone
-                              ? 'bg-emerald-500/20 text-emerald-300'
-                              : 'bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-50'
+                              ? 'bg-sh-success-soft text-sh-success-text'
+                              : 'bg-sh-accent text-sh-on-accent hover:bg-sh-accent-hover disabled:opacity-50'
                           }`}
                         >
                           {isBusy ? (
@@ -679,18 +679,18 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
                     value={feedUrl}
                     onChange={(e) => setFeedUrl(e.target.value)}
                     placeholder="粘贴 RSS 或小宇宙、Apple、Spotify、Overcast、Pocket Casts、Substack、YouTube 等链接/分享文案"
-                    className="min-w-0 flex-1 rounded-xl border border-white/10 bg-black/30 px-3.5 py-2 text-xs text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+                    className="min-w-0 flex-1 rounded-xl border border-sh-border bg-sh-recessed px-3.5 py-2 text-xs text-sh-heading placeholder:text-sh-tertiary focus:border-sh-accent focus:outline-none"
                   />
                   <button
                     type="submit"
                     disabled={previewing || !feedUrl.trim()}
-                    className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-white/15 disabled:opacity-50"
+                    className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-sh-tint px-4 py-2 text-xs font-semibold text-sh-heading hover:bg-sh-tint-hover disabled:opacity-50"
                   >
                     {previewing && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                     <span>解析预览</span>
                   </button>
                 </div>
-                <p className="text-[11px] text-slate-500">
+                <p className="text-[11px] text-sh-tertiary">
                   支持标准 RSS 2.0 / Atom、Patreon / Substack 私密 Feed，以及以下平台链接或整段分享文案自动解析：
                 </p>
                 <div className="flex flex-wrap gap-1.5 pt-0.5">
@@ -700,65 +700,65 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
                       title={p.hint || p.name}
                       className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] ${
                         p.available
-                          ? 'border-white/10 bg-white/5 text-slate-300'
-                          : 'border-amber-500/25 bg-amber-500/10 text-amber-300'
+                          ? 'border-sh-border bg-sh-tint text-sh-fg'
+                          : 'border-sh-accent-border bg-sh-accent-soft text-sh-accent-text'
                       }`}
                     >
                       <span>{p.name}</span>
-                      {!p.available && <span className="text-[9px] text-amber-400">({p.hint || '需安装 yt-dlp'})</span>}
+                      {!p.available && <span className="text-[9px] text-sh-accent">({p.hint || '需安装 yt-dlp'})</span>}
                     </span>
                   ))}
                 </div>
               </form>
 
               {previewErr && (
-                <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2 text-xs text-red-300">
+                <div className="rounded-xl border border-sh-danger-border bg-sh-danger-soft px-3.5 py-2 text-xs text-sh-danger-text">
                   {previewErr}
                 </div>
               )}
 
               {preview && (
-                <div className="space-y-4 rounded-2xl border border-white/10 bg-black/30 p-4">
+                <div className="space-y-4 rounded-2xl border border-sh-border bg-sh-recessed p-4">
                   <div className="flex gap-4">
                     {preview.imageUrl ? (
                       <img
                         src={preview.imageUrl}
                         alt={preview.title}
-                        className="h-20 w-20 shrink-0 rounded-xl border border-white/10 object-cover"
+                        className="h-20 w-20 shrink-0 rounded-xl border border-sh-border object-cover"
                       />
                     ) : (
-                      <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-xl bg-slate-800 text-slate-500">
+                      <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-xl bg-sh-tint text-sh-tertiary">
                         <Radio className="h-8 w-8" />
                       </div>
                     )}
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex items-center gap-2">
-                        <div className="truncate text-base font-bold text-white">{preview.title}</div>
+                        <div className="truncate text-base font-bold text-sh-heading">{preview.title}</div>
                         {preview.sourceLabel && (
-                          <span className="shrink-0 rounded-md border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-300">
+                          <span className="shrink-0 rounded-md border border-sh-accent-border bg-sh-accent-soft px-2 py-0.5 text-[10px] font-medium text-sh-accent-text">
                             {preview.sourceLabel}
                           </span>
                         )}
                       </div>
-                      <div className="text-xs text-slate-400">
+                      <div className="text-xs text-sh-secondary">
                         {preview.author || '未知主播'} · 共检测到 {preview.episodeCount} 期单集
                       </div>
                       {preview.description && (
-                        <p className="line-clamp-2 text-xs text-slate-400">{preview.description}</p>
+                        <p className="line-clamp-2 text-xs text-sh-secondary">{preview.description}</p>
                       )}
                     </div>
                   </div>
 
                   {preview.episodes.length > 0 && (
-                    <div className="space-y-1.5 border-t border-white/8 pt-3">
-                      <div className="text-[11px] font-semibold text-slate-400">最新单集预览</div>
+                    <div className="space-y-1.5 border-t border-sh-border pt-3">
+                      <div className="text-[11px] font-semibold text-sh-secondary">最新单集预览</div>
                       {preview.episodes.map((ep) => (
                         <div
                           key={ep.guid}
-                          className="flex items-center justify-between gap-3 rounded-lg bg-white/4 px-3 py-1.5 text-xs"
+                          className="flex items-center justify-between gap-3 rounded-lg bg-sh-tint px-3 py-1.5 text-xs"
                         >
-                          <span className="truncate text-slate-200">{ep.title}</span>
-                          <span className="shrink-0 text-[11px] text-slate-500">
+                          <span className="truncate text-sh-fg">{ep.title}</span>
+                          <span className="shrink-0 text-[11px] text-sh-tertiary">
                             {ep.publishedAt > 0
                               ? new Date(ep.publishedAt * 1000).toLocaleDateString('zh-CN')
                               : ''}
@@ -771,7 +771,7 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
 
                   <div className="flex justify-end pt-1">
                     {preview.alreadyAdded ? (
-                      <span className="rounded-xl bg-emerald-500/15 px-3 py-1.5 text-xs text-emerald-300">
+                      <span className="rounded-xl bg-sh-success-soft px-3 py-1.5 text-xs text-sh-success-text">
                         该播客已在订阅列表中
                       </span>
                     ) : (
@@ -779,7 +779,7 @@ export function AddPodcastModal({ open, onClose, onSubscribed }: AddPodcastModal
                         type="button"
                         disabled={submitting}
                         onClick={() => void confirmSubscribePreview()}
-                        className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+                        className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-sh-accent px-4 py-2 text-xs font-semibold text-sh-on-accent hover:bg-sh-accent-hover disabled:opacity-50"
                       >
                         {submitting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
                         <span>确认订阅并开始归档</span>

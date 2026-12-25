@@ -26,17 +26,17 @@ export function FacetsPage({
     <div className="space-y-5">
       <div className="flex items-center gap-2.5">
         {field === 'author' ? (
-          <Users className="h-5 w-5 text-amber-400" />
+          <Users className="h-5 w-5 text-sh-accent" />
         ) : (
-          <Mic2 className="h-5 w-5 text-amber-400" />
+          <Mic2 className="h-5 w-5 text-sh-accent" />
         )}
-        <h2 className="text-2xl font-bold text-white">{title}</h2>
+        <h2 className="text-2xl font-bold text-sh-heading">{title}</h2>
       </div>
 
       {loading ? (
-        <div className="py-12 text-center text-sm text-slate-500">正在加载...</div>
+        <div className="py-12 text-center text-sm text-sh-tertiary">正在加载...</div>
       ) : items.length === 0 ? (
-        <div className="rounded-2xl border border-white/8 bg-[#141923]/60 py-14 text-center text-sm text-slate-500">
+        <div className="rounded-2xl border border-sh-border bg-sh-surface-soft py-14 text-center text-sm text-sh-tertiary">
           暂无分类记录
         </div>
       ) : (
@@ -46,7 +46,7 @@ export function FacetsPage({
               key={it.name}
               type="button"
               onClick={() => onSelectFacet(field, it.name)}
-              className="flex cursor-pointer items-center gap-3 rounded-2xl border border-white/8 bg-[#141923] p-3.5 text-left transition hover:border-amber-500/40 hover:bg-[#19202d]"
+              className="flex cursor-pointer items-center gap-3 rounded-2xl border border-sh-border bg-sh-surface p-3.5 text-left transition hover:border-sh-accent-border hover:bg-sh-surface-hover"
             >
               <img
                 src={coverUrl(it.coverBookId, 128)}
@@ -54,11 +54,11 @@ export function FacetsPage({
                 onError={(e) => {
                   e.currentTarget.style.display = 'none'
                 }}
-                className="h-12 w-12 shrink-0 rounded-xl bg-slate-800 object-cover"
+                className="h-12 w-12 shrink-0 rounded-xl bg-sh-tint object-cover"
               />
               <div className="min-w-0">
-                <div className="truncate text-sm font-semibold text-white">{it.name}</div>
-                <div className="mt-0.5 text-xs text-slate-400">
+                <div className="truncate text-sm font-semibold text-sh-heading">{it.name}</div>
+                <div className="mt-0.5 text-xs text-sh-secondary">
                   {it.bookCount} 部 · {it.episodeCount} 集
                 </div>
               </div>

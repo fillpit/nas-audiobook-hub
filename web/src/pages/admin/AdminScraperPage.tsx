@@ -98,8 +98,8 @@ export function AdminScraperPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-2xl font-bold text-white">整理刮削中心</h2>
-          <p className="mt-1 text-xs text-slate-400">
+          <h2 className="text-2xl font-bold text-sh-heading">整理刮削中心</h2>
+          <p className="mt-1 text-xs text-sh-secondary">
             整书目录防抖检测 · 中文集数自然排序 · 多源并发刮削（可在系统设置中按需开关）
           </p>
         </div>
@@ -108,7 +108,7 @@ export function AdminScraperPage() {
           <button
             type="button"
             onClick={() => void loadAll()}
-            className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2 text-xs text-slate-200 hover:bg-white/10"
+            className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-sh-border bg-sh-tint px-3.5 py-2 text-xs text-sh-fg hover:bg-sh-tint-hover"
           >
             <RefreshCw className="h-3.5 w-3.5" />
             <span>刷新</span>
@@ -118,7 +118,7 @@ export function AdminScraperPage() {
             <button
               type="button"
               onClick={() => void resetProcessed()}
-              className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2 text-xs text-slate-200 hover:bg-white/10"
+              className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-sh-border bg-sh-tint px-3.5 py-2 text-xs text-sh-fg hover:bg-sh-tint-hover"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               <span>重置去重指纹</span>
@@ -129,7 +129,7 @@ export function AdminScraperPage() {
             type="button"
             disabled={progress?.running}
             onClick={() => void triggerOrganize()}
-            className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+            className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-sh-accent px-4 py-2 text-xs font-semibold text-sh-on-accent hover:bg-sh-accent-hover disabled:opacity-50"
           >
             <Play className="h-3.5 w-3.5 fill-current" />
             <span>{progress?.running ? '整理刮削中...' : '立即整理入库'}</span>
@@ -138,23 +138,23 @@ export function AdminScraperPage() {
       </div>
 
       {msg && (
-        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+        <div className="rounded-xl border border-sh-accent-border bg-sh-accent-soft px-4 py-2.5 text-xs text-sh-accent-text">
           {msg}
         </div>
       )}
 
       {progress?.running && (
-        <div className="rounded-2xl border border-amber-500/30 bg-[#141923] p-4">
+        <div className="rounded-2xl border border-sh-accent-border bg-sh-surface p-4">
           <div className="mb-2 flex items-center justify-between text-xs">
-            <span className="font-medium text-amber-300">
+            <span className="font-medium text-sh-accent-text">
               正在整理：{progress.currentBook || '扫描待入库目录...'}
             </span>
-            <span className="text-slate-400">
+            <span className="text-sh-secondary">
               {progress.processed} / {progress.total} ({pct}%)
               {progress.paused > 0 ? ` · 暂停待确认 ${progress.paused}` : ''}
             </span>
           </div>
-          <div className="h-2 overflow-hidden rounded-full bg-white/10">
+          <div className="h-2 overflow-hidden rounded-full bg-sh-tint">
             <div className="h-full bg-amber-500 transition-all" style={{ width: `${pct}%` }} />
           </div>
         </div>
@@ -162,12 +162,12 @@ export function AdminScraperPage() {
 
       {/* Pending Manual Review Queue */}
       {reviewItems.length > 0 && (
-        <div className="rounded-2xl border border-amber-500/35 bg-[#141923] p-5">
+        <div className="rounded-2xl border border-sh-accent-border bg-sh-surface p-5">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-sm font-semibold text-amber-300">
-              <AlertTriangle className="h-4 w-4 text-amber-400" />
+            <div className="flex items-center gap-2 text-sm font-semibold text-sh-accent-text">
+              <AlertTriangle className="h-4 w-4 text-sh-accent" />
               <span>待人工确认（{reviewItems.length}）</span>
-              <span className="text-xs font-normal text-slate-400">
+              <span className="text-xs font-normal text-sh-secondary">
                 以下目录未能自动匹配元数据，文件已安全保留在原下载目录
               </span>
             </div>
@@ -175,7 +175,7 @@ export function AdminScraperPage() {
               type="button"
               disabled={progress?.running}
               onClick={() => void retryPendingReviews()}
-              className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/15 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
+              className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-sh-accent-border bg-sh-accent-soft px-3 py-1.5 text-xs font-medium text-sh-accent-text hover:bg-sh-accent-soft disabled:opacity-50"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               <span>全部重刮</span>
@@ -186,29 +186,29 @@ export function AdminScraperPage() {
             {reviewItems.map((it) => (
               <div
                 key={it.srcDir}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/20 bg-black/30 px-4 py-3 text-xs"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sh-accent-border bg-sh-recessed px-4 py-3 text-xs"
               >
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="truncate font-semibold text-white">
+                    <span className="truncate font-semibold text-sh-heading">
                       {it.guessTitle || it.displayName || it.dirName}
                     </span>
                     {it.guessAuthor && (
-                      <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-slate-300">
+                      <span className="rounded bg-sh-tint px-1.5 py-0.5 text-[10px] text-sh-fg">
                         作者：{it.guessAuthor}
                       </span>
                     )}
                     {it.guessNarrator && (
-                      <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-slate-300">
+                      <span className="rounded bg-sh-tint px-1.5 py-0.5 text-[10px] text-sh-fg">
                         播讲：{it.guessNarrator}
                       </span>
                     )}
-                    <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-300">
+                    <span className="rounded bg-sh-accent-soft px-1.5 py-0.5 text-[10px] text-sh-accent-text">
                       {it.episodeCount} 集 · {formatBytes(it.totalSize)}
                     </span>
                   </div>
-                  <div className="mt-1 text-[11px] text-amber-200/80">{it.reason}</div>
-                  <div className="mt-0.5 truncate font-mono text-[11px] text-slate-500">{it.srcDir}</div>
+                  <div className="mt-1 text-[11px] text-sh-accent-text">{it.reason}</div>
+                  <div className="mt-0.5 truncate font-mono text-[11px] text-sh-tertiary">{it.srcDir}</div>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   <button
@@ -224,7 +224,7 @@ export function AdminScraperPage() {
                         reason: it.reason,
                       })
                     }
-                    className="flex cursor-pointer items-center gap-1 rounded-lg bg-amber-500 px-3 py-1.5 font-semibold text-slate-950 hover:bg-amber-400"
+                    className="flex cursor-pointer items-center gap-1 rounded-lg bg-sh-accent px-3 py-1.5 font-semibold text-sh-on-accent hover:bg-sh-accent-hover"
                   >
                     <Sparkles className="h-3.5 w-3.5" />
                     <span>匹配 / 手工归档</span>
@@ -232,7 +232,7 @@ export function AdminScraperPage() {
                   <button
                     type="button"
                     onClick={() => void toggleIgnore(it.srcDir, true)}
-                    className="flex cursor-pointer items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-slate-300 hover:bg-white/10"
+                    className="flex cursor-pointer items-center gap-1 rounded-lg border border-sh-border bg-sh-tint px-2.5 py-1.5 text-sh-fg hover:bg-sh-tint-hover"
                   >
                     <EyeOff className="h-3.5 w-3.5" />
                     <span>忽略</span>
@@ -245,13 +245,13 @@ export function AdminScraperPage() {
       )}
 
       {/* Pending Preview */}
-      <div className="rounded-2xl border border-white/8 bg-[#141923] p-5">
+      <div className="rounded-2xl border border-sh-border bg-sh-surface p-5">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-sm font-semibold text-white">
-            <FolderSearch className="h-4 w-4 text-amber-400" />
+          <div className="flex items-center gap-2 text-sm font-semibold text-sh-heading">
+            <FolderSearch className="h-4 w-4 text-sh-accent" />
             <span>待入库有声书目录（{preview?.items.length || 0}）</span>
           </div>
-          <div className="text-xs text-slate-400">
+          <div className="text-xs text-sh-secondary">
             转移模式：{preview?.transferMode === 'copy' ? '复制保留源文件' : '移动归档'} · 防抖窗口：
             {preview?.dirSettleSec ?? 15} 秒 ·{' '}
             {preview?.pauseUnmatchedScrape ? '未匹配暂停待确认' : '未匹配按本地名归档'}
@@ -260,9 +260,9 @@ export function AdminScraperPage() {
         </div>
 
         {loading ? (
-          <div className="py-8 text-center text-xs text-slate-500">正在扫描下载目录...</div>
+          <div className="py-8 text-center text-xs text-sh-tertiary">正在扫描下载目录...</div>
         ) : !preview?.items.length ? (
-          <div className="py-8 text-center text-xs text-slate-500">
+          <div className="py-8 text-center text-xs text-sh-tertiary">
             下载监控目录暂无待整理的新书目录
           </div>
         ) : (
@@ -270,35 +270,35 @@ export function AdminScraperPage() {
             {preview.items.map((it) => (
               <div
                 key={it.srcDir}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/8 bg-black/25 px-4 py-3 text-xs"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sh-border bg-sh-recessed px-4 py-3 text-xs"
               >
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="truncate font-semibold text-white">
+                    <span className="truncate font-semibold text-sh-heading">
                       {it.guessTitle || it.displayName || it.dirName}
                     </span>
                     {it.guessAuthor && (
-                      <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-slate-300">
+                      <span className="rounded bg-sh-tint px-1.5 py-0.5 text-[10px] text-sh-fg">
                         作者：{it.guessAuthor}
                       </span>
                     )}
                     {it.guessNarrator && (
-                      <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-slate-300">
+                      <span className="rounded bg-sh-tint px-1.5 py-0.5 text-[10px] text-sh-fg">
                         播讲：{it.guessNarrator}
                       </span>
                     )}
                     {it.settling && (
-                      <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-300">
+                      <span className="rounded bg-sh-accent-soft px-1.5 py-0.5 text-[10px] text-sh-accent-text">
                         写入防抖中
                       </span>
                     )}
                   </div>
-                  <div className="mt-1 truncate font-mono text-[11px] text-slate-500">{it.srcDir}</div>
+                  <div className="mt-1 truncate font-mono text-[11px] text-sh-tertiary">{it.srcDir}</div>
                 </div>
                 <div className="flex shrink-0 items-center gap-3">
-                  <div className="text-right text-slate-400">
+                  <div className="text-right text-sh-secondary">
                     <div>{it.episodeCount} 集</div>
-                    <div className="text-[11px] text-slate-500">{formatBytes(it.totalSize)}</div>
+                    <div className="text-[11px] text-sh-tertiary">{formatBytes(it.totalSize)}</div>
                   </div>
                   <button
                     type="button"
@@ -312,14 +312,14 @@ export function AdminScraperPage() {
                         guessNarrator: it.guessNarrator,
                       })
                     }
-                    className="cursor-pointer rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-slate-200 hover:bg-white/10"
+                    className="cursor-pointer rounded-lg border border-sh-border bg-sh-tint px-2.5 py-1.5 text-sh-fg hover:bg-sh-tint-hover"
                   >
                     手动归档
                   </button>
                   <button
                     type="button"
                     onClick={() => void toggleIgnore(it.srcDir, true)}
-                    className="cursor-pointer rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-slate-400 hover:bg-white/10 hover:text-slate-200"
+                    className="cursor-pointer rounded-lg border border-sh-border bg-sh-tint px-2.5 py-1.5 text-sh-secondary hover:bg-sh-tint-hover hover:text-sh-fg"
                   >
                     忽略
                   </button>
@@ -332,17 +332,17 @@ export function AdminScraperPage() {
 
       {/* Ignored Directories */}
       {ignoredItems.length > 0 && (
-        <div className="rounded-2xl border border-white/8 bg-[#141923] p-5">
+        <div className="rounded-2xl border border-sh-border bg-sh-surface p-5">
           <button
             type="button"
             onClick={() => setShowIgnored((v) => !v)}
-            className="flex w-full cursor-pointer items-center justify-between text-left text-sm font-semibold text-slate-300 hover:text-white"
+            className="flex w-full cursor-pointer items-center justify-between text-left text-sm font-semibold text-sh-fg hover:text-sh-heading"
           >
             <span className="flex items-center gap-2">
               {showIgnored ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
               <span>已忽略目录（{ignoredItems.length}）</span>
             </span>
-            <span className="text-xs font-normal text-slate-500">点击展开或恢复自动整理</span>
+            <span className="text-xs font-normal text-sh-tertiary">点击展开或恢复自动整理</span>
           </button>
 
           {showIgnored && (
@@ -350,18 +350,18 @@ export function AdminScraperPage() {
               {ignoredItems.map((it) => (
                 <div
                   key={it.srcDir}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/8 bg-black/20 px-4 py-2.5 text-xs"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sh-border bg-sh-recessed px-4 py-2.5 text-xs"
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="truncate font-medium text-slate-300">{it.displayName || it.dirName}</div>
-                    <div className="mt-0.5 truncate font-mono text-[11px] text-slate-500">{it.srcDir}</div>
+                    <div className="truncate font-medium text-sh-fg">{it.displayName || it.dirName}</div>
+                    <div className="mt-0.5 truncate font-mono text-[11px] text-sh-tertiary">{it.srcDir}</div>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
-                    <span className="text-slate-500">{it.episodeCount} 集</span>
+                    <span className="text-sh-tertiary">{it.episodeCount} 集</span>
                     <button
                       type="button"
                       onClick={() => void toggleIgnore(it.srcDir, false)}
-                      className="cursor-pointer rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-slate-200 hover:bg-white/10"
+                      className="cursor-pointer rounded-lg border border-sh-border bg-sh-tint px-2.5 py-1 text-sh-fg hover:bg-sh-tint-hover"
                     >
                       恢复
                     </button>
@@ -374,14 +374,14 @@ export function AdminScraperPage() {
       )}
 
       {/* Scrape Logs */}
-      <div className="rounded-2xl border border-white/8 bg-[#141923] p-5">
-        <div className="mb-3 text-sm font-semibold text-white">最近整理刮削日志</div>
+      <div className="rounded-2xl border border-sh-border bg-sh-surface p-5">
+        <div className="mb-3 text-sm font-semibold text-sh-heading">最近整理刮削日志</div>
         {logs.length === 0 ? (
-          <div className="py-8 text-center text-xs text-slate-500">暂无整理记录</div>
+          <div className="py-8 text-center text-xs text-sh-tertiary">暂无整理记录</div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-white/10 text-slate-400">
+              <thead className="border-b border-sh-border text-sh-secondary">
                 <tr>
                   <th className="py-2 pr-3">原目录</th>
                   <th className="py-2 pr-3">识别书名</th>
@@ -391,12 +391,12 @@ export function AdminScraperPage() {
                   <th className="py-2">说明</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-white/5 text-slate-300">
+              <tbody className="divide-y divide-sh-border-subtle text-sh-fg">
                 {logs.map((l) => (
                   <tr key={l.id}>
-                    <td className="max-w-44 truncate py-2.5 pr-3 text-slate-400">{l.dirName}</td>
-                    <td className="py-2.5 pr-3 font-medium text-white">{l.title || '-'}</td>
-                    <td className="py-2.5 pr-3 text-slate-400">
+                    <td className="max-w-44 truncate py-2.5 pr-3 text-sh-secondary">{l.dirName}</td>
+                    <td className="py-2.5 pr-3 font-medium text-sh-heading">{l.title || '-'}</td>
+                    <td className="py-2.5 pr-3 text-sh-secondary">
                       {l.author || '-'} {l.narrator ? `/ ${l.narrator}` : ''}
                     </td>
                     <td className="py-2.5 pr-3">{l.episodeCount}</td>
@@ -404,14 +404,14 @@ export function AdminScraperPage() {
                       <span
                         className={`rounded px-1.5 py-0.5 text-[10px] ${
                           l.status === 'matched'
-                            ? 'bg-emerald-500/15 text-emerald-300'
+                            ? 'bg-sh-success-soft text-sh-success-text'
                             : l.status === 'manual'
-                              ? 'bg-sky-500/15 text-sky-300'
+                              ? 'bg-sh-info-soft text-sh-info-text'
                               : l.status === 'needs_review'
                                 ? 'bg-orange-500/20 text-orange-300'
                                 : l.status === 'failed'
-                                  ? 'bg-red-500/15 text-red-300'
-                                  : 'bg-amber-500/15 text-amber-300'
+                                  ? 'bg-sh-danger-soft text-sh-danger-text'
+                                  : 'bg-sh-accent-soft text-sh-accent-text'
                         }`}
                       >
                         {l.status === 'needs_review'
@@ -419,7 +419,7 @@ export function AdminScraperPage() {
                           : `${l.status}${l.source ? ` (${l.source})` : ''}`}
                       </span>
                     </td>
-                    <td className="py-2.5 text-slate-400">{l.message}</td>
+                    <td className="py-2.5 text-sh-secondary">{l.message}</td>
                   </tr>
                 ))}
               </tbody>

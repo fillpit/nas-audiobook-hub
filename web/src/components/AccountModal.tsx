@@ -73,9 +73,9 @@ export function AccountModal({ open, onClose }: { open: boolean; onClose: () => 
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs">
-      <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#141923] shadow-2xl">
-        <div className="flex items-center justify-between border-b border-white/8 px-5 py-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs">
+      <div className="w-full max-w-md rounded-2xl border border-sh-border bg-sh-surface shadow-2xl">
+        <div className="flex items-center justify-between border-b border-sh-border px-5 py-4">
           <div className="flex items-center gap-3">
             <div
               className={`flex h-9 w-9 items-center justify-center rounded-xl border text-sm font-bold ${avatarColorClass(user.username)}`}
@@ -83,17 +83,17 @@ export function AccountModal({ open, onClose }: { open: boolean; onClose: () => 
               {label.slice(0, 1).toUpperCase()}
             </div>
             <div>
-              <div className="flex items-center gap-1.5 text-sm font-semibold text-white">
+              <div className="flex items-center gap-1.5 text-sm font-semibold text-sh-heading">
                 <span>{label}</span>
-                {user.isAdmin && <Shield className="h-3.5 w-3.5 text-amber-400" />}
+                {user.isAdmin && <Shield className="h-3.5 w-3.5 text-sh-accent" />}
               </div>
-              <div className="text-xs text-slate-400">@{user.username}</div>
+              <div className="text-xs text-sh-secondary">@{user.username}</div>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="cursor-pointer rounded-lg p-1.5 text-slate-400 hover:bg-white/8 hover:text-white"
+            className="cursor-pointer rounded-lg p-1.5 text-sh-secondary hover:bg-sh-tint-hover hover:text-sh-heading"
           >
             <X className="h-4 w-4" />
           </button>
@@ -101,8 +101,8 @@ export function AccountModal({ open, onClose }: { open: boolean; onClose: () => 
 
         <div className="space-y-5 p-5 text-xs">
           <form onSubmit={handleSaveProfile} className="space-y-2.5">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
-              <UserCheck className="h-3.5 w-3.5 text-amber-400" />
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-sh-fg">
+              <UserCheck className="h-3.5 w-3.5 text-sh-accent" />
               <span>个人资料</span>
             </div>
             <div className="flex gap-2">
@@ -111,24 +111,24 @@ export function AccountModal({ open, onClose }: { open: boolean; onClose: () => 
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
                 placeholder="显示名称"
-                className="min-w-0 flex-1 rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-white"
+                className="min-w-0 flex-1 rounded-xl border border-sh-border bg-sh-recessed px-3 py-2 text-sh-heading"
               />
               <button
                 type="submit"
                 disabled={profileSaving}
-                className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+                className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-sh-accent px-3.5 py-2 font-semibold text-sh-on-accent hover:bg-sh-accent-hover disabled:opacity-50"
               >
                 {profileSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 <span>保存</span>
               </button>
             </div>
-            {profileMsg && <div className="text-emerald-300">{profileMsg}</div>}
-            {profileErr && <div className="text-rose-300">{profileErr}</div>}
+            {profileMsg && <div className="text-sh-success-text">{profileMsg}</div>}
+            {profileErr && <div className="text-sh-danger-text">{profileErr}</div>}
           </form>
 
-          <form onSubmit={handleChangePassword} className="space-y-2.5 border-t border-white/8 pt-4">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
-              <KeyRound className="h-3.5 w-3.5 text-amber-400" />
+          <form onSubmit={handleChangePassword} className="space-y-2.5 border-t border-sh-border pt-4">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-sh-fg">
+              <KeyRound className="h-3.5 w-3.5 text-sh-accent" />
               <span>修改登录密码</span>
             </div>
             <input
@@ -137,7 +137,7 @@ export function AccountModal({ open, onClose }: { open: boolean; onClose: () => 
               onChange={(e) => setOldPass(e.target.value)}
               required
               placeholder="当前密码"
-              className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-white"
+              className="w-full rounded-xl border border-sh-border bg-sh-recessed px-3 py-2 text-sh-heading"
             />
             <input
               type="password"
@@ -145,18 +145,18 @@ export function AccountModal({ open, onClose }: { open: boolean; onClose: () => 
               onChange={(e) => setNewPass(e.target.value)}
               required
               placeholder="新密码（至少 4 位）"
-              className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-white"
+              className="w-full rounded-xl border border-sh-border bg-sh-recessed px-3 py-2 text-sh-heading"
             />
             <button
               type="submit"
               disabled={passSaving}
-              className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-white/10 px-4 py-2 font-medium text-white hover:bg-white/15 disabled:opacity-50"
+              className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-sh-tint px-4 py-2 font-medium text-sh-heading hover:bg-sh-tint-hover disabled:opacity-50"
             >
               {passSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               <span>更新密码</span>
             </button>
-            {passMsg && <div className="text-emerald-300">{passMsg}</div>}
-            {passErr && <div className="text-rose-300">{passErr}</div>}
+            {passMsg && <div className="text-sh-success-text">{passMsg}</div>}
+            {passErr && <div className="text-sh-danger-text">{passErr}</div>}
           </form>
         </div>
       </div>

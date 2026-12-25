@@ -105,11 +105,11 @@ export function BookEditModal({
   }
 
   return (
-    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
-      <div className="flex max-h-[90vh] w-full max-w-xl flex-col rounded-2xl border border-white/10 bg-[#141923] shadow-2xl">
-        <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
-          <h3 className="text-base font-semibold text-white">编辑书籍元数据与封面</h3>
-          <button type="button" onClick={onClose} className="cursor-pointer text-slate-400 hover:text-white">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+      <div className="flex max-h-[90vh] w-full max-w-xl flex-col rounded-2xl border border-sh-border bg-sh-surface shadow-2xl">
+        <div className="flex items-center justify-between border-b border-sh-border px-5 py-4">
+          <h3 className="text-base font-semibold text-sh-heading">编辑书籍元数据与封面</h3>
+          <button type="button" onClick={onClose} className="cursor-pointer text-sh-secondary hover:text-sh-heading">
             <X className="h-5 w-5" />
           </button>
         </div>
@@ -117,88 +117,88 @@ export function BookEditModal({
         <div className="sh-scroll space-y-3 p-5 text-sm">
           <div className="grid grid-cols-2 gap-3">
             <label className="block">
-              <span className="mb-1 block text-xs text-slate-400">书名</span>
+              <span className="mb-1 block text-xs text-sh-secondary">书名</span>
               <input
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                className="w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-white"
+                className="w-full rounded-lg border border-sh-border bg-sh-recessed px-3 py-2 text-sh-heading"
               />
             </label>
             <label className="block">
-              <span className="mb-1 block text-xs text-slate-400">作者</span>
+              <span className="mb-1 block text-xs text-sh-secondary">作者</span>
               <input
                 value={author}
                 onChange={(e) => setAuthor(e.target.value)}
-                className="w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-white"
+                className="w-full rounded-lg border border-sh-border bg-sh-recessed px-3 py-2 text-sh-heading"
               />
             </label>
             <label className="block">
-              <span className="mb-1 block text-xs text-slate-400">演播者 / 主播</span>
+              <span className="mb-1 block text-xs text-sh-secondary">演播者 / 主播</span>
               <input
                 value={narrator}
                 onChange={(e) => setNarrator(e.target.value)}
-                className="w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-white"
+                className="w-full rounded-lg border border-sh-border bg-sh-recessed px-3 py-2 text-sh-heading"
               />
             </label>
             <label className="block">
-              <span className="mb-1 block text-xs text-slate-400">分类 / 题材</span>
+              <span className="mb-1 block text-xs text-sh-secondary">分类 / 题材</span>
               <input
                 value={genre}
                 onChange={(e) => setGenre(e.target.value)}
-                className="w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-white"
+                className="w-full rounded-lg border border-sh-border bg-sh-recessed px-3 py-2 text-sh-heading"
               />
             </label>
             <label className="block">
-              <span className="mb-1 block text-xs text-slate-400">系列</span>
+              <span className="mb-1 block text-xs text-sh-secondary">系列</span>
               <input
                 value={series}
                 onChange={(e) => setSeries(e.target.value)}
-                className="w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-white"
+                className="w-full rounded-lg border border-sh-border bg-sh-recessed px-3 py-2 text-sh-heading"
               />
             </label>
             <label className="block">
-              <span className="mb-1 block text-xs text-slate-400">年份</span>
+              <span className="mb-1 block text-xs text-sh-secondary">年份</span>
               <input
                 type="number"
                 value={year || ''}
                 onChange={(e) => setYear(Number(e.target.value) || 0)}
-                className="w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-white"
+                className="w-full rounded-lg border border-sh-border bg-sh-recessed px-3 py-2 text-sh-heading"
               />
             </label>
             <label className="block">
-              <span className="mb-1 block text-xs text-slate-400">跳过片头（秒）</span>
+              <span className="mb-1 block text-xs text-sh-secondary">跳过片头（秒）</span>
               <input
                 type="number"
                 min={0}
                 value={skipIntroSec}
                 onChange={(e) => setSkipIntroSec(Number(e.target.value) || 0)}
-                className="w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-white"
+                className="w-full rounded-lg border border-sh-border bg-sh-recessed px-3 py-2 text-sh-heading"
               />
             </label>
             <label className="block">
-              <span className="mb-1 block text-xs text-slate-400">跳过片尾（秒）</span>
+              <span className="mb-1 block text-xs text-sh-secondary">跳过片尾（秒）</span>
               <input
                 type="number"
                 min={0}
                 value={skipOutroSec}
                 onChange={(e) => setSkipOutroSec(Number(e.target.value) || 0)}
-                className="w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-white"
+                className="w-full rounded-lg border border-sh-border bg-sh-recessed px-3 py-2 text-sh-heading"
               />
             </label>
           </div>
 
           <label className="block">
-            <span className="mb-1 block text-xs text-slate-400">简介</span>
+            <span className="mb-1 block text-xs text-sh-secondary">简介</span>
             <textarea
               rows={3}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              className="w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-white"
+              className="w-full rounded-lg border border-sh-border bg-sh-recessed px-3 py-2 text-sh-heading"
             />
           </label>
 
-          <div className="rounded-xl border border-white/10 bg-black/20 p-3 space-y-1.5">
-            <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-200">
+          <div className="rounded-xl border border-sh-border bg-sh-recessed p-3 space-y-1.5">
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-sh-fg">
               <input
                 type="checkbox"
                 checked={renameDir}
@@ -207,24 +207,24 @@ export function BookEditModal({
               />
               <span>保存时同步重命名书库磁盘目录</span>
             </label>
-            <div className="truncate font-mono text-[11px] text-slate-500">当前：{book.relDir}</div>
+            <div className="truncate font-mono text-[11px] text-sh-tertiary">当前：{book.relDir}</div>
             {targetRelDir === book.relDir ? (
-              <div className="text-[11px] text-emerald-400/80">当前目录已与演播者/书名一致</div>
+              <div className="text-[11px] text-sh-success-text/80">当前目录已与演播者/书名一致</div>
             ) : (
-              <div className="truncate font-mono text-[11px] text-amber-300/90">目标：{targetRelDir}</div>
+              <div className="truncate font-mono text-[11px] text-sh-accent-text">目标：{targetRelDir}</div>
             )}
           </div>
 
-          <div className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-black/20 p-3">
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-sh-border bg-sh-recessed p-3">
             <div className="flex min-w-0 items-center gap-3">
               <BookCover
                 bookId={book.id}
                 title={title || book.title}
                 coverArtId={coverArtId}
                 size={128}
-                className="h-12 w-12 shrink-0 rounded-lg border border-white/10 object-cover"
+                className="h-12 w-12 shrink-0 rounded-lg border border-sh-border object-cover"
               />
-              <span className={`text-xs ${coverUploaded ? 'text-emerald-400' : 'text-slate-400'}`}>
+              <span className={`text-xs ${coverUploaded ? 'text-sh-success-text' : 'text-sh-secondary'}`}>
                 {uploadingCover
                   ? '正在上传封面...'
                   : coverUploaded
@@ -233,8 +233,8 @@ export function BookEditModal({
               </span>
             </div>
             <label
-              className={`flex shrink-0 items-center gap-1.5 rounded-lg bg-white/10 px-3 py-1.5 text-xs text-white ${
-                uploadingCover ? 'pointer-events-none opacity-60' : 'cursor-pointer hover:bg-white/15'
+              className={`flex shrink-0 items-center gap-1.5 rounded-lg bg-sh-tint px-3 py-1.5 text-xs text-sh-heading ${
+                uploadingCover ? 'pointer-events-none opacity-60' : 'cursor-pointer hover:bg-sh-tint-hover'
               }`}
             >
               <Upload className="h-3.5 w-3.5" />
@@ -253,14 +253,14 @@ export function BookEditModal({
             </label>
           </div>
 
-          {err && <div className="text-xs text-red-400">{err}</div>}
+          {err && <div className="text-xs text-sh-danger-text">{err}</div>}
         </div>
 
-        <div className="flex justify-end gap-2 border-t border-white/10 px-5 py-3">
+        <div className="flex justify-end gap-2 border-t border-sh-border px-5 py-3">
           <button
             type="button"
             onClick={onClose}
-            className="cursor-pointer rounded-lg border border-white/10 px-4 py-2 text-xs text-slate-300 hover:bg-white/5"
+            className="cursor-pointer rounded-lg border border-sh-border px-4 py-2 text-xs text-sh-fg hover:bg-sh-tint"
           >
             取消
           </button>
@@ -268,7 +268,7 @@ export function BookEditModal({
             type="button"
             disabled={saving || uploadingCover}
             onClick={() => void save()}
-            className="cursor-pointer rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-60"
+            className="cursor-pointer rounded-lg bg-sh-accent px-4 py-2 text-xs font-semibold text-sh-on-accent hover:bg-sh-accent-hover disabled:opacity-60"
           >
             {saving ? '保存中...' : '保存修改'}
           </button>

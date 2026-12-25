@@ -3,6 +3,7 @@ import { aiApi } from './ai'
 import { authApi } from './auth'
 import { booksApi } from './books'
 import { podcastsApi } from './podcasts'
+import { searchApi } from './search'
 
 export * from './types'
 export { getToken, getWebDeviceId, setToken } from './http'
@@ -25,6 +26,7 @@ export const api = {
   ...authApi,
   ...booksApi,
   ...podcastsApi,
+  ...searchApi,
   ...aiApi,
   ...adminApi,
 }

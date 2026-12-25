@@ -45,6 +45,7 @@ type Store interface {
 	RevokeUserTokens(ctx context.Context, id string) (*db.User, error)
 	SaveAISettings(ctx context.Context, st config.AISettings) error
 	SaveRuntimeSettings(ctx context.Context, st config.RuntimeSettings) error
+	SearchPodcastEpisodes(ctx context.Context, username, query string, limit int) ([]db.PodcastEpisode, int, error)
 	UpdateBookMetadata(ctx context.Context, b db.Book) error
 	UpdateBookPlaybackPrefs(ctx context.Context, bookID string, skipIntroSec, skipOutroSec int) error
 	UpdatePodcastEpisodeAISpeakerNames(ctx context.Context, episodeID string, names map[string]string) error

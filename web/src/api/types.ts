@@ -536,6 +536,18 @@ export interface TranscodeCacheStats {
   cacheDir: string
 }
 
+export interface GlobalSearchResult {
+  query: string
+  books: Book[]
+  booksTotal: number
+  podcasts: Podcast[]
+  podcastsTotal: number
+  podcastEpisodes: PodcastEpisode[]
+  podcastEpisodesTotal: number
+  authors: FacetItem[]
+  narrators: FacetItem[]
+}
+
 export interface OPMLImportResult {
   total: number
   added: number

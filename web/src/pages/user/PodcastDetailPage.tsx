@@ -42,7 +42,7 @@ function renderSafeShowNotes(text: string) {
           href={part}
           target="_blank"
           rel="noopener noreferrer"
-          className="text-amber-300 underline decoration-amber-500/40 hover:text-amber-200 break-all"
+          className="text-sh-accent-text underline decoration-amber-500/40 hover:text-sh-accent-text break-all"
         >
           {part}
         </a>
@@ -214,7 +214,7 @@ export function PodcastDetailPage({
   }
 
   if (loading && !podcast) {
-    return <div className="py-16 text-center text-xs text-slate-500">正在加载播客详情...</div>
+    return <div className="py-16 text-center text-xs text-sh-tertiary">正在加载播客详情...</div>
   }
 
   if (!podcast) {
@@ -223,12 +223,12 @@ export function PodcastDetailPage({
         <button
           type="button"
           onClick={onBack}
-          className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-slate-400 hover:text-white"
+          className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-sh-secondary hover:text-sh-heading"
         >
           <ArrowLeft className="h-4 w-4" />
           <span>返回播客列表</span>
         </button>
-        <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-xs text-red-300">
+        <div className="rounded-xl border border-sh-danger-border bg-sh-danger-soft p-4 text-xs text-sh-danger-text">
           {err || '播客不存在'}
         </div>
       </div>
@@ -243,33 +243,33 @@ export function PodcastDetailPage({
       <button
         type="button"
         onClick={onBack}
-        className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-white"
+        className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-sh-secondary hover:text-sh-heading"
       >
         <ArrowLeft className="h-4 w-4" />
         <span>返回播客订阅</span>
       </button>
 
       {/* Show Header */}
-      <div className="flex flex-col gap-5 rounded-2xl border border-white/8 bg-[#141923] p-5 sm:flex-row">
+      <div className="flex flex-col gap-5 rounded-2xl border border-sh-border bg-sh-surface p-5 sm:flex-row">
         <PodcastCover
           podcastId={podcast.id}
           title={podcast.title}
           coverArtId={podcast.coverArtId}
           size={512}
-          className="h-40 w-40 shrink-0 rounded-2xl border border-white/10 object-cover shadow-xl"
+          className="h-40 w-40 shrink-0 rounded-2xl border border-sh-border object-cover shadow-xl"
         />
 
         <div className="min-w-0 flex-1 flex flex-col justify-between gap-4">
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-xl font-bold text-white sm:text-2xl">{podcast.title}</h1>
+              <h1 className="text-xl font-bold text-sh-heading sm:text-2xl">{podcast.title}</h1>
               {podcast.autoDownload && (
-                <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+                <span className="rounded-md bg-sh-success-soft px-2 py-0.5 text-[11px] font-medium text-sh-success-text">
                   自动归档
                 </span>
               )}
             </div>
-            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400">
+            <div className="flex flex-wrap items-center gap-3 text-xs text-sh-secondary">
               {podcast.author && <span>主播：{podcast.author}</span>}
               {podcast.category && <span>分类：{podcast.category}</span>}
               <span>共 {podcast.episodeCount} 期</span>
@@ -277,18 +277,18 @@ export function PodcastDetailPage({
               {podcast.totalSize > 0 && <span>占用 {formatBytes(podcast.totalSize)}</span>}
             </div>
             {podcast.description && (
-              <p className="line-clamp-3 text-xs leading-relaxed text-slate-300">{podcast.description}</p>
+              <p className="line-clamp-3 text-xs leading-relaxed text-sh-fg">{podcast.description}</p>
             )}
             {podcast.lastError && (
-              <div className="flex items-start gap-2 rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-2 text-[11px] text-red-200">
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-400" />
+              <div className="flex items-start gap-2 rounded-lg border border-sh-danger-border bg-sh-danger-soft px-3 py-2 text-[11px] text-sh-danger-text">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sh-danger-text" />
                 <span className="break-all">订阅刷新失败：{podcast.lastError}</span>
               </div>
             )}
             {(podcast.failedCount ?? 0) > 0 && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-2 text-[11px] text-red-200">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sh-danger-border bg-sh-danger-soft px-3 py-2 text-[11px] text-sh-danger-text">
                 <span className="flex items-center gap-2">
-                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-red-400" />
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-sh-danger-text" />
                   <span>有 {podcast.failedCount} 期单集归档失败</span>
                 </span>
                 {statusFilter !== 'failed' && (
@@ -298,7 +298,7 @@ export function PodcastDetailPage({
                       setStatusFilter('failed')
                       setPage(0)
                     }}
-                    className="cursor-pointer rounded-md bg-red-500/20 px-2 py-0.5 font-medium text-red-200 hover:bg-red-500/30"
+                    className="cursor-pointer rounded-md bg-sh-danger-soft px-2 py-0.5 font-medium text-sh-danger-text hover:bg-red-500/30"
                   >
                     查看失败单集
                   </button>
@@ -313,7 +313,7 @@ export function PodcastDetailPage({
                 type="button"
                 disabled={refreshing}
                 onClick={() => void handleRefresh()}
-                className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+                className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-sh-accent px-3.5 py-2 font-semibold text-sh-on-accent hover:bg-sh-accent-hover disabled:opacity-50"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
                 <span>{refreshing ? '刷新中...' : '立即刷新'}</span>
@@ -323,7 +323,7 @@ export function PodcastDetailPage({
                 type="button"
                 disabled={queuingAll}
                 onClick={() => void handleDownloadAll()}
-                className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/8 px-3.5 py-2 font-medium text-white hover:bg-white/15 disabled:opacity-50"
+                className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-sh-border bg-sh-tint px-3.5 py-2 font-medium text-sh-heading hover:bg-sh-tint-hover disabled:opacity-50"
               >
                 {queuingAll ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
                 <span>一键归档全部未下载</span>
@@ -332,7 +332,7 @@ export function PodcastDetailPage({
               <button
                 type="button"
                 onClick={() => setShowSettings(true)}
-                className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2 text-slate-200 hover:bg-white/10"
+                className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-sh-border bg-sh-tint px-3.5 py-2 text-sh-fg hover:bg-sh-tint-hover"
               >
                 <Settings className="h-3.5 w-3.5" />
                 <span>节目设置</span>
@@ -343,12 +343,12 @@ export function PodcastDetailPage({
       </div>
 
       {msg && (
-        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-300">
+        <div className="rounded-xl border border-sh-success-border bg-sh-success-soft px-4 py-2.5 text-xs text-sh-success-text">
           {msg}
         </div>
       )}
       {err && (
-        <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-300">
+        <div className="rounded-xl border border-sh-danger-border bg-sh-danger-soft px-4 py-2.5 text-xs text-sh-danger-text">
           {err}
         </div>
       )}
@@ -376,9 +376,9 @@ export function PodcastDetailPage({
               className={`cursor-pointer rounded-xl px-3 py-1.5 font-medium transition ${
                 statusFilter === tab.id
                   ? tab.id === 'failed'
-                    ? 'bg-red-500/20 text-red-300'
-                    : 'bg-amber-500/20 text-amber-300'
-                  : 'bg-white/5 text-slate-400 hover:text-slate-200'
+                    ? 'bg-sh-danger-soft text-sh-danger-text'
+                    : 'bg-sh-accent-soft text-sh-accent-text'
+                  : 'bg-sh-tint text-sh-secondary hover:text-sh-fg'
               }`}
             >
               {tab.label}
@@ -395,13 +395,13 @@ export function PodcastDetailPage({
           className="flex items-center gap-2 text-xs"
         >
           <div className="relative">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-sh-tertiary" />
             <input
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="搜索单集标题/简介..."
-              className="w-48 rounded-xl border border-white/10 bg-[#141923] py-1.5 pl-8 pr-3 text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+              className="w-48 rounded-xl border border-sh-border bg-sh-surface py-1.5 pl-8 pr-3 text-sh-heading placeholder:text-sh-tertiary focus:border-sh-accent focus:outline-none"
             />
           </div>
           <select
@@ -410,7 +410,7 @@ export function PodcastDetailPage({
               setOrder(e.target.value as 'desc' | 'asc')
               setPage(0)
             }}
-            className="rounded-xl border border-white/10 bg-[#141923] px-2.5 py-1.5 text-slate-200"
+            className="rounded-xl border border-sh-border bg-sh-surface px-2.5 py-1.5 text-sh-fg"
           >
             <option value="desc">最新优先</option>
             <option value="asc">最早优先</option>
@@ -421,7 +421,7 @@ export function PodcastDetailPage({
       {/* Episode List */}
       <div className="space-y-3">
         {episodes.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-white/10 bg-[#141923]/60 py-12 text-center text-xs text-slate-500">
+          <div className="rounded-2xl border border-dashed border-sh-border bg-sh-surface-soft py-12 text-center text-xs text-sh-tertiary">
             没有符合条件的单集
           </div>
         ) : (
@@ -441,27 +441,27 @@ export function PodcastDetailPage({
                 key={ep.id}
                 className={`rounded-2xl border p-4 transition ${
                   isCurrent
-                    ? 'border-amber-500/40 bg-amber-500/8'
-                    : 'border-white/8 bg-[#141923] hover:border-white/15'
+                    ? 'border-sh-accent-border bg-sh-accent-soft'
+                    : 'border-sh-border bg-sh-surface hover:border-sh-border-strong'
                 }`}
               >
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                   <div className="min-w-0 flex-1 space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-semibold text-white">{ep.title}</span>
+                      <span className="text-sm font-semibold text-sh-heading">{ep.title}</span>
                       {ep.downloadStatus === 'downloaded' && (
-                        <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+                        <span className="inline-flex items-center gap-1 rounded bg-sh-success-soft px-1.5 py-0.5 text-[10px] font-medium text-sh-success-text">
                           <HardDrive className="h-2.5 w-2.5" />
                           NAS已归档 {ep.size > 0 ? formatBytes(ep.size) : ''}
                         </span>
                       )}
                       {ep.downloadStatus === 'queued' && (
-                        <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300">
+                        <span className="rounded bg-sh-accent-soft px-1.5 py-0.5 text-[10px] text-sh-accent-text">
                           排队下载中
                         </span>
                       )}
                       {ep.downloadStatus === 'downloading' && (
-                        <span className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-300">
+                        <span className="inline-flex items-center gap-1 rounded bg-sh-info-soft px-1.5 py-0.5 text-[10px] text-sh-info-text">
                           <Loader2 className="h-2.5 w-2.5 animate-spin" />
                           归档中 {activeDl && activeDl.bytesTotal > 0 ? `${dlPct}%` : ''}
                         </span>
@@ -469,25 +469,25 @@ export function PodcastDetailPage({
                       {ep.downloadStatus === 'failed' && (
                         <span
                           title={ep.downloadError}
-                          className="inline-flex items-center gap-1 rounded bg-red-500/15 px-1.5 py-0.5 text-[10px] text-red-300"
+                          className="inline-flex items-center gap-1 rounded bg-sh-danger-soft px-1.5 py-0.5 text-[10px] text-sh-danger-text"
                         >
                           <AlertTriangle className="h-2.5 w-2.5" />
                           下载失败
                         </span>
                       )}
                       {ep.progress?.isFinished && (
-                        <span className="inline-flex items-center gap-1 rounded bg-white/8 px-1.5 py-0.5 text-[10px] text-slate-300">
-                          <CheckCircle2 className="h-2.5 w-2.5 text-emerald-400" />
+                        <span className="inline-flex items-center gap-1 rounded bg-sh-tint px-1.5 py-0.5 text-[10px] text-sh-fg">
+                          <CheckCircle2 className="h-2.5 w-2.5 text-sh-success-text" />
                           已听完
                         </span>
                       )}
                       {ep.aiSummaryStatus === 'completed' ? (
-                        <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                        <span className="inline-flex items-center gap-1 rounded bg-sh-accent-soft px-1.5 py-0.5 text-[10px] font-medium text-sh-accent-text">
                           <Sparkles className="h-2.5 w-2.5" />
                           AI 摘要
                         </span>
                       ) : ep.aiTranscriptStatus === 'completed' ? (
-                        <span className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
+                        <span className="inline-flex items-center gap-1 rounded bg-sh-info-soft px-1.5 py-0.5 text-[10px] font-medium text-sh-info-text">
                           <Sparkles className="h-2.5 w-2.5" />
                           已转写
                         </span>
@@ -497,38 +497,38 @@ export function PodcastDetailPage({
                           ep.aiSummaryStatus === 'processing' ||
                           ep.aiTranslationStatus === 'queued' ||
                           ep.aiTranslationStatus === 'processing') && (
-                        <span className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-300">
+                        <span className="inline-flex items-center gap-1 rounded bg-sh-info-soft px-1.5 py-0.5 text-[10px] text-sh-info-text">
                           <Loader2 className="h-2.5 w-2.5 animate-spin" />
                           AI 处理中
                         </span>
                       )}
                       {ep.aiTranslationStatus === 'completed' && (
-                        <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                        <span className="rounded bg-sh-accent-soft px-1.5 py-0.5 text-[10px] font-medium text-sh-accent-text">
                           双语
                         </span>
                       )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
+                    <div className="flex flex-wrap items-center gap-3 text-[11px] text-sh-secondary">
                       {ep.publishedAt > 0 && (
                         <span>{new Date(ep.publishedAt * 1000).toLocaleDateString('zh-CN')}</span>
                       )}
                       {ep.duration > 0 && <span>时长 {formatDuration(ep.duration)}</span>}
                       {!ep.progress?.isFinished && pct > 0 && (
-                        <span className="text-amber-300">
+                        <span className="text-sh-accent-text">
                           已播 {formatDuration(ep.progress?.positionSec || 0)} ({pct}%)
                         </span>
                       )}
                     </div>
 
                     {ep.downloadStatus === 'failed' && (
-                      <div className="rounded-lg border border-red-500/25 bg-red-500/10 px-2.5 py-1.5 text-[11px] text-red-200 break-all">
+                      <div className="rounded-lg border border-sh-danger-border bg-sh-danger-soft px-2.5 py-1.5 text-[11px] text-sh-danger-text break-all">
                         失败原因：{ep.downloadError || '音频下载失败，请稍后重试'}
                       </div>
                     )}
 
                     {ep.summary && !notesOpen && (
-                      <p className="line-clamp-2 text-xs text-slate-400">{ep.summary}</p>
+                      <p className="line-clamp-2 text-xs text-sh-secondary">{ep.summary}</p>
                     )}
                   </div>
 
@@ -543,7 +543,7 @@ export function PodcastDetailPage({
                           void playPodcastEpisode(podcast, ep, undefined, episodes, podcast.title)
                         }
                       }}
-                      className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-amber-500 px-3 py-1.5 font-semibold text-slate-950 hover:bg-amber-400"
+                      className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-sh-accent px-3 py-1.5 font-semibold text-sh-on-accent hover:bg-sh-accent-hover"
                     >
                       {isPlaying ? (
                         <Pause className="h-3.5 w-3.5 fill-current" />
@@ -564,7 +564,7 @@ export function PodcastDetailPage({
                         type="button"
                         onClick={() => void handleDownloadOne(ep.id)}
                         title={ep.downloadStatus === 'failed' ? '重新下载归档到 NAS' : '下载归档到 NAS'}
-                        className="flex cursor-pointer items-center gap-1 rounded-xl border border-white/10 bg-white/5 px-2.5 py-1.5 text-slate-200 hover:bg-white/10"
+                        className="flex cursor-pointer items-center gap-1 rounded-xl border border-sh-border bg-sh-tint px-2.5 py-1.5 text-sh-fg hover:bg-sh-tint-hover"
                       >
                         <Download className="h-3.5 w-3.5" />
                         <span>{ep.downloadStatus === 'failed' ? '重试' : '归档'}</span>
@@ -576,7 +576,7 @@ export function PodcastDetailPage({
                         type="button"
                         onClick={() => void handleDeleteLocalFile(ep.id)}
                         title="仅删除本地音频文件（保留订阅单集记录）"
-                        className="flex cursor-pointer items-center gap-1 rounded-xl border border-white/10 bg-white/5 px-2.5 py-1.5 text-slate-400 hover:border-red-500/30 hover:text-red-300"
+                        className="flex cursor-pointer items-center gap-1 rounded-xl border border-sh-border bg-sh-tint px-2.5 py-1.5 text-sh-secondary hover:border-sh-danger-border hover:text-sh-danger-text"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -589,8 +589,8 @@ export function PodcastDetailPage({
                       title={ep.progress?.isFinished ? '标记为未听' : '标记为已听完'}
                       className={`flex cursor-pointer items-center gap-1 rounded-xl border px-2.5 py-1.5 disabled:opacity-50 ${
                         ep.progress?.isFinished
-                          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                          : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
+                          ? 'border-sh-success-border bg-sh-success-soft text-sh-success-text'
+                          : 'border-sh-border bg-sh-tint text-sh-fg hover:bg-sh-tint-hover'
                       }`}
                     >
                       <CheckCircle2 className="h-3.5 w-3.5" />
@@ -600,7 +600,7 @@ export function PodcastDetailPage({
                     <button
                       type="button"
                       onClick={() => onOpenEpisode(ep.id)}
-                      className="flex cursor-pointer items-center gap-1 rounded-xl border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-amber-300 hover:bg-amber-500/20"
+                      className="flex cursor-pointer items-center gap-1 rounded-xl border border-sh-accent-border bg-sh-accent-soft px-2.5 py-1.5 text-sh-accent-text hover:bg-sh-accent-soft"
                     >
                       <Sparkles className="h-3.5 w-3.5" />
                       <span>AI 精读</span>
@@ -612,7 +612,7 @@ export function PodcastDetailPage({
                         onClick={() =>
                           setExpandedNotes((prev) => ({ ...prev, [ep.id]: !prev[ep.id] }))
                         }
-                        className="flex cursor-pointer items-center gap-1 rounded-xl border border-white/10 bg-white/5 px-2.5 py-1.5 text-slate-300 hover:bg-white/10"
+                        className="flex cursor-pointer items-center gap-1 rounded-xl border border-sh-border bg-sh-tint px-2.5 py-1.5 text-sh-fg hover:bg-sh-tint-hover"
                       >
                         <FileText className="h-3.5 w-3.5" />
                         <span>{notesOpen ? '收起简介' : 'Show Notes'}</span>
@@ -622,7 +622,7 @@ export function PodcastDetailPage({
                 </div>
 
                 {notesOpen && ep.summary && (
-                  <div className="mt-3 border-t border-white/8 pt-3 text-xs leading-relaxed text-slate-300 whitespace-pre-line">
+                  <div className="mt-3 border-t border-sh-border pt-3 text-xs leading-relaxed text-sh-fg whitespace-pre-line">
                     {renderSafeShowNotes(ep.summary)}
                   </div>
                 )}
@@ -634,7 +634,7 @@ export function PodcastDetailPage({
 
       {/* Pagination */}
       {total > pageSize && (
-        <div className="flex items-center justify-between text-xs text-slate-400">
+        <div className="flex items-center justify-between text-xs text-sh-secondary">
           <span>
             共 {total} 期 · 第 {page + 1} / {totalPages} 页
           </span>
@@ -643,7 +643,7 @@ export function PodcastDetailPage({
               type="button"
               disabled={page <= 0}
               onClick={() => setPage((p) => Math.max(0, p - 1))}
-              className="cursor-pointer rounded-xl border border-white/10 bg-white/5 px-3 py-1.5 text-slate-200 hover:bg-white/10 disabled:opacity-40"
+              className="cursor-pointer rounded-xl border border-sh-border bg-sh-tint px-3 py-1.5 text-sh-fg hover:bg-sh-tint-hover disabled:opacity-40"
             >
               上一页
             </button>
@@ -651,7 +651,7 @@ export function PodcastDetailPage({
               type="button"
               disabled={page + 1 >= totalPages}
               onClick={() => setPage((p) => p + 1)}
-              className="cursor-pointer rounded-xl border border-white/10 bg-white/5 px-3 py-1.5 text-slate-200 hover:bg-white/10 disabled:opacity-40"
+              className="cursor-pointer rounded-xl border border-sh-border bg-sh-tint px-3 py-1.5 text-sh-fg hover:bg-sh-tint-hover disabled:opacity-40"
             >
               下一页
             </button>
