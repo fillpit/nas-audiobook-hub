@@ -4,6 +4,7 @@ export type SearchTab = 'all' | 'books' | 'podcasts' | 'episodes'
 export type LibraryProgressFilter = 'all' | 'in_progress' | 'unstarted' | 'finished'
 export type LibrarySort = 'recent' | 'title' | 'duration' | 'episodes'
 export type PodcastInboxFilter = 'all' | 'unplayed' | 'downloaded'
+export type StatsRange = '7d' | '30d' | '90d' | 'year' | 'all'
 
 export type AdminPageKey =
   | 'admin-scraper'
@@ -31,6 +32,8 @@ export type AppRoute =
   | { page: 'narrators' }
   | { page: 'podcasts' }
   | { page: 'podcast-detail'; id: string }
+  | { page: 'podcast-queue' }
+  | { page: 'stats'; range?: StatsRange }
   | {
       page: 'podcast-inbox'
       filter?: PodcastInboxFilter
@@ -51,6 +54,7 @@ const VALID_SEARCH_TABS: readonly SearchTab[] = ['all', 'books', 'podcasts', 'ep
 const VALID_PROGRESS: readonly LibraryProgressFilter[] = ['all', 'in_progress', 'unstarted', 'finished']
 const VALID_SORTS: readonly LibrarySort[] = ['recent', 'title', 'duration', 'episodes']
 const VALID_INBOX_FILTERS: readonly PodcastInboxFilter[] = ['all', 'unplayed', 'downloaded']
+const VALID_STATS_RANGES: readonly StatsRange[] = ['7d', '30d', '90d', 'year', 'all']
 const ADMIN_SEG_TO_PAGE: Record<string, AdminPageKey> = {
   scraper: 'admin-scraper',
   library: 'admin-library',
@@ -154,6 +158,17 @@ export function parseRoute(locationInput: string): AppRoute {
   if (clean === '/authors') return { page: 'authors' }
   if (clean === '/narrators') return { page: 'narrators' }
   if (clean === '/podcasts') return { page: 'podcasts' }
+  if (clean === '/podcast-queue') return { page: 'podcast-queue' }
+  if (clean === '/stats') {
+    const rawRange = sp.get('range') || ''
+    const range: StatsRange | undefined = (VALID_STATS_RANGES as readonly string[]).includes(rawRange)
+      ? (rawRange as StatsRange)
+      : undefined
+    return {
+      page: 'stats',
+      ...(range && range !== '30d' ? { range } : {}),
+    }
+  }
 
   if (clean.startsWith('/podcasts/')) {
     const id = safeDecode(clean.slice('/podcasts/'.length))
@@ -238,6 +253,14 @@ export function routeToPath(route: AppRoute): string {
       return '/narrators'
     case 'podcasts':
       return '/podcasts'
+    case 'podcast-queue':
+      return '/podcast-queue'
+    case 'stats': {
+      const sp = new URLSearchParams()
+      if (route.range && route.range !== '30d') sp.set('range', route.range)
+      const qs = sp.toString()
+      return qs ? `/stats?${qs}` : '/stats'
+    }
     case 'podcast-detail':
       return `/podcasts/${encodeURIComponent(route.id)}`
     case 'podcast-inbox': {
@@ -283,6 +306,10 @@ export function routeTitle(route: AppRoute): string {
       return '演播主播 · StoryHub'
     case 'podcasts':
       return '播客订阅 · StoryHub'
+    case 'podcast-queue':
+      return '待播队列 · StoryHub'
+    case 'stats':
+      return '收听统计 · StoryHub'
     case 'podcast-detail':
       return '播客详情 · StoryHub'
     case 'podcast-inbox':

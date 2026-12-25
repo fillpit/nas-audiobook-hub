@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -1175,5 +1177,149 @@ func TestSearchPodcastEpisodes(t *testing.T) {
 	byAI, total, err := st.SearchPodcastEpisodes(ctx, "admin", "火星殖民", 10)
 	if err != nil || total != 1 || len(byAI) != 1 || byAI[0].ID != "pe-s-2" {
 		t.Fatalf("AI overview search unexpected: total=%d len=%d err=%v", total, len(byAI), err)
+	}
+}
+
+func TestListeningStatsAndHistory(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+
+	if err := st.UpsertBookWithEpisodes(ctx, Book{
+		ID: "bk-stat-1", Title: "沙丘", Author: "弗兰克", Narrator: "播讲者A",
+		RelDir: "bk-stat-1", EpisodeCount: 1, TotalDuration: 600, Status: "active",
+	}, []Episode{
+		{ID: "ep-stat-1", Title: "第一章", FileName: "01.mp3", RelPath: "bk-stat-1/01.mp3", Duration: 600, Suffix: "mp3", ContentType: "audio/mpeg"},
+	}); err != nil {
+		t.Fatalf("UpsertBookWithEpisodes: %v", err)
+	}
+	pod := Podcast{ID: "pod-stat-1", FeedURL: "https://example.com/stat.xml", Title: "技术播客", Author: "主播X"}
+	if err := st.UpsertPodcast(ctx, &pod); err != nil {
+		t.Fatalf("UpsertPodcast: %v", err)
+	}
+	if _, err := st.UpsertPodcastEpisodes(ctx, pod.ID, []PodcastEpisode{
+		{ID: "pe-stat-1", PodcastID: pod.ID, GUID: "gs1", Title: "第 1 期", AudioURL: "https://example.com/s1.mp3", PublishedAt: 100},
+	}); err != nil {
+		t.Fatalf("UpsertPodcastEpisodes: %v", err)
+	}
+
+	now := time.Date(2026, 12, 25, 14, 0, 0, 0, time.UTC)
+	// Two book deltas within 10 minutes merge into one session (120 + 60 = 180s)
+	if err := st.RecordListeningDelta(ctx, ListeningDeltaInput{
+		Username: "admin", MediaType: "book", BookID: "bk-stat-1", EpisodeID: "ep-stat-1",
+		ListenedSec: 120, Source: "web", AtUnix: now.Add(-5 * time.Minute).Unix(),
+	}); err != nil {
+		t.Fatalf("RecordListeningDelta 1: %v", err)
+	}
+	if err := st.RecordListeningDelta(ctx, ListeningDeltaInput{
+		Username: "admin", MediaType: "book", BookID: "bk-stat-1", EpisodeID: "ep-stat-1",
+		ListenedSec: 60, Completed: true, Source: "web", AtUnix: now.Unix(),
+	}); err != nil {
+		t.Fatalf("RecordListeningDelta 2: %v", err)
+	}
+	// Podcast delta yesterday
+	if err := st.RecordListeningDelta(ctx, ListeningDeltaInput{
+		Username: "admin", MediaType: "podcast", PodcastID: pod.ID, EpisodeID: "pe-stat-1",
+		ListenedSec: 240, Source: "abs", AtUnix: now.AddDate(0, 0, -1).Unix(),
+	}); err != nil {
+		t.Fatalf("RecordListeningDelta 3: %v", err)
+	}
+
+	ov, err := st.GetListeningStats(ctx, ListeningStatsFilter{
+		Username: "admin", RangeKey: "7d", TZOffsetMin: 0, AllowBooks: true, AllowPodcasts: true, Now: now,
+	})
+	if err != nil {
+		t.Fatalf("GetListeningStats: %v", err)
+	}
+	if ov.Summary.TotalSec != 420 || ov.Summary.BookSec != 180 || ov.Summary.PodcastSec != 240 {
+		t.Fatalf("unexpected totals: %+v", ov.Summary)
+	}
+	if ov.Summary.SessionCount != 2 || ov.Summary.ActiveDays != 2 || ov.Summary.CurrentStreakDays != 2 || ov.Summary.LongestStreakDays != 2 {
+		t.Fatalf("unexpected session/streak stats: %+v", ov.Summary)
+	}
+	if len(ov.DailyTrend) != 7 || len(ov.HourlyDistribution) != 24 {
+		t.Fatalf("unexpected trend/hourly len: %d / %d", len(ov.DailyTrend), len(ov.HourlyDistribution))
+	}
+	if len(ov.TopBooks) != 1 || ov.TopBooks[0].ListenedSec != 180 || len(ov.TopAuthors) != 1 || len(ov.TopNarrators) != 1 {
+		t.Fatalf("unexpected top books/facets: %+v %+v %+v", ov.TopBooks, ov.TopAuthors, ov.TopNarrators)
+	}
+	if len(ov.TopPodcasts) != 1 || ov.TopPodcasts[0].ListenedSec != 240 {
+		t.Fatalf("unexpected top podcasts: %+v", ov.TopPodcasts)
+	}
+
+	// Permission scoped stats (books only)
+	bookOnly, err := st.GetListeningStats(ctx, ListeningStatsFilter{
+		Username: "admin", RangeKey: "7d", TZOffsetMin: 0, AllowBooks: true, AllowPodcasts: false, Now: now,
+	})
+	if err != nil || bookOnly.Summary.PodcastSec != 0 || bookOnly.Summary.TotalSec != 180 || len(bookOnly.TopPodcasts) != 0 {
+		t.Fatalf("unexpected book-only stats: %+v err=%v", bookOnly, err)
+	}
+
+	// History pagination
+	hist, total, err := st.ListListeningHistory(ctx, "admin", "all", true, true, 0, 1)
+	if err != nil || total != 2 || len(hist) != 1 || hist[0].MediaType != "book" || !hist[0].Completed {
+		t.Fatalf("unexpected history page: total=%d items=%+v err=%v", total, hist, err)
+	}
+}
+
+func TestPodcastQueueCRUDAndUserDelete(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+
+	u, err := st.CreateUser(ctx, CreateUserInput{Username: "queuer", Password: "password123"})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	pod := Podcast{ID: "pod-q-1", FeedURL: "https://example.com/q.xml", Title: "队列播客", Author: "主播Q"}
+	if err := st.UpsertPodcast(ctx, &pod); err != nil {
+		t.Fatalf("UpsertPodcast: %v", err)
+	}
+	if _, err := st.UpsertPodcastEpisodes(ctx, pod.ID, []PodcastEpisode{
+		{ID: "pe-q-1", PodcastID: pod.ID, GUID: "gq1", Title: "Q1", AudioURL: "https://example.com/q1.mp3", PublishedAt: 10},
+		{ID: "pe-q-2", PodcastID: pod.ID, GUID: "gq2", Title: "Q2", AudioURL: "https://example.com/q2.mp3", PublishedAt: 20},
+		{ID: "pe-q-3", PodcastID: pod.ID, GUID: "gq3", Title: "Q3", AudioURL: "https://example.com/q3.mp3", PublishedAt: 30},
+	}); err != nil {
+		t.Fatalf("UpsertPodcastEpisodes: %v", err)
+	}
+
+	// Non-existent episode returns sql.ErrNoRows
+	if _, err := st.EnqueuePodcastQueueItem(ctx, "queuer", "missing", "last"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected ErrNoRows for missing episode, got %v", err)
+	}
+
+	// Enqueue last, then next, then move existing to next (dedup)
+	if _, err := st.EnqueuePodcastQueueItem(ctx, "queuer", "pe-q-1", "last"); err != nil {
+		t.Fatalf("enqueue 1: %v", err)
+	}
+	if _, err := st.EnqueuePodcastQueueItem(ctx, "queuer", "pe-q-2", "last"); err != nil {
+		t.Fatalf("enqueue 2: %v", err)
+	}
+	q, err := st.EnqueuePodcastQueueItem(ctx, "queuer", "pe-q-3", "next")
+	if err != nil || len(q.Items) != 3 || q.Items[0].ID != "pe-q-3" || q.Items[1].ID != "pe-q-1" || q.Items[2].ID != "pe-q-2" {
+		t.Fatalf("unexpected queue order: %+v err=%v", q, err)
+	}
+	q, err = st.EnqueuePodcastQueueItem(ctx, "queuer", "pe-q-2", "next")
+	if err != nil || len(q.Items) != 3 || q.Items[0].ID != "pe-q-2" {
+		t.Fatalf("expected dedup move to head: %+v err=%v", q, err)
+	}
+
+	// Remove one
+	q, err = st.RemovePodcastQueueItem(ctx, "queuer", "pe-q-1")
+	if err != nil || len(q.Items) != 2 || q.Items[0].ID != "pe-q-2" || q.Items[1].ID != "pe-q-3" {
+		t.Fatalf("unexpected queue after remove: %+v err=%v", q, err)
+	}
+
+	// Delete user cleans up queue & listening events
+	_ = st.RecordListeningDelta(ctx, ListeningDeltaInput{
+		Username: "queuer", MediaType: "podcast", PodcastID: pod.ID, EpisodeID: "pe-q-2", ListenedSec: 60,
+	})
+	if err := st.DeleteUser(ctx, u.ID); err != nil {
+		t.Fatalf("DeleteUser: %v", err)
+	}
+	afterQ, err := st.GetPodcastQueue(ctx, "queuer")
+	if err != nil || len(afterQ.Items) != 0 {
+		t.Fatalf("expected empty queue after user delete: %+v err=%v", afterQ, err)
+	}
+	if _, total, err := st.ListListeningHistory(ctx, "queuer", "all", true, true, 0, 10); err != nil || total != 0 {
+		t.Fatalf("expected listening events deleted: total=%d err=%v", total, err)
 	}
 }

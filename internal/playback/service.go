@@ -30,6 +30,7 @@ type Store interface {
 	SetEpisodesPlayed(ctx context.Context, username, bookID string, episodeIDs []string, played bool) ([]string, error)
 	MarkEpisodesPlayedUpTo(ctx context.Context, username, bookID, targetEpisodeID string, includeTarget bool) ([]string, error)
 	ResetPlayedEpisodes(ctx context.Context, username, bookID string) error
+	RecordListeningDelta(ctx context.Context, in db.ListeningDeltaInput) error
 }
 
 // BookProgressInput carries a single audiobook progress update.
@@ -45,6 +46,8 @@ type BookProgressInput struct {
 	ClientUpdatedAtMs  *int64
 	DeviceID           string
 	Force              bool
+	Source             string
+	TimeListenedSec    *float64
 }
 
 // BookProgressResult reports the resulting book progress and conflict status.
@@ -66,6 +69,8 @@ type PodcastProgressInput struct {
 	ClientUpdatedAtMs *int64
 	DeviceID          string
 	Force             bool
+	Source            string
+	TimeListenedSec   *float64
 }
 
 // PodcastProgressResult reports the resulting podcast progress and conflict status.
@@ -162,9 +167,22 @@ func (m *Manager) Subscribe(username string) (<-chan ProgressEvent, func()) {
 
 // RecordBookProgress applies transition rules atomically and publishes an event when applied.
 func (m *Manager) RecordBookProgress(ctx context.Context, in BookProgressInput) (BookProgressResult, error) {
-	var stale bool
+	var (
+		stale         bool
+		isFirstRecord bool
+		prevPos       float64
+		prevMs        int64
+		wasFinished   bool
+	)
 	nowMs := m.now().UnixMilli()
 	p, totalDur, applied, err := m.store.UpdateBookProgressTx(ctx, in.Username, in.BookID, func(tx db.BookProgressTx) (db.PlaybackProgress, bool, bool, error) {
+		if tx.Existing == nil {
+			isFirstRecord = true
+		} else {
+			prevPos = tx.Existing.TotalPositionSec
+			prevMs = EffectiveTimestampMs(tx.Existing.ClientUpdatedAtMs, tx.Existing.UpdatedAtMs, tx.Existing.UpdatedAt)
+			wasFinished = tx.Existing.IsFinished
+		}
 		next, app, isStale, tErr := ComputeBookProgressTransition(in, tx, nowMs)
 		stale = isStale
 		return next, app, false, tErr
@@ -174,6 +192,24 @@ func (m *Manager) RecordBookProgress(ctx context.Context, in BookProgressInput) 
 	}
 	if applied {
 		m.hub.publish(in.Username, bookEvent(p))
+		deltaSec := ComputeListeningDeltaSec(
+			prevPos, p.TotalPositionSec, float64(prevMs), float64(nowMs),
+			p.PlaybackSpeed, isFirstRecord, in.Force, in.UndoFinish, in.TimeListenedSec,
+		)
+		newlyCompleted := p.IsFinished && !wasFinished
+		if deltaSec > 0 || newlyCompleted {
+			_ = m.store.RecordListeningDelta(ctx, db.ListeningDeltaInput{
+				Username:    in.Username,
+				MediaType:   "book",
+				BookID:      in.BookID,
+				EpisodeID:   p.CurrentEpisodeID,
+				ListenedSec: deltaSec,
+				Completed:   newlyCompleted,
+				Source:      in.Source,
+				DeviceID:    p.DeviceID,
+				AtUnix:      nowMs / 1000,
+			})
+		}
 	}
 	return BookProgressResult{
 		Progress:          p,
@@ -185,9 +221,22 @@ func (m *Manager) RecordBookProgress(ctx context.Context, in BookProgressInput) 
 
 // RecordPodcastProgress applies transition rules atomically and publishes an event when applied.
 func (m *Manager) RecordPodcastProgress(ctx context.Context, in PodcastProgressInput) (PodcastProgressResult, error) {
-	var stale bool
+	var (
+		stale         bool
+		isFirstRecord bool
+		prevPos       float64
+		prevMs        int64
+		wasFinished   bool
+	)
 	nowMs := m.now().UnixMilli()
 	p, applied, err := m.store.UpdatePodcastProgressTx(ctx, in.Username, in.EpisodeID, func(tx db.PodcastProgressTx) (db.PodcastProgress, bool, error) {
+		if tx.Existing == nil {
+			isFirstRecord = true
+		} else {
+			prevPos = tx.Existing.PositionSec
+			prevMs = EffectiveTimestampMs(tx.Existing.ClientUpdatedAtMs, tx.Existing.UpdatedAtMs, tx.Existing.UpdatedAt)
+			wasFinished = tx.Existing.IsFinished
+		}
 		next, app, isStale := ComputePodcastProgressTransition(in, tx, nowMs)
 		stale = isStale
 		return next, app, nil
@@ -197,6 +246,24 @@ func (m *Manager) RecordPodcastProgress(ctx context.Context, in PodcastProgressI
 	}
 	if applied {
 		m.hub.publish(in.Username, podcastEvent(p))
+		deltaSec := ComputeListeningDeltaSec(
+			prevPos, p.PositionSec, float64(prevMs), float64(nowMs),
+			p.PlaybackSpeed, isFirstRecord, in.Force, false, in.TimeListenedSec,
+		)
+		newlyCompleted := p.IsFinished && !wasFinished
+		if deltaSec > 0 || newlyCompleted {
+			_ = m.store.RecordListeningDelta(ctx, db.ListeningDeltaInput{
+				Username:    in.Username,
+				MediaType:   "podcast",
+				PodcastID:   p.PodcastID,
+				EpisodeID:   p.EpisodeID,
+				ListenedSec: deltaSec,
+				Completed:   newlyCompleted,
+				Source:      in.Source,
+				DeviceID:    p.DeviceID,
+				AtUnix:      nowMs / 1000,
+			})
+		}
 	}
 	return PodcastProgressResult{
 		Progress: &p,

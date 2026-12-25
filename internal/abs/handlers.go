@@ -744,6 +744,7 @@ func decodeSessionProgressInput(r *http.Request) playback.SessionProgressInput {
 	var req struct {
 		CurrentTime       *float64 `json:"currentTime"`
 		Duration          *float64 `json:"duration"`
+		TimeListening     *float64 `json:"timeListening"`
 		ClientUpdatedAtMs *int64   `json:"clientUpdatedAtMs"`
 		UpdatedAt         *int64   `json:"updatedAt"`
 		DeviceID          string   `json:"deviceId"`
@@ -755,9 +756,11 @@ func decodeSessionProgressInput(r *http.Request) playback.SessionProgressInput {
 	return playback.SessionProgressInput{
 		CurrentTime:       req.CurrentTime,
 		Duration:          req.Duration,
+		TimeListenedSec:   req.TimeListening,
 		ClientUpdatedAtMs: req.ClientUpdatedAtMs,
 		UpdatedAt:         req.UpdatedAt,
 		DeviceID:          req.DeviceID,
+		Source:            "abs",
 		Force:             req.Force,
 	}
 }

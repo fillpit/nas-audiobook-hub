@@ -93,6 +93,8 @@ func (s *Server) Routes() http.Handler {
 		pr.Post("/auth/password", s.handleChangePassword)
 		pr.Get("/events/progress", s.handleProgressEvents)
 		pr.Get("/search", s.handleGlobalSearch)
+		pr.Get("/listening/stats", s.handleListeningStats)
+		pr.Get("/listening/history", s.handleListeningHistory)
 
 		// Audiobook read & personal progress endpoints
 		pr.Group(func(ar chi.Router) {
@@ -134,6 +136,11 @@ func (s *Server) Routes() http.Handler {
 			pdr.Get("/podcast-episodes/{id}/progress", s.handleGetPodcastProgress)
 			pdr.Put("/podcast-episodes/{id}/progress", s.handleUpsertPodcastProgress)
 			pdr.Get("/podcast-episodes/{id}/ai", s.handleGetPodcastEpisodeAI)
+			pdr.Get("/podcast-queue", s.handleGetPodcastQueue)
+			pdr.Put("/podcast-queue", s.handleSavePodcastQueue)
+			pdr.Post("/podcast-queue/items", s.handleEnqueuePodcastQueueItem)
+			pdr.Delete("/podcast-queue/items/{episodeId}", s.handleRemovePodcastQueueItem)
+			pdr.Delete("/podcast-queue", s.handleClearPodcastQueue)
 		})
 
 		// Podcast management endpoints (admin or allowPodcasts + allowManagePodcast)

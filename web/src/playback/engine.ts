@@ -645,6 +645,19 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps) {
     stop()
   }
 
+  const syncPodcastQueueEpisodes = (episodes: PodcastEpisode[], matchTitle: string) => {
+    if (snapshot.active?.kind !== 'podcast' || snapshot.active.queueTitle !== matchTitle) {
+      return
+    }
+    const curEp = snapshot.active.currentEpisode
+    const merged = dedupePodcastEpisodes(episodes, curEp).map((item) =>
+      item.id === curEp.id ? curEp : item,
+    )
+    patch({
+      active: { ...snapshot.active, episodes: merged },
+    })
+  }
+
   const seekTo = (sec: number) => {
     const clamped = Math.max(0, sec)
     patch({
@@ -1053,6 +1066,7 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps) {
     playFromPodcastQueue,
     removeFromPodcastQueue,
     clearPodcastQueue,
+    syncPodcastQueueEpisodes,
     togglePlay,
     setPlaying: (playing: boolean) => patch({ playing }),
     setCurrentTime: (currentTime: number) =>

@@ -507,6 +507,8 @@ func (s *Store) DeleteUser(ctx context.Context, id string) error {
 		`DELETE FROM episode_played WHERE username = ?`,
 		`DELETE FROM bookmarks WHERE username = ?`,
 		`DELETE FROM podcast_progress WHERE username = ?`,
+		`DELETE FROM listening_events WHERE username = ?`,
+		`DELETE FROM podcast_queues WHERE username = ?`,
 	}
 	for _, stmt := range cleanupStmts {
 		if _, err := tx.ExecContext(ctx, stmt, cur.Username); err != nil {

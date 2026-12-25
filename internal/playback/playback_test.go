@@ -32,6 +32,7 @@ type fakeStore struct {
 		duration  int
 	}
 	podProg map[string]db.PodcastProgress
+	deltas  []db.ListeningDeltaInput
 }
 
 func newFakeStore() *fakeStore {
@@ -180,6 +181,13 @@ func (f *fakeStore) ListPlayedEpisodeIDs(_ context.Context, username, bookID str
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.orderedPlayedLocked(username, bookID), nil
+}
+
+func (f *fakeStore) RecordListeningDelta(_ context.Context, in db.ListeningDeltaInput) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deltas = append(f.deltas, in)
+	return nil
 }
 
 func (f *fakeStore) SetEpisodesPlayed(_ context.Context, username, bookID string, episodeIDs []string, played bool) ([]string, error) {
@@ -747,5 +755,45 @@ func TestSQLiteIntegration(t *testing.T) {
 	close(errCh)
 	for err := range errCh {
 		t.Fatalf("concurrent playback write error: %v", err)
+	}
+}
+
+func TestComputeListeningDeltaSecAndRecording(t *testing.T) {
+	explicit := 45.2
+	if d := ComputeListeningDeltaSec(10, 500, 0, 10000, 1, false, false, false, &explicit); d != 45 {
+		t.Fatalf("expected explicit 45, got %d", d)
+	}
+	if d := ComputeListeningDeltaSec(0, 30, 0, 1000, 1, true, false, false, nil); d != 30 {
+		t.Fatalf("expected first record 30, got %d", d)
+	}
+	if d := ComputeListeningDeltaSec(10, 70, 1000, 31000, 2.0, false, false, false, nil); d != 30 {
+		t.Fatalf("expected speed-normalized 30, got %d", d)
+	}
+	if d := ComputeListeningDeltaSec(10, 500, 1000, 11000, 1.0, false, false, false, nil); d != 0 {
+		t.Fatalf("expected seek filtered to 0, got %d", d)
+	}
+	if d := ComputeListeningDeltaSec(0, 100, 0, 60000, 1.0, false, false, true, nil); d != 0 {
+		t.Fatalf("expected undoFinish 0, got %d", d)
+	}
+
+	store := newFakeStore()
+	store.addPodcastEpisode("p1", "ep1", 300)
+	cur := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	mgr := NewManager(store, WithClock(func() time.Time { return cur }))
+
+	if _, err := mgr.RecordPodcastProgress(context.Background(), PodcastProgressInput{
+		Username: "alice", EpisodeID: "ep1", PositionSec: 20, DurationSec: 300, PlaybackSpeed: 1,
+	}); err != nil {
+		t.Fatalf("first progress: %v", err)
+	}
+	cur = cur.Add(30 * time.Second)
+	fin := true
+	if _, err := mgr.RecordPodcastProgress(context.Background(), PodcastProgressInput{
+		Username: "alice", EpisodeID: "ep1", PositionSec: 50, DurationSec: 300, PlaybackSpeed: 1, IsFinished: &fin, Source: "abs",
+	}); err != nil {
+		t.Fatalf("second progress: %v", err)
+	}
+	if len(store.deltas) != 2 || store.deltas[0].ListenedSec != 20 || store.deltas[1].ListenedSec != 30 || !store.deltas[1].Completed || store.deltas[1].Source != "abs" {
+		t.Fatalf("unexpected recorded deltas: %+v", store.deltas)
 	}
 }

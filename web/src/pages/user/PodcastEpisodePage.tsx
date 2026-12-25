@@ -26,6 +26,7 @@ import {
   type PodcastEpisodeAI,
 } from '../../api/client'
 import { PodcastCover } from '../../components/PodcastCover'
+import { QueueToggleButton } from '../../components/QueueToggleButton'
 import { useConditionalPoller } from '../../hooks/useConditionalPoller'
 import { useSyncInvalidation } from '../../hooks/useSyncInvalidation'
 import { useAuthStore } from '../../stores/useAuthStore'
@@ -520,6 +521,8 @@ export function PodcastEpisodePage({
               {isPlaying ? <Pause className="h-3.5 w-3.5 fill-current" /> : <Play className="h-3.5 w-3.5 fill-current" />}
               <span>{isPlaying ? '暂停播放' : isCurrent ? '继续播放' : '播放单集'}</span>
             </button>
+
+            <QueueToggleButton episodeId={episode.id} />
 
             <button
               type="button"

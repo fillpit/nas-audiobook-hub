@@ -30,9 +30,11 @@ type Session struct {
 type SessionProgressInput struct {
 	CurrentTime       *float64
 	Duration          *float64
+	TimeListenedSec   *float64
 	ClientUpdatedAtMs *int64
 	UpdatedAt         *int64
 	DeviceID          string
+	Source            string
 	Force             bool
 }
 
@@ -170,6 +172,8 @@ func (m *Manager) applySessionProgress(ctx context.Context, username string, ses
 			DurationSec:       durSec,
 			ClientUpdatedAtMs: clientMs,
 			DeviceID:          deviceID,
+			Source:            in.Source,
+			TimeListenedSec:   in.TimeListenedSec,
 			Force:             in.Force,
 		})
 		return err
@@ -183,6 +187,8 @@ func (m *Manager) applySessionProgress(ctx context.Context, username string, ses
 		TotalPositionSec:  in.CurrentTime,
 		ClientUpdatedAtMs: clientMs,
 		DeviceID:          deviceID,
+		Source:            in.Source,
+		TimeListenedSec:   in.TimeListenedSec,
 		Force:             in.Force,
 	})
 	return err

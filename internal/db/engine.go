@@ -457,6 +457,27 @@ func (s *Store) migrate(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_podcast_progress_episode ON podcast_progress(episode_id);`,
 		`CREATE INDEX IF NOT EXISTS idx_podcast_progress_user_updated ON podcast_progress(username, updated_at DESC);`,
 		`CREATE INDEX IF NOT EXISTS idx_podcast_progress_user_inprog ON podcast_progress(username, last_played_at DESC) WHERE is_finished = 0 AND position_sec > 0;`,
+		`CREATE TABLE IF NOT EXISTS listening_events (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			username TEXT NOT NULL,
+			media_type TEXT NOT NULL,
+			book_id TEXT NOT NULL DEFAULT '',
+			podcast_id TEXT NOT NULL DEFAULT '',
+			episode_id TEXT NOT NULL DEFAULT '',
+			listened_sec INTEGER NOT NULL DEFAULT 0,
+			completed INTEGER NOT NULL DEFAULT 0,
+			source TEXT NOT NULL DEFAULT 'web',
+			device_id TEXT NOT NULL DEFAULT '',
+			started_at INTEGER NOT NULL,
+			ended_at INTEGER NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_listening_events_user_ended ON listening_events(username, ended_at DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_listening_events_user_media ON listening_events(username, media_type, ended_at DESC);`,
+		`CREATE TABLE IF NOT EXISTS podcast_queues (
+			username TEXT PRIMARY KEY,
+			episode_ids_json TEXT NOT NULL DEFAULT '[]',
+			updated_at INTEGER NOT NULL DEFAULT 0
+		);`,
 	}
 
 	for _, stmt := range stmts {

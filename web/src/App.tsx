@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import {
+  BarChart3,
   BookOpen,
   Compass,
   Headphones,
   Library,
+  ListMusic,
   LogOut,
   Mic2,
   Radio,
@@ -41,9 +43,12 @@ import { LibraryPage } from './pages/user/LibraryPage'
 import { PodcastDetailPage } from './pages/user/PodcastDetailPage'
 import { PodcastEpisodePage } from './pages/user/PodcastEpisodePage'
 import { PodcastInboxPage } from './pages/user/PodcastInboxPage'
+import { PodcastQueuePage } from './pages/user/PodcastQueuePage'
 import { PodcastsPage } from './pages/user/PodcastsPage'
 import { SearchPage } from './pages/user/SearchPage'
+import { StatsPage } from './pages/user/StatsPage'
 import { useAuthStore } from './stores/useAuthStore'
+import { usePodcastQueueStore } from './stores/usePodcastQueueStore'
 import {
   avatarColorClass,
   canAccessAudiobooks,
@@ -58,6 +63,8 @@ type SidebarPageKey =
   | 'narrators'
   | 'podcasts'
   | 'podcast-inbox'
+  | 'podcast-queue'
+  | 'stats'
   | AdminPageKey
 
 export default function App() {
@@ -115,6 +122,17 @@ export default function App() {
 
   const allowBooks = canAccessAudiobooks(user)
   const allowPodcasts = canAccessPodcasts(user)
+  const queueCount = usePodcastQueueStore((s) => s.items.length)
+  const loadPodcastQueue = usePodcastQueueStore((s) => s.loadQueue)
+  const resetPodcastQueue = usePodcastQueueStore((s) => s.reset)
+
+  useEffect(() => {
+    if (user?.id && allowPodcasts) {
+      void loadPodcastQueue(false)
+    } else {
+      resetPodcastQueue()
+    }
+  }, [user?.id, allowPodcasts, loadPodcastQueue, resetPodcastQueue])
 
   useEffect(() => {
     if (!user) return
@@ -127,12 +145,13 @@ export default function App() {
       route.page === 'podcasts' ||
       route.page === 'podcast-detail' ||
       route.page === 'podcast-inbox' ||
+      route.page === 'podcast-queue' ||
       route.page === 'podcast-episode-detail'
     const needsAdmin = route.page.startsWith('admin-')
     if (
       (needsBooks && !allowBooks) ||
       (needsPodcasts && !allowPodcasts) ||
-      (route.page === 'search' && !allowBooks && !allowPodcasts) ||
+      ((route.page === 'search' || route.page === 'stats') && !allowBooks && !allowPodcasts) ||
       (needsAdmin && !user.isAdmin)
     ) {
       navigate({ page: 'discover' }, { replace: true })
@@ -165,7 +184,7 @@ export default function App() {
   const openPodcastEpisode = (episodeId: string) =>
     go({ page: 'podcast-episode-detail', id: episodeId })
 
-  const navItem = (key: SidebarPageKey, label: string, Icon: typeof BookOpen) => {
+  const navItem = (key: SidebarPageKey, label: string, Icon: typeof BookOpen, badge?: number) => {
     const active = route.page === key
     return (
       <button
@@ -179,7 +198,12 @@ export default function App() {
         }`}
       >
         <Icon className="h-4 w-4 shrink-0" />
-        <span>{label}</span>
+        <span className="flex-1 text-left">{label}</span>
+        {typeof badge === 'number' && badge > 0 && (
+          <span className="rounded-full bg-sh-accent-soft px-1.5 py-0.5 text-[10px] font-semibold text-sh-accent-text tabular-nums">
+            {badge}
+          </span>
+        )}
       </button>
     )
   }
@@ -217,8 +241,10 @@ export default function App() {
             <>
               {navItem('podcasts', '播客订阅', Radio)}
               {navItem('podcast-inbox', '最新单集', Rss)}
+              {navItem('podcast-queue', '待播队列', ListMusic, queueCount)}
             </>
           )}
+          {(allowBooks || allowPodcasts) && navItem('stats', '收听统计', BarChart3)}
         </div>
 
         {user.isAdmin && (
@@ -402,6 +428,25 @@ export default function App() {
                 />
               ) : route.page === 'podcasts' ? (
                 <PodcastsPage onOpenPodcast={openPodcast} />
+              ) : route.page === 'podcast-queue' ? (
+                <PodcastQueuePage
+                  onOpenPodcast={openPodcast}
+                  onOpenEpisode={openPodcastEpisode}
+                  onGoInbox={() => go({ page: 'podcast-inbox' })}
+                  onGoPodcasts={() => go({ page: 'podcasts' })}
+                />
+              ) : route.page === 'stats' ? (
+                <StatsPage
+                  range={route.range || '30d'}
+                  allowBooks={allowBooks}
+                  allowPodcasts={allowPodcasts}
+                  onRangeChange={(range) => go({ page: 'stats', range }, { replace: true })}
+                  onOpenBook={openBook}
+                  onOpenPodcast={openPodcast}
+                  onOpenPodcastEpisode={openPodcastEpisode}
+                  onSelectAuthor={(author) => go({ page: 'library', author })}
+                  onSelectNarrator={(narrator) => go({ page: 'library', narrator })}
+                />
               ) : route.page === 'podcast-inbox' ? (
                 <PodcastInboxPage
                   initialFilter={route.filter}

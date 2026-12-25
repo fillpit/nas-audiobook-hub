@@ -548,6 +548,99 @@ export interface GlobalSearchResult {
   narrators: FacetItem[]
 }
 
+export type ListeningRangeKey = '7d' | '30d' | '90d' | 'year' | 'all'
+
+export interface ListeningSummary {
+  totalSec: number
+  bookSec: number
+  podcastSec: number
+  sessionCount: number
+  activeDays: number
+  avgDailySec: number
+  currentStreakDays: number
+  longestStreakDays: number
+  booksFinishedTotal: number
+  podcastEpisodesFinishedTotal: number
+}
+
+export interface DailyListeningPoint {
+  date: string
+  bookSec: number
+  podcastSec: number
+  totalSec: number
+  sessions: number
+}
+
+export interface HourlyListeningBucket {
+  hour: number
+  totalSec: number
+  sessions: number
+}
+
+export interface TopBookStat {
+  bookId: string
+  title: string
+  author: string
+  narrator: string
+  coverArtId: string
+  listenedSec: number
+  sessions: number
+  progressRatio: number
+  isFinished: boolean
+}
+
+export interface TopFacetStat {
+  name: string
+  listenedSec: number
+  sessions: number
+  itemCount: number
+}
+
+export interface TopPodcastStat {
+  podcastId: string
+  title: string
+  author: string
+  coverArtId: string
+  listenedSec: number
+  sessions: number
+}
+
+export interface ListeningStatsOverview {
+  range: ListeningRangeKey
+  rangeStart: number
+  rangeEnd: number
+  summary: ListeningSummary
+  dailyTrend: DailyListeningPoint[]
+  hourlyDistribution: HourlyListeningBucket[]
+  topBooks: TopBookStat[]
+  topAuthors: TopFacetStat[]
+  topNarrators: TopFacetStat[]
+  topPodcasts: TopPodcastStat[]
+}
+
+export interface ListeningHistoryItem {
+  id: number
+  mediaType: 'book' | 'podcast'
+  bookId: string
+  podcastId: string
+  episodeId: string
+  title: string
+  subtitle: string
+  coverId: string
+  coverArtId: string
+  listenedSec: number
+  completed: boolean
+  source: string
+  startedAt: number
+  endedAt: number
+}
+
+export interface PodcastQueueResponse {
+  username: string
+  items: PodcastEpisode[]
+  updatedAt: number
+}
+
 export interface OPMLImportResult {
   total: number
   added: number

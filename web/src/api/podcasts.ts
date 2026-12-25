@@ -7,6 +7,7 @@ import type {
   PodcastEpisode,
   PodcastFeedPreview,
   PodcastProgress,
+  PodcastQueueResponse,
   PodcastSearchResult,
   ProgressSyncResponse,
 } from './types'
@@ -167,4 +168,26 @@ export const podcastsApi = {
       body: fd,
     })
   },
+
+  getPodcastQueue: () => request<PodcastQueueResponse>('/podcast-queue'),
+
+  savePodcastQueue: (episodeIds: string[]) =>
+    request<PodcastQueueResponse>('/podcast-queue', {
+      method: 'PUT',
+      body: JSON.stringify({ episodeIds }),
+    }),
+
+  enqueuePodcastQueueItem: (episodeId: string, position: 'next' | 'last' = 'last') =>
+    request<PodcastQueueResponse>('/podcast-queue/items', {
+      method: 'POST',
+      body: JSON.stringify({ episodeId, position }),
+    }),
+
+  removePodcastQueueItem: (episodeId: string) =>
+    request<PodcastQueueResponse>(`/podcast-queue/items/${encodeURIComponent(episodeId)}`, {
+      method: 'DELETE',
+    }),
+
+  clearPodcastQueue: () =>
+    request<PodcastQueueResponse>('/podcast-queue', { method: 'DELETE' }),
 }

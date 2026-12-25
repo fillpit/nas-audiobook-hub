@@ -83,6 +83,7 @@ export interface PlayerState extends PlayerProjectedFields {
   playFromPodcastQueue: (episodeId: string) => Promise<void>
   removeFromPodcastQueue: (episodeId: string) => Promise<void>
   clearPodcastQueue: () => void
+  syncPodcastQueueEpisodes: (episodes: PodcastEpisode[], matchTitle: string) => void
   togglePlay: () => Promise<void>
   setPlaying: (playing: boolean) => void
   setCurrentTime: (sec: number) => void
@@ -197,6 +198,7 @@ export const usePlayerStore = create<PlayerState>((set) => ({
   playFromPodcastQueue: playbackEngine.playFromPodcastQueue,
   removeFromPodcastQueue: playbackEngine.removeFromPodcastQueue,
   clearPodcastQueue: playbackEngine.clearPodcastQueue,
+  syncPodcastQueueEpisodes: playbackEngine.syncPodcastQueueEpisodes,
   togglePlay: playbackEngine.togglePlay,
   setPlaying: playbackEngine.setPlaying,
   setCurrentTime: playbackEngine.setCurrentTime,

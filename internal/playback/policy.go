@@ -322,3 +322,61 @@ func ComputePodcastProgressTransition(in PodcastProgressInput, tx db.PodcastProg
 
 	return p, true, false
 }
+
+// ComputeListeningDeltaSec estimates real listened seconds from consecutive progress updates,
+// normalizing by playback speed and ignoring large seeks.
+func ComputeListeningDeltaSec(
+	prevPos, nextPos, prevMs, nowMs float64,
+	speed float64,
+	isFirstRecord, force, undoFinish bool,
+	explicitTimeListened *float64,
+) int {
+	if explicitTimeListened != nil && *explicitTimeListened > 0 {
+		v := int(math.Round(*explicitTimeListened))
+		if v < 1 {
+			return 1
+		}
+		if v > 1800 {
+			return 1800
+		}
+		return v
+	}
+	if undoFinish {
+		return 0
+	}
+	deltaPos := nextPos - prevPos
+	if deltaPos < 2 {
+		return 0
+	}
+	effSpeed := speed
+	if effSpeed < minPlaybackSpeed {
+		effSpeed = 1.0
+	}
+	if isFirstRecord {
+		if !force && nextPos > 0 && nextPos <= 60 {
+			v := int(math.Round(nextPos))
+			if v > 1800 {
+				return 1800
+			}
+			return v
+		}
+		return 0
+	}
+	wallSec := (nowMs - prevMs) / 1000.0
+	if wallSec <= 0 || wallSec > 3600 {
+		return 0
+	}
+	maxAllowedDelta := wallSec*math.Max(1.0, effSpeed) + 15.0
+	if deltaPos > maxAllowedDelta {
+		return 0
+	}
+	est := math.Min(wallSec, deltaPos/effSpeed)
+	v := int(math.Round(est))
+	if v < 1 {
+		return 0
+	}
+	if v > 1800 {
+		return 1800
+	}
+	return v
+}

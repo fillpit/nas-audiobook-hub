@@ -3,6 +3,7 @@ import { CheckCircle2, Download, HardDrive, Loader2, Pause, Play, Radio, Refresh
 import { api, formatBytes, formatDuration, type PodcastEpisode } from '../../api/client'
 import { Pagination } from '../../components/Pagination'
 import { PodcastCover } from '../../components/PodcastCover'
+import { QueueToggleButton } from '../../components/QueueToggleButton'
 import { useSyncInvalidation } from '../../hooks/useSyncInvalidation'
 import type { PodcastInboxFilter } from '../../hooks/useRoute'
 import { usePlayerStore } from '../../stores/usePlayerStore'
@@ -291,6 +292,8 @@ export function PodcastInboxPage({
                       <CheckCircle2 className="h-3.5 w-3.5" />
                       <span>{ep.progress?.isFinished ? '标记为未听' : '标记为已听完'}</span>
                     </button>
+
+                    <QueueToggleButton episodeId={ep.id} />
 
                     <button
                       type="button"

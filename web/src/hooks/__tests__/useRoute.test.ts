@@ -21,6 +21,9 @@ describe('useRoute helpers', () => {
       { page: 'authors' },
       { page: 'narrators' },
       { page: 'podcasts' },
+      { page: 'podcast-queue' },
+      { page: 'stats' },
+      { page: 'stats', range: 'year' },
       { page: 'podcast-detail', id: 'pod-01' },
       { page: 'podcast-inbox', filter: 'unplayed', pageNum: 2, pageSize: 60 },
       { page: 'podcast-episode-detail', id: 'pe-99' },
@@ -56,5 +59,7 @@ describe('useRoute helpers', () => {
     expect(parseRoute('/books/')).toEqual({ page: 'library' })
     expect(parseRoute('/podcasts/')).toEqual({ page: 'podcasts' })
     expect(parseRoute('/podcast-episodes/')).toEqual({ page: 'podcast-inbox' })
+    expect(parseRoute('/stats?range=invalid')).toEqual({ page: 'stats' })
+    expect(parseRoute('/stats?range=30d')).toEqual({ page: 'stats' })
   })
 })

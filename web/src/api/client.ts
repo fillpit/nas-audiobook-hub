@@ -2,6 +2,7 @@ import { adminApi } from './admin'
 import { aiApi } from './ai'
 import { authApi } from './auth'
 import { booksApi } from './books'
+import { listeningApi } from './listening'
 import { podcastsApi } from './podcasts'
 import { searchApi } from './search'
 
@@ -25,6 +26,7 @@ export {
 export const api = {
   ...authApi,
   ...booksApi,
+  ...listeningApi,
   ...podcastsApi,
   ...searchApi,
   ...aiApi,

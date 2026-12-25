@@ -25,6 +25,7 @@ import {
 } from '../../api/client'
 import { PodcastCover } from '../../components/PodcastCover'
 import { PodcastSettingsModal } from '../../components/PodcastSettingsModal'
+import { QueueToggleButton } from '../../components/QueueToggleButton'
 import { useConditionalPoller } from '../../hooks/useConditionalPoller'
 import { useSyncInvalidation } from '../../hooks/useSyncInvalidation'
 import { useAuthStore } from '../../stores/useAuthStore'
@@ -581,6 +582,8 @@ export function PodcastDetailPage({
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
                     )}
+
+                    <QueueToggleButton episodeId={ep.id} />
 
                     <button
                       type="button"

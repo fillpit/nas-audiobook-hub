@@ -644,3 +644,128 @@ func TestGlobalSearchPermissionsAndResults(t *testing.T) {
 		t.Fatalf("podcasts-only search unexpected: %+v", pd)
 	}
 }
+
+func TestListeningStatsAndPodcastQueueAPIs(t *testing.T) {
+	_, store, h := newTestAPIServer(t)
+	ctx := context.Background()
+
+	if err := store.UpsertBookWithEpisodes(ctx, db.Book{
+		ID: "bk-lq-1", Title: "统计测试书", Author: "作者1", Narrator: "演播1",
+		RelDir: "bk-lq-1", EpisodeCount: 1, TotalDuration: 600, Status: "active",
+	}, []db.Episode{
+		{ID: "ep-lq-1", Title: "第1集", FileName: "01.mp3", RelPath: "bk-lq-1/01.mp3", Duration: 600, Suffix: "mp3", ContentType: "audio/mpeg"},
+	}); err != nil {
+		t.Fatalf("UpsertBookWithEpisodes: %v", err)
+	}
+	if err := store.UpsertPodcast(ctx, &db.Podcast{
+		ID: "pod-lq-1", FeedURL: "https://example.com/lq.xml", Title: "待播播客", Author: "主播1",
+	}); err != nil {
+		t.Fatalf("UpsertPodcast: %v", err)
+	}
+	if _, err := store.UpsertPodcastEpisodes(ctx, "pod-lq-1", []db.PodcastEpisode{
+		{ID: "pe-lq-1", PodcastID: "pod-lq-1", GUID: "glq1", Title: "EP1", AudioURL: "https://example.com/lq1.mp3", PublishedAt: 100},
+		{ID: "pe-lq-2", PodcastID: "pod-lq-1", GUID: "glq2", Title: "EP2", AudioURL: "https://example.com/lq2.mp3", PublishedAt: 200},
+	}); err != nil {
+		t.Fatalf("UpsertPodcastEpisodes: %v", err)
+	}
+
+	_ = store.RecordListeningDelta(ctx, db.ListeningDeltaInput{
+		Username: "admin", MediaType: "book", BookID: "bk-lq-1", EpisodeID: "ep-lq-1", ListenedSec: 180, Source: "web",
+	})
+	_ = store.RecordListeningDelta(ctx, db.ListeningDeltaInput{
+		Username: "admin", MediaType: "podcast", PodcastID: "pod-lq-1", EpisodeID: "pe-lq-1", ListenedSec: 120, Source: "abs",
+	})
+
+	booksOnlyPol := db.UserPolicy{AllowAudiobooks: true, AllowPodcasts: false}
+	if _, err := store.CreateUser(ctx, db.CreateUserInput{Username: "nobod", Password: "password123", Policy: &booksOnlyPol}); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+
+	_, adminTok := loginAPI(t, h, "admin", "admin123")
+	_, noPodTok := loginAPI(t, h, "nobod", "password123")
+
+	doReq := func(tok, method, path string, body any) *httptest.ResponseRecorder {
+		var rdr *bytes.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		} else {
+			rdr = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, path, rdr)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Listening stats & history
+	statsRec := doReq(adminTok, http.MethodGet, "/listening/stats?range=30d&tzOffsetMin=480", nil)
+	if statsRec.Code != http.StatusOK {
+		t.Fatalf("GET /listening/stats failed: %d %s", statsRec.Code, statsRec.Body.String())
+	}
+	var ov db.ListeningStatsOverview
+	if err := json.Unmarshal(statsRec.Body.Bytes(), &ov); err != nil {
+		t.Fatalf("decode stats: %v", err)
+	}
+	if ov.Summary.TotalSec != 300 || ov.Summary.BookSec != 180 || ov.Summary.PodcastSec != 120 {
+		t.Fatalf("unexpected stats overview: %+v", ov.Summary)
+	}
+
+	histRec := doReq(adminTok, http.MethodGet, "/listening/history?mediaType=all&offset=0&limit=1", nil)
+	if histRec.Code != http.StatusOK {
+		t.Fatalf("GET /listening/history failed: %d", histRec.Code)
+	}
+	var hp struct {
+		Items []db.ListeningHistoryItem `json:"items"`
+		Total int                       `json:"total"`
+	}
+	_ = json.Unmarshal(histRec.Body.Bytes(), &hp)
+	if hp.Total != 2 || len(hp.Items) != 1 {
+		t.Fatalf("unexpected history page: %+v", hp)
+	}
+
+	// Podcast queue forbidden when allowPodcasts=false
+	if rec := doReq(noPodTok, http.MethodGet, "/podcast-queue", nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for no-podcast user on /podcast-queue, got %d", rec.Code)
+	}
+
+	// Missing episode returns 404
+	if rec := doReq(adminTok, http.MethodPost, "/podcast-queue/items", map[string]string{"episodeId": "nope"}); rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing episode, got %d", rec.Code)
+	}
+
+	// Enqueue, reorder, remove, clear
+	if rec := doReq(adminTok, http.MethodPost, "/podcast-queue/items", map[string]string{"episodeId": "pe-lq-1", "position": "last"}); rec.Code != http.StatusOK {
+		t.Fatalf("enqueue 1 failed: %d", rec.Code)
+	}
+	rec2 := doReq(adminTok, http.MethodPost, "/podcast-queue/items", map[string]string{"episodeId": "pe-lq-2", "position": "next"})
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("enqueue 2 failed: %d", rec2.Code)
+	}
+	var qResp db.PodcastQueue
+	_ = json.Unmarshal(rec2.Body.Bytes(), &qResp)
+	if len(qResp.Items) != 2 || qResp.Items[0].ID != "pe-lq-2" {
+		t.Fatalf("unexpected queue order: %+v", qResp)
+	}
+	if rec := doReq(adminTok, http.MethodPut, "/podcast-queue", map[string]any{"episodeIds": []string{"pe-lq-1", "pe-lq-2"}}); rec.Code != http.StatusOK {
+		t.Fatalf("PUT /podcast-queue failed: %d", rec.Code)
+	}
+	delRec := doReq(adminTok, http.MethodDelete, "/podcast-queue/items/pe-lq-1", nil)
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("DELETE item failed: %d", delRec.Code)
+	}
+	_ = json.Unmarshal(delRec.Body.Bytes(), &qResp)
+	if len(qResp.Items) != 1 || qResp.Items[0].ID != "pe-lq-2" {
+		t.Fatalf("unexpected queue after remove: %+v", qResp)
+	}
+	clrRec := doReq(adminTok, http.MethodDelete, "/podcast-queue", nil)
+	if clrRec.Code != http.StatusOK {
+		t.Fatalf("DELETE queue failed: %d", clrRec.Code)
+	}
+	_ = json.Unmarshal(clrRec.Body.Bytes(), &qResp)
+	if len(qResp.Items) != 0 {
+		t.Fatalf("expected empty queue after clear: %+v", qResp)
+	}
+}

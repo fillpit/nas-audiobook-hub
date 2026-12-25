@@ -3,6 +3,7 @@ import { CheckCircle2, Headphones, Mic2, Pause, Play, Radio, Search, Sparkles, U
 import { api, formatDuration, type GlobalSearchResult, type PodcastEpisode } from '../../api/client'
 import { BookCard } from '../../components/BookCard'
 import { PodcastCover } from '../../components/PodcastCover'
+import { QueueToggleButton } from '../../components/QueueToggleButton'
 import type { SearchTab } from '../../hooks/useRoute'
 import { usePlayerStore } from '../../stores/usePlayerStore'
 
@@ -381,6 +382,8 @@ export function SearchPage({
                           )}
                         </div>
                       </div>
+
+                      <QueueToggleButton episodeId={ep.id} compact />
                     </div>
                   )
                 })}
