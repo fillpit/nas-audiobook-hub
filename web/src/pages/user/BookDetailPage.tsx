@@ -24,8 +24,9 @@ import { BookCover } from '../../components/BookCover'
 import { BookEditModal } from '../../components/BookEditModal'
 import { BookScrapeModal } from '../../components/BookScrapeModal'
 import { useSyncInvalidation } from '../../hooks/useSyncInvalidation'
+import { usePlaybackSelector } from '../../hooks/usePlayback'
+import { playbackEngine } from '../../playback'
 import { useAuthStore } from '../../stores/useAuthStore'
-import { usePlayerStore } from '../../stores/usePlayerStore'
 
 const CHUNK_SIZE = 50
 
@@ -38,17 +39,17 @@ export function BookDetailPage({
 }) {
   const user = useAuthStore((s) => s.user)
   const isAdmin = Boolean(user?.isAdmin)
-  const playBookEpisode = usePlayerStore((s) => s.playBookEpisode)
-  const resumeBook = usePlayerStore((s) => s.resumeBook)
-  const relistenBook = usePlayerStore((s) => s.relistenBook)
-  const setBookFinished = usePlayerStore((s) => s.setBookFinished)
-  const bumpProgressSyncVersion = usePlayerStore((s) => s.bumpProgressSyncVersion)
-  const playerMode = usePlayerStore((s) => s.mode)
-  const playerBook = usePlayerStore((s) => s.book)
-  const currentEpisode = usePlayerStore((s) => s.currentEpisode)
-  const playing = usePlayerStore((s) => s.playing)
-  const updateBookLocally = usePlayerStore((s) => s.updateBookLocally)
-  const updateBookPrefsLocally = usePlayerStore((s) => s.updateBookPrefsLocally)
+  const activeBookMedia = usePlaybackSelector((s) => (s.active?.kind === 'book' ? s.active : null))
+  const playing = usePlaybackSelector((s) => s.playing)
+  const {
+    playBookEpisode,
+    resumeBook,
+    relistenBook,
+    setBookFinished,
+    bumpProgressSyncVersion,
+    updateBookLocally,
+    updateBookPrefsLocally,
+  } = playbackEngine
 
   const [book, setBook] = useState<Book | null>(null)
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([])
@@ -188,14 +189,14 @@ export function BookDetailPage({
   const pct = book.progress ? Math.round((book.progress.progressRatio || 0) * 100) : 0
   const listenBadge = formatBookListenBadge(book.progress)
 
-  const isThisBookActive =
-    playerMode === 'book' && playerBook?.id === book.id && Boolean(currentEpisode)
+  const isThisBookActive = activeBookMedia?.book.id === book.id
+  const activeEpisode = isThisBookActive ? activeBookMedia.currentEpisode : null
   const isBookFinished = Boolean(book.progress?.isFinished) && !(isThisBookActive && playing)
 
   let activeIndexNum: number | null = null
   if (!isBookFinished) {
-    if (isThisBookActive && currentEpisode) {
-      activeIndexNum = currentEpisode.indexNum
+    if (activeEpisode) {
+      activeIndexNum = activeEpisode.indexNum
     } else if (book.progress?.currentEpisodeIndex && book.progress.currentEpisodeIndex > 0) {
       activeIndexNum = book.progress.currentEpisodeIndex
     } else if (book.progress?.currentEpisodeId) {
@@ -209,7 +210,7 @@ export function BookDetailPage({
   const getEpisodePlaybackState = (
     ep: Episode,
   ): 'current' | 'lastPlayed' | 'played' | 'unplayed' => {
-    if (isThisBookActive && currentEpisode?.id === ep.id) {
+    if (activeEpisode?.id === ep.id) {
       return 'current'
     }
     if (!isThisBookActive && !book.progress?.isFinished && book.progress?.currentEpisodeId === ep.id) {

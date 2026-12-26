@@ -5,7 +5,8 @@ import { BookCard } from '../../components/BookCard'
 import { PodcastCover } from '../../components/PodcastCover'
 import { QueueToggleButton } from '../../components/QueueToggleButton'
 import type { SearchTab } from '../../hooks/useRoute'
-import { usePlayerStore } from '../../stores/usePlayerStore'
+import { useActivePodcastEpisodeId, usePlaybackSelector } from '../../hooks/usePlayback'
+import { playbackEngine } from '../../playback'
 
 interface SearchPageProps {
   query: string
@@ -34,12 +35,9 @@ export function SearchPage({
   onSelectAuthor,
   onSelectNarrator,
 }: SearchPageProps) {
-  const resumeBook = usePlayerStore((s) => s.resumeBook)
-  const mode = usePlayerStore((s) => s.mode)
-  const currentPodcastEpisode = usePlayerStore((s) => s.currentPodcastEpisode)
-  const playing = usePlayerStore((s) => s.playing)
-  const playPodcastEpisode = usePlayerStore((s) => s.playPodcastEpisode)
-  const togglePlay = usePlayerStore((s) => s.togglePlay)
+  const activePodcastEpisodeId = useActivePodcastEpisodeId()
+  const playing = usePlaybackSelector((s) => s.playing)
+  const { resumeBook, playPodcastEpisode, togglePlay } = playbackEngine
 
   const [inputDraft, setInputDraft] = useState(query)
   const [data, setData] = useState<GlobalSearchResult | null>(null)
@@ -104,7 +102,7 @@ export function SearchPage({
     (data?.narrators?.length ?? 0)
 
   const handlePlayEpisode = (ep: PodcastEpisode) => {
-    if (mode === 'podcast' && currentPodcastEpisode?.id === ep.id) {
+    if (activePodcastEpisodeId === ep.id) {
       void togglePlay()
       return
     }
@@ -323,7 +321,7 @@ export function SearchPage({
               </div>
               <div className="divide-y divide-sh-border-subtle overflow-hidden rounded-2xl border border-sh-border bg-sh-surface">
                 {data.podcastEpisodes.map((ep) => {
-                  const isActive = mode === 'podcast' && currentPodcastEpisode?.id === ep.id
+                  const isActive = activePodcastEpisodeId === ep.id
                   const isFin = ep.progress?.isFinished ?? false
                   return (
                     <div

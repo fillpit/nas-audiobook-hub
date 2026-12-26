@@ -4,8 +4,9 @@ import { api, formatDuration, type Book, type PodcastEpisode } from '../../api/c
 import { BookCard } from '../../components/BookCard'
 import { PodcastCover } from '../../components/PodcastCover'
 import { useSyncInvalidation } from '../../hooks/useSyncInvalidation'
+import { useActivePodcastEpisodeId, usePlaybackSelector } from '../../hooks/usePlayback'
+import { playbackEngine } from '../../playback'
 import { useAuthStore } from '../../stores/useAuthStore'
-import { usePlayerStore } from '../../stores/usePlayerStore'
 import { canAccessAudiobooks, canAccessPodcasts } from '../../utils/permissions'
 
 function formatEpisodeDate(unixSec: number): string {
@@ -38,14 +39,15 @@ export function DiscoverPage({
   const user = useAuthStore((s) => s.user)
   const allowBooks = canAccessAudiobooks(user)
   const allowPodcasts = canAccessPodcasts(user)
-  const resumeBook = usePlayerStore((s) => s.resumeBook)
-  const mode = usePlayerStore((s) => s.mode)
-  const currentPodcastEpisode = usePlayerStore((s) => s.currentPodcastEpisode)
-  const playing = usePlayerStore((s) => s.playing)
-  const playPodcastEpisode = usePlayerStore((s) => s.playPodcastEpisode)
-  const playPodcastEpisodeWithAllUnplayed = usePlayerStore((s) => s.playPodcastEpisodeWithAllUnplayed)
-  const togglePlay = usePlayerStore((s) => s.togglePlay)
-  const setPodcastEpisodeFinished = usePlayerStore((s) => s.setPodcastEpisodeFinished)
+  const activePodcastEpisodeId = useActivePodcastEpisodeId()
+  const playing = usePlaybackSelector((s) => s.playing)
+  const {
+    resumeBook,
+    playPodcastEpisode,
+    playPodcastEpisodeWithAllUnplayed,
+    togglePlay,
+    setPodcastEpisodeFinished,
+  } = playbackEngine
   const [inProgress, setInProgress] = useState<Book[]>([])
   const [inProgressPodcasts, setInProgressPodcasts] = useState<PodcastEpisode[]>([])
   const [latestPodcasts, setLatestPodcasts] = useState<PodcastEpisode[]>([])
@@ -206,7 +208,7 @@ export function DiscoverPage({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {inProgressPodcasts.map((ep) => {
               const pct = ep.progress ? Math.round((ep.progress.progressRatio || 0) * 100) : 0
-              const isCurrent = mode === 'podcast' && currentPodcastEpisode?.id === ep.id
+              const isCurrent = activePodcastEpisodeId === ep.id
               const isPlaying = isCurrent && playing
               return (
                 <div
@@ -286,7 +288,7 @@ export function DiscoverPage({
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {latestPodcasts.map((ep) => {
-              const isCurrent = mode === 'podcast' && currentPodcastEpisode?.id === ep.id
+              const isCurrent = activePodcastEpisodeId === ep.id
               const isPlaying = isCurrent && playing
               const dateText = formatEpisodeDate(ep.publishedAt)
               return (

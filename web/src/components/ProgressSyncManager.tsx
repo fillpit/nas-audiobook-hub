@@ -2,10 +2,10 @@ import { useEffect } from 'react'
 import { RefreshCw, X } from 'lucide-react'
 import { formatDuration, progressEventsUrl } from '../api/client'
 import { createBrowserSyncPorts, playbackEngine, startPlaybackSyncRuntime } from '../playback'
-import { usePlayerStore } from '../stores/usePlayerStore'
+import { usePlaybackSelector } from '../hooks/usePlayback'
 
 export function ProgressSyncManager() {
-  const syncConflict = usePlayerStore((s) => s.syncConflict)
+  const syncConflict = usePlaybackSelector((s) => s.syncConflict)
 
   useEffect(() => {
     return startPlaybackSyncRuntime(playbackEngine, createBrowserSyncPorts(progressEventsUrl))

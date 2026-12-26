@@ -13,10 +13,15 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { useShallow } from 'zustand/react/shallow'
 import { formatDuration } from '../api/client'
-import { derivePlayerBarView, PLAYBACK_SPEEDS, playbackEngine, type PlaybackSpeed } from '../playback'
-import { usePlayerStore } from '../stores/usePlayerStore'
+import { useAirPlayState, usePlaybackSnapshot } from '../hooks/usePlayback'
+import {
+  derivePlayerBarView,
+  PLAYBACK_SPEEDS,
+  playbackEngine,
+  showAirPlayPicker,
+  type PlaybackSpeed,
+} from '../playback'
 import { BookCover } from './BookCover'
 import { PodcastCover } from './PodcastCover'
 
@@ -29,42 +34,16 @@ interface PlayerBarProps {
 }
 
 export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: PlayerBarProps) {
-  const {
-    book,
-    episodes,
-    currentEpisode,
-    podcast,
-    podcastEpisodes,
-    podcastQueueLoading,
-    currentPodcastEpisode,
-    playing,
-    currentTime,
-    duration,
-    speed,
-    buffering,
-    airplayAvailable,
-    airplayActive,
-    showAirPlayPicker,
-  } = usePlayerStore(
-    useShallow((s) => ({
-      book: s.book,
-      episodes: s.episodes,
-      currentEpisode: s.currentEpisode,
-      podcast: s.podcast,
-      podcastEpisodes: s.podcastEpisodes,
-      podcastQueueLoading: s.podcastQueueLoading,
-      currentPodcastEpisode: s.currentPodcastEpisode,
-      playing: s.playing,
-      currentTime: s.currentTime,
-      duration: s.duration,
-      speed: s.speed,
-      buffering: s.buffering,
-      airplayAvailable: s.airplayAvailable,
-      airplayActive: s.airplayActive,
-      showAirPlayPicker: s.showAirPlayPicker,
-    })),
-  )
-  void duration
+  const snapshot = usePlaybackSnapshot()
+  const { available: airplayAvailable, active: airplayActive } = useAirPlayState()
+  const { active, playing, currentTime, speed, buffering } = snapshot
+  const book = active?.kind === 'book' ? active.book : null
+  const episodes = active?.kind === 'book' ? active.episodes : []
+  const currentEpisode = active?.kind === 'book' ? active.currentEpisode : null
+  const podcast = active?.kind === 'podcast' ? active.podcast : null
+  const podcastEpisodes = active?.kind === 'podcast' ? active.episodes : []
+  const podcastQueueLoading = active?.kind === 'podcast' ? active.queueLoading : false
+  const currentPodcastEpisode = active?.kind === 'podcast' ? active.currentEpisode : null
   const {
     togglePlay,
     seekTo,
@@ -102,12 +81,10 @@ export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: P
     }
   }
 
-  const snapshot = playbackEngine.getSnapshot()
-  const isUpNextQueue = snapshot.active?.kind === 'podcast' && snapshot.active.queueSource.kind === 'up-next'
+  const isUpNextQueue = active?.kind === 'podcast' && active.queueSource.kind === 'up-next'
   const view = derivePlayerBarView(snapshot)
-  if (!view) return null
+  if (!view || !active) return null
   const { isPodcast, totalCount, currentIdx, hasPrev, hasNext, maxDur, epTitle, pubDateLabel, queueLabel } = view
-  if (isPodcast ? !podcast || !currentPodcastEpisode : !book || !currentEpisode) return null
 
   return (
     <footer className="border-t border-sh-border bg-sh-sidebar px-4 py-2.5 shrink-0">
@@ -124,19 +101,19 @@ export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: P
           }}
           className="flex items-center gap-3 min-w-0 text-left group cursor-pointer md:w-72"
         >
-          {isPodcast && podcast ? (
+          {active.kind === 'podcast' ? (
             <PodcastCover
-              podcastId={podcast.id}
-              title={podcast.title}
-              coverArtId={podcast.coverArtId}
+              podcastId={active.podcast.id}
+              title={active.podcast.title}
+              coverArtId={active.podcast.coverArtId}
               size={128}
               className="w-11 h-11 rounded-lg shrink-0 border border-sh-border object-cover"
             />
           ) : (
             <BookCover
-              bookId={book!.id}
-              title={book!.title}
-              coverArtId={book!.coverArtId}
+              bookId={active.book.id}
+              title={active.book.title}
+              coverArtId={active.book.coverArtId}
               size={128}
               className="w-11 h-11 rounded-lg shrink-0 border border-sh-border"
             />
@@ -146,23 +123,23 @@ export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: P
               {epTitle}
             </div>
             <div className="flex items-center gap-1.5 text-xs text-sh-secondary truncate">
-              {isPodcast && podcast ? (
+              {active.kind === 'podcast' ? (
                 <>
-                  <span className="truncate">{podcast.title}</span>
+                  <span className="truncate">{active.podcast.title}</span>
                   {pubDateLabel && <span className="shrink-0">· {pubDateLabel}</span>}
                   <span
                     className={`shrink-0 rounded px-1 py-0.5 text-[10px] ${
-                      currentPodcastEpisode?.downloadStatus === 'downloaded'
+                      active.currentEpisode.downloadStatus === 'downloaded'
                         ? 'bg-sh-success-soft text-sh-success-text'
                         : 'bg-sh-info-soft text-sh-info-text'
                     }`}
                   >
-                    {currentPodcastEpisode?.downloadStatus === 'downloaded' ? 'NAS已归档' : '在线流'}
+                    {active.currentEpisode.downloadStatus === 'downloaded' ? 'NAS已归档' : '在线流'}
                   </span>
                 </>
               ) : (
                 <span>
-                  {book!.title} · 第 {currentEpisode!.indexNum}/{book!.episodeCount} 集
+                  {active.book.title} · 第 {active.currentEpisode.indexNum}/{active.book.episodeCount} 集
                 </span>
               )}
             </div>

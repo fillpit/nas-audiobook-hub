@@ -28,8 +28,9 @@ import { PodcastSettingsModal } from '../../components/PodcastSettingsModal'
 import { QueueToggleButton } from '../../components/QueueToggleButton'
 import { useConditionalPoller } from '../../hooks/useConditionalPoller'
 import { useSyncInvalidation } from '../../hooks/useSyncInvalidation'
+import { useActivePodcastEpisodeId, usePlaybackSelector } from '../../hooks/usePlayback'
+import { playbackEngine } from '../../playback'
 import { useAuthStore } from '../../stores/useAuthStore'
-import { usePlayerStore } from '../../stores/usePlayerStore'
 import { canManagePodcasts } from '../../utils/permissions'
 
 function renderSafeShowNotes(text: string) {
@@ -82,13 +83,14 @@ export function PodcastDetailPage({
   const [msg, setMsg] = useState('')
   const [err, setErr] = useState('')
 
-  const mode = usePlayerStore((s) => s.mode)
-  const currentPodcastEpisode = usePlayerStore((s) => s.currentPodcastEpisode)
-  const playing = usePlayerStore((s) => s.playing)
-  const playPodcastEpisode = usePlayerStore((s) => s.playPodcastEpisode)
-  const togglePlay = usePlayerStore((s) => s.togglePlay)
-  const setPodcastEpisodeFinished = usePlayerStore((s) => s.setPodcastEpisodeFinished)
-  const updatePodcastPrefsLocally = usePlayerStore((s) => s.updatePodcastPrefsLocally)
+  const activePodcastEpisodeId = useActivePodcastEpisodeId()
+  const playing = usePlaybackSelector((s) => s.playing)
+  const {
+    playPodcastEpisode,
+    togglePlay,
+    setPodcastEpisodeFinished,
+    updatePodcastPrefsLocally,
+  } = playbackEngine
 
   const loadPodcast = async () => {
     const res = await api.getPodcast(podcastId)
@@ -427,7 +429,7 @@ export function PodcastDetailPage({
           </div>
         ) : (
           episodes.map((ep) => {
-            const isCurrent = mode === 'podcast' && currentPodcastEpisode?.id === ep.id
+            const isCurrent = activePodcastEpisodeId === ep.id
             const isPlaying = isCurrent && playing
             const activeDl = activeMap.get(ep.id)
             const dlPct =

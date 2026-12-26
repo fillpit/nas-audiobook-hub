@@ -5,7 +5,7 @@ import { BookCard } from '../../components/BookCard'
 import { Pagination } from '../../components/Pagination'
 import { useSyncInvalidation } from '../../hooks/useSyncInvalidation'
 import type { LibraryProgressFilter, LibrarySort } from '../../hooks/useRoute'
-import { usePlayerStore } from '../../stores/usePlayerStore'
+import { playbackEngine } from '../../playback'
 
 const PAGE_SIZE_OPTIONS = [24, 48, 96, 120]
 
@@ -42,7 +42,7 @@ export function LibraryPage({
   onClearFacet: () => void
   onOpenBook: (bookId: string) => void
 }) {
-  const resumeBook = usePlayerStore((s) => s.resumeBook)
+  const { resumeBook } = playbackEngine
   const [query, setQuery] = useState(initialQuery)
   const [progressFilter, setProgressFilter] = useState<LibraryProgressFilter>(initialProgress)
   const [sort, setSort] = useState<LibrarySort>(initialSort)

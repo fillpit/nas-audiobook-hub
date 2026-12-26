@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { matchesSyncInvalidation, type SyncInvalidation, type SyncInvalidationScope } from '../playback'
-import { usePlayerStore } from '../stores/usePlayerStore'
+import { usePlaybackSelector } from './usePlayback'
 
 export interface SyncInvalidationFilter {
   scope: SyncInvalidationScope
@@ -14,7 +14,7 @@ export function useSyncInvalidation(
   filter: SyncInvalidationFilter,
   onInvalidate: (inv: SyncInvalidation) => void,
 ) {
-  const lastSyncInvalidation = usePlayerStore((s) => s.lastSyncInvalidation)
+  const lastSyncInvalidation = usePlaybackSelector((s) => s.lastSyncInvalidation)
   const callbackRef = useRef(onInvalidate)
   const filterRef = useRef(filter)
   const lastSeqRef = useRef(lastSyncInvalidation?.seq ?? 0)

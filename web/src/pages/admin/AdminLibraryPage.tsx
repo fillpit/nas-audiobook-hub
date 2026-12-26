@@ -5,7 +5,7 @@ import { BookCover } from '../../components/BookCover'
 import { BookEditModal } from '../../components/BookEditModal'
 import { BookScrapeModal } from '../../components/BookScrapeModal'
 import { Pagination } from '../../components/Pagination'
-import { usePlayerStore } from '../../stores/usePlayerStore'
+import { playbackEngine } from '../../playback'
 
 const PAGE_SIZE_OPTIONS = [20, 50, 100, 200]
 
@@ -24,7 +24,7 @@ export function AdminLibraryPage({
   onPageChanged?: () => void
   onOpenBook: (bookId: string) => void
 }) {
-  const updateBookLocally = usePlayerStore((s) => s.updateBookLocally)
+  const { updateBookLocally } = playbackEngine
   const [books, setBooks] = useState<Book[]>([])
   const [total, setTotal] = useState(0)
   const [query, setQuery] = useState(initialQuery)

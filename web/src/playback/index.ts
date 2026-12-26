@@ -8,6 +8,14 @@ export const playbackEngine = createPlaybackEngine({
 
 export { createPlaybackEngine, type PlaybackEngine, type PlaybackEngineDeps } from './engine'
 export {
+  getAirPlaySnapshot,
+  registerAirPlayPicker,
+  setAirPlayState,
+  showAirPlayPicker,
+  subscribeAirPlay,
+  type AirPlayState,
+} from './airplay'
+export {
   CONFLICT_DIFF_THRESHOLD_SEC,
   derivePlayerBarView,
   evaluateTimeUpdate,

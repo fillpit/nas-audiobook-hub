@@ -29,8 +29,9 @@ import { PodcastCover } from '../../components/PodcastCover'
 import { QueueToggleButton } from '../../components/QueueToggleButton'
 import { useConditionalPoller } from '../../hooks/useConditionalPoller'
 import { useSyncInvalidation } from '../../hooks/useSyncInvalidation'
+import { useActivePodcastEpisodeId, usePlaybackSelector } from '../../hooks/usePlayback'
+import { playbackEngine } from '../../playback'
 import { useAuthStore } from '../../stores/useAuthStore'
-import { usePlayerStore } from '../../stores/usePlayerStore'
 import { canUseAI } from '../../utils/permissions'
 
 const SPEAKER_BADGE_STYLES = [
@@ -112,19 +113,15 @@ export function PodcastEpisodePage({
   const [speakerDraft, setSpeakerDraft] = useState<Record<string, string>>({})
   const [savingSpeakers, setSavingSpeakers] = useState(false)
 
-  const mode = usePlayerStore((s) => s.mode)
-  const currentPodcastEpisode = usePlayerStore((s) => s.currentPodcastEpisode)
-  const playing = usePlayerStore((s) => s.playing)
-  const currentTime = usePlayerStore((s) => s.currentTime)
-  const playPodcastEpisode = usePlayerStore((s) => s.playPodcastEpisode)
-  const togglePlay = usePlayerStore((s) => s.togglePlay)
-  const setPodcastEpisodeFinished = usePlayerStore((s) => s.setPodcastEpisodeFinished)
-  const seekTo = usePlayerStore((s) => s.seekTo)
+  const activePodcastEpisodeId = useActivePodcastEpisodeId()
+  const playing = usePlaybackSelector((s) => s.playing)
+  const currentTime = usePlaybackSelector((s) => s.currentTime)
+  const { playPodcastEpisode, togglePlay, setPodcastEpisodeFinished, seekTo } = playbackEngine
 
   const activeSegRef = useRef<HTMLDivElement | null>(null)
   const lastScrolledSegIdRef = useRef<number>(-1)
 
-  const isCurrent = mode === 'podcast' && currentPodcastEpisode?.id === episodeId
+  const isCurrent = activePodcastEpisodeId === episodeId
   const isPlaying = isCurrent && playing
 
   const loadData = async (silent = false) => {

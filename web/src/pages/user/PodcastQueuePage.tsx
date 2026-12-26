@@ -16,8 +16,8 @@ import { formatDuration, formatTotalHours } from '../../api/client'
 import { PodcastCover } from '../../components/PodcastCover'
 import { useSyncInvalidation } from '../../hooks/useSyncInvalidation'
 import { useUpNextQueue } from '../../hooks/useUpNextQueue'
+import { useActivePodcastEpisodeId, usePlaybackSelector } from '../../hooks/usePlayback'
 import { playbackEngine, PODCAST_UP_NEXT_TITLE } from '../../playback'
-import { usePlayerStore } from '../../stores/usePlayerStore'
 
 export function PodcastQueuePage({
   onOpenPodcast,
@@ -40,10 +40,9 @@ export function PodcastQueuePage({
     playFromUpNextQueue,
   } = playbackEngine
 
-  const mode = usePlayerStore((s) => s.mode)
-  const currentPodcastEpisode = usePlayerStore((s) => s.currentPodcastEpisode)
-  const playing = usePlayerStore((s) => s.playing)
-  const togglePlay = usePlayerStore((s) => s.togglePlay)
+  const activePodcastEpisodeId = useActivePodcastEpisodeId()
+  const playing = usePlaybackSelector((s) => s.playing)
+  const { togglePlay } = playbackEngine
 
   useEffect(() => {
     void loadUpNextQueue(true)
@@ -138,7 +137,7 @@ export function PodcastQueuePage({
       ) : (
         <div className="divide-y divide-sh-border-subtle overflow-hidden rounded-2xl border border-sh-border bg-sh-surface">
           {items.map((ep, idx) => {
-            const isActive = mode === 'podcast' && currentPodcastEpisode?.id === ep.id
+            const isActive = activePodcastEpisodeId === ep.id
             const isFin = ep.progress?.isFinished ?? false
             const pct = ep.progress ? Math.round((ep.progress.progressRatio || 0) * 100) : 0
             return (

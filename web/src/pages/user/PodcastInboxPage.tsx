@@ -6,7 +6,8 @@ import { PodcastCover } from '../../components/PodcastCover'
 import { QueueToggleButton } from '../../components/QueueToggleButton'
 import { useSyncInvalidation } from '../../hooks/useSyncInvalidation'
 import type { PodcastInboxFilter } from '../../hooks/useRoute'
-import { usePlayerStore } from '../../stores/usePlayerStore'
+import { useActivePodcastEpisodeId, usePlaybackSelector } from '../../hooks/usePlayback'
+import { playbackEngine } from '../../playback'
 
 const PAGE_SIZE_OPTIONS = [20, 30, 60, 100]
 
@@ -38,13 +39,14 @@ export function PodcastInboxPage({
   const [refreshing, setRefreshing] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
 
-  const mode = usePlayerStore((s) => s.mode)
-  const currentPodcastEpisode = usePlayerStore((s) => s.currentPodcastEpisode)
-  const playing = usePlayerStore((s) => s.playing)
-  const playPodcastEpisode = usePlayerStore((s) => s.playPodcastEpisode)
-  const playPodcastEpisodeWithAllUnplayed = usePlayerStore((s) => s.playPodcastEpisodeWithAllUnplayed)
-  const togglePlay = usePlayerStore((s) => s.togglePlay)
-  const setPodcastEpisodeFinished = usePlayerStore((s) => s.setPodcastEpisodeFinished)
+  const activePodcastEpisodeId = useActivePodcastEpisodeId()
+  const playing = usePlaybackSelector((s) => s.playing)
+  const {
+    playPodcastEpisode,
+    playPodcastEpisodeWithAllUnplayed,
+    togglePlay,
+    setPodcastEpisodeFinished,
+  } = playbackEngine
 
   useEffect(() => {
     setFilter(initialFilter)
@@ -167,7 +169,7 @@ export function PodcastInboxPage({
         <>
           <div className="space-y-3">
             {episodes.map((ep) => {
-              const isCurrent = mode === 'podcast' && currentPodcastEpisode?.id === ep.id
+              const isCurrent = activePodcastEpisodeId === ep.id
               const isPlaying = isCurrent && playing
               const pct = ep.progress ? Math.round((ep.progress.progressRatio || 0) * 100) : 0
               return (

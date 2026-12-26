@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react'
 import { podcastEpisodeStreamUrl, streamUrl } from '../api/client'
-import { playbackEngine } from '../playback'
-import { registerAirPlayPicker, usePlayerStore } from '../stores/usePlayerStore'
+import { usePlaybackSelector } from '../hooks/usePlayback'
+import { playbackEngine, registerAirPlayPicker, setAirPlayState } from '../playback'
 import {
   buildBookMediaMetadata,
   buildPodcastMediaMetadata,
@@ -27,17 +27,18 @@ export function AudioController() {
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const lastMediaSessionPosSyncRef = useRef<number>(0)
 
-  const mode = usePlayerStore((s) => s.mode)
-  const book = usePlayerStore((s) => s.book)
-  const currentEpisode = usePlayerStore((s) => s.currentEpisode)
-  const podcast = usePlayerStore((s) => s.podcast)
-  const currentPodcastEpisode = usePlayerStore((s) => s.currentPodcastEpisode)
-  const playing = usePlayerStore((s) => s.playing)
-  const speed = usePlayerStore((s) => s.speed)
-  const pendingSeekSec = usePlayerStore((s) => s.pendingSeekSec)
+  const active = usePlaybackSelector((s) => s.active)
+  const playing = usePlaybackSelector((s) => s.playing)
+  const speed = usePlaybackSelector((s) => s.speed)
+  const pendingSeekSec = usePlaybackSelector((s) => s.pendingSeekSec)
 
-  const activeId = mode === 'podcast' ? currentPodcastEpisode?.id || '' : currentEpisode?.id || ''
-  const activeKey = activeId ? `${mode}:${activeId}` : ''
+  const book = active?.kind === 'book' ? active.book : null
+  const currentEpisode = active?.kind === 'book' ? active.currentEpisode : null
+  const podcast = active?.kind === 'podcast' ? active.podcast : null
+  const currentPodcastEpisode = active?.kind === 'podcast' ? active.currentEpisode : null
+  const activeKind = active?.kind ?? null
+  const activeId = active?.currentEpisode.id ?? ''
+  const activeKey = active ? `${active.kind}:${active.currentEpisode.id}` : ''
 
   const syncMediaSessionPosition = useCallback((fallbackDuration?: number) => {
     if (
@@ -110,20 +111,20 @@ export function AudioController() {
     if (!supportsAirPlay) {
       return () => {
         registerAirPlayPicker(null)
-        usePlayerStore.getState().setAirPlayState({ airplayAvailable: false, airplayActive: false })
+        setAirPlayState({ available: false, active: false })
       }
     }
 
     const onAvailabilityChanged = (event: Event) => {
       const ev = event as WebKitPlaybackTargetAvailabilityEvent
-      usePlayerStore.getState().setAirPlayState({
-        airplayAvailable: ev.availability === 'available',
+      setAirPlayState({
+        available: ev.availability === 'available',
       })
     }
 
     const syncWirelessState = () => {
-      usePlayerStore.getState().setAirPlayState({
-        airplayActive: Boolean(webkitAudio.webkitCurrentPlaybackTargetIsWireless),
+      setAirPlayState({
+        active: Boolean(webkitAudio.webkitCurrentPlaybackTargetIsWireless),
       })
     }
 
@@ -135,7 +136,7 @@ export function AudioController() {
       webkitAudio.removeEventListener('webkitplaybacktargetavailabilitychanged', onAvailabilityChanged)
       webkitAudio.removeEventListener('webkitcurrentplaybacktargetiswirelesschanged', syncWirelessState)
       registerAirPlayPicker(null)
-      usePlayerStore.getState().setAirPlayState({ airplayAvailable: false, airplayActive: false })
+      setAirPlayState({ available: false, active: false })
     }
   }, [])
 
@@ -149,12 +150,12 @@ export function AudioController() {
       return
     }
     const origin = typeof window !== 'undefined' ? window.location.origin : ''
-    if (mode === 'podcast' && currentPodcastEpisode) {
+    if (activeKind === 'podcast' && currentPodcastEpisode) {
       const meta = buildPodcastMediaMetadata(podcast, currentPodcastEpisode, origin)
       navigator.mediaSession.metadata = new MediaMetadata(meta)
       return
     }
-    if (mode === 'book' && book) {
+    if (activeKind === 'book' && book) {
       const meta = buildBookMediaMetadata(book, currentEpisode, origin)
       navigator.mediaSession.metadata = new MediaMetadata(meta)
       return
@@ -162,7 +163,7 @@ export function AudioController() {
     navigator.mediaSession.metadata = null
     syncMediaSessionPosition()
   }, [
-    mode,
+    activeKind,
     book?.id,
     book?.title,
     book?.author,
@@ -270,7 +271,7 @@ export function AudioController() {
       audio.removeAttribute('src')
       return
     }
-    audio.src = mode === 'podcast' ? podcastEpisodeStreamUrl(activeId) : streamUrl(activeId)
+    audio.src = activeKind === 'podcast' ? podcastEpisodeStreamUrl(activeId) : streamUrl(activeId)
     audio.playbackRate = speed
     if (playing) {
       void audio.play().catch(() => playbackEngine.setPlaying(false))
