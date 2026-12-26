@@ -752,3 +752,124 @@ func TestManagerCloseLifecycle(t *testing.T) {
 	mgr.Close()
 	mgr.Close() // idempotent
 }
+
+func TestDownloadEpisodeParityHTTPAndYouTube(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.Config{
+		Port:       "4534",
+		BookDir:    filepath.Join(tmp, "books"),
+		PodcastDir: filepath.Join(tmp, "podcasts"),
+		DataDir:    filepath.Join(tmp, "data"),
+		AdminUser:  "admin",
+		AdminPass:  "admin123",
+	}
+	if err := cfg.EnsureDirs(); err != nil {
+		t.Fatalf("EnsureDirs: %v", err)
+	}
+	key, err := crypto.LoadOrCreateKey(cfg.SecretKeyPath())
+	if err != nil {
+		t.Fatalf("LoadOrCreateKey: %v", err)
+	}
+	store, err := db.Open(cfg.DBPath(), key, cfg)
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	ctx := context.Background()
+	mgr := NewManager(cfg, store, media.NewManager(cfg), ctx, WithWorkers(0))
+	t.Cleanup(mgr.Close)
+
+	pod := &db.Podcast{
+		ID:      "pod-parity",
+		FeedURL: "https://example.com/parity.xml",
+		Title:   "一致性测试播客",
+		RelDir:  "parity-show",
+	}
+	if err := store.UpsertPodcast(ctx, pod); err != nil {
+		t.Fatalf("UpsertPodcast: %v", err)
+	}
+
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write([]byte("fake-webm-bytes"))
+	}))
+	defer httpSrv.Close()
+
+	httpEp := db.PodcastEpisode{
+		ID:          "ep-http-webm",
+		PodcastID:   pod.ID,
+		GUID:        "g-http-webm",
+		Title:       "HTTP WebM 单集",
+		AudioURL:    httpSrv.URL + "/episode.webm",
+		Duration:    420,
+		PublishedAt: 1700000001,
+	}
+	ytEp := db.PodcastEpisode{
+		ID:          "ep-yt-webm",
+		PodcastID:   pod.ID,
+		GUID:        "g-yt-webm",
+		Title:       "YouTube WebM 单集",
+		AudioURL:    "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+		Duration:    420,
+		PublishedAt: 1700000002,
+	}
+	if _, err := store.UpsertPodcastEpisodes(ctx, pod.ID, []db.PodcastEpisode{httpEp, ytEp}); err != nil {
+		t.Fatalf("UpsertPodcastEpisodes: %v", err)
+	}
+
+	origLookup, origRun := ytDlpLookup, ytDlpRun
+	t.Cleanup(func() {
+		ytDlpLookup = origLookup
+		ytDlpRun = origRun
+	})
+	ytDlpLookup = func() string { return "/mock/bin/yt-dlp" }
+	ytDlpRun = func(_ context.Context, _ string, args ...string) (string, string, error) {
+		for i := 0; i < len(args)-1; i++ {
+			if args[i] == "-o" {
+				outPath := strings.Replace(args[i+1], "%(ext)s", "webm", 1)
+				if err := os.WriteFile(outPath, []byte("fake-yt-webm-bytes"), 0o600); err != nil {
+					return "", "", err
+				}
+			}
+		}
+		return "", "", nil
+	}
+
+	// 1. Both HTTP and YouTube .webm archives yield identical MIME, suffix, and duration fallback.
+	if err := mgr.downloadEpisode(ctx, pod, &httpEp); err != nil {
+		t.Fatalf("downloadEpisode HTTP .webm: %v", err)
+	}
+	if err := mgr.downloadEpisode(ctx, pod, &ytEp); err != nil {
+		t.Fatalf("downloadEpisode YouTube .webm: %v", err)
+	}
+
+	gotHTTP, err := store.GetPodcastEpisodeByID(ctx, httpEp.ID, "")
+	if err != nil || gotHTTP == nil {
+		t.Fatalf("GetPodcastEpisodeByID http: %+v err=%v", gotHTTP, err)
+	}
+	gotYT, err := store.GetPodcastEpisodeByID(ctx, ytEp.ID, "")
+	if err != nil || gotYT == nil {
+		t.Fatalf("GetPodcastEpisodeByID yt: %+v err=%v", gotYT, err)
+	}
+	for label, ep := range map[string]*db.PodcastEpisode{"http": gotHTTP, "yt": gotYT} {
+		if ep.DownloadStatus != "downloaded" || ep.Suffix != "webm" || ep.ContentType != "audio/webm" || ep.Duration != 420 {
+			t.Fatalf("%s parity mismatch: status=%s suffix=%s ct=%s dur=%d",
+				label, ep.DownloadStatus, ep.Suffix, ep.ContentType, ep.Duration)
+		}
+	}
+
+	// 2. fetchRemoteAudioToFile enforces maxBytes and cleans up temp files on overflow.
+	limitDir := filepath.Join(tmp, "limit-dst")
+	if _, err := mgr.fetchRemoteAudioToFile(ctx, &httpEp, httpSrv.URL+"/episode.webm", fetchAudioOptions{
+		dstDir:     limitDir,
+		tempPrefix: "lim-test",
+		maxBytes:   4,
+	}); err == nil {
+		t.Fatalf("expected error when response exceeds maxBytes")
+	}
+	entries, err := os.ReadDir(limitDir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("expected no leaked temp files in %s, got %v err=%v", limitDir, entries, err)
+	}
+}

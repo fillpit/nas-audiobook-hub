@@ -1042,67 +1042,120 @@ func (m *Manager) processQueuedEpisode(epID string) {
 	}
 }
 
-func (m *Manager) downloadEpisode(ctx context.Context, pod *db.Podcast, ep *db.PodcastEpisode) error {
-	_ = m.Store.UpdatePodcastEpisodeDownloadState(ctx, ep.ID, "downloading", "")
+type fetchAudioOptions struct {
+	dstDir     string
+	tempPrefix string
+	maxBytes   int64
+	onTotal    func(int64)
+	onProgress func(int64)
+}
 
-	audioURL, err := netutil.ValidateHTTPURL(ep.AudioURL)
-	if err != nil {
-		return err
+type fetchedAudio struct {
+	filePath    string
+	ext         string
+	contentType string
+	size        int64
+}
+
+func resolvePodcastAudioContentType(ext, headerCT, fallbackCT string) string {
+	ct := strings.TrimSpace(headerCT)
+	if semi := strings.Index(ct, ";"); semi > 0 {
+		ct = strings.TrimSpace(ct[:semi])
 	}
-	dlCtx, cancel := context.WithTimeout(ctx, episodeDlTimeout)
-	defer cancel()
+	if ct != "" && !strings.EqualFold(ct, "application/octet-stream") {
+		return ct
+	}
+	normExt := strings.ToLower(strings.TrimSpace(ext))
+	if normExt != "" && !strings.HasPrefix(normExt, ".") {
+		normExt = "." + normExt
+	}
+	if mapped := audio.ContentTypeForExt(normExt); mapped != "application/octet-stream" {
+		return mapped
+	}
+	switch normExt {
+	case ".webm":
+		return "audio/webm"
+	case ".m4a", ".mp4":
+		return "audio/mp4"
+	}
+	if fb := strings.TrimSpace(fallbackCT); fb != "" {
+		return fb
+	}
+	return "application/octet-stream"
+}
+
+func (m *Manager) fetchRemoteAudioToFile(ctx context.Context, ep *db.PodcastEpisode, audioURL string, opts fetchAudioOptions) (fetchedAudio, error) {
+	if err := os.MkdirAll(opts.dstDir, 0o777); err != nil {
+		return fetchedAudio{}, err
+	}
 
 	if IsYouTubeURL(audioURL) {
-		return m.downloadYouTubeEpisode(dlCtx, pod, ep, audioURL)
+		tmpPath, err := DownloadYouTubeAudio(ctx, m.podcastProxyURL(ctx), audioURL, opts.dstDir, opts.tempPrefix)
+		if err != nil {
+			return fetchedAudio{}, err
+		}
+		st, err := os.Stat(tmpPath)
+		if err != nil {
+			_ = os.Remove(tmpPath)
+			return fetchedAudio{}, err
+		}
+		size := st.Size()
+		if size == 0 {
+			_ = os.Remove(tmpPath)
+			return fetchedAudio{}, fmt.Errorf("下载的音频文件为空")
+		}
+		if opts.maxBytes > 0 && size > opts.maxBytes {
+			_ = os.Remove(tmpPath)
+			return fetchedAudio{}, fmt.Errorf("远端音频超过 %dMB 上限", opts.maxBytes/(1024*1024))
+		}
+		ext := strings.ToLower(filepath.Ext(tmpPath))
+		if ext == "" {
+			ext = ".m4a"
+		}
+		ct := resolvePodcastAudioContentType(ext, "", ep.ContentType)
+		if ct == "application/octet-stream" {
+			ct = "audio/mpeg"
+		}
+		return fetchedAudio{
+			filePath:    tmpPath,
+			ext:         ext,
+			contentType: ct,
+			size:        size,
+		}, nil
 	}
 
-	client := m.BuildHTTPClient(dlCtx, 0)
-	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, audioURL, nil)
+	client := m.BuildHTTPClient(ctx, 0)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, audioURL, nil)
 	if err != nil {
-		return err
+		return fetchedAudio{}, err
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("下载请求失败: %w", err)
+		return fetchedAudio{}, fmt.Errorf("下载请求失败: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("音频服务器返回 HTTP %d", resp.StatusCode)
+		return fetchedAudio{}, fmt.Errorf("音频服务器返回 HTTP %d", resp.StatusCode)
 	}
-
-	if resp.ContentLength > 0 {
-		m.mu.Lock()
-		if ad := m.activeDownloads[ep.ID]; ad != nil {
-			ad.BytesTotal = resp.ContentLength
-		}
-		m.mu.Unlock()
+	if resp.ContentLength > 0 && opts.onTotal != nil {
+		opts.onTotal(resp.ContentLength)
+	}
+	if opts.maxBytes > 0 && resp.ContentLength > opts.maxBytes {
+		return fetchedAudio{}, fmt.Errorf("远端音频超过 %dMB 上限", opts.maxBytes/(1024*1024))
 	}
 
 	ext := detectAudioExt(audioURL, resp.Header.Get("Content-Type"), ep.EnclosureType)
-	fileName := buildEpisodeFileName(ep, ext)
-
-	relDir := pod.RelDir
-	if relDir == "" {
-		relDir = m.allocatePodcastDir(pod.Title, pod.ID)
-	}
-	podDir := filepath.Join(m.Cfg.EffectivePodcastDir(), filepath.FromSlash(relDir))
-	if err := os.MkdirAll(podDir, 0o777); err != nil {
-		return err
-	}
-
-	dstPath := filepath.Join(podDir, fileName)
-	partPath := dstPath + ".part." + randomHex()
-	f, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o666)
+	tmpPath := filepath.Join(opts.dstDir, opts.tempPrefix+ext)
+	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o666)
 	if err != nil {
-		return err
+		return fetchedAudio{}, err
 	}
-
-	cleanupPart := true
+	cleanup := true
 	defer func() {
 		_ = f.Close()
-		if cleanupPart {
-			_ = os.Remove(partPath)
+		if cleanup {
+			_ = os.Remove(tmpPath)
 		}
 	}()
 
@@ -1112,50 +1165,66 @@ func (m *Manager) downloadEpisode(ctx context.Context, pod *db.Podcast, ep *db.P
 	for {
 		n, rErr := resp.Body.Read(buf)
 		if n > 0 {
+			written += int64(n)
+			if opts.maxBytes > 0 && written > opts.maxBytes {
+				return fetchedAudio{}, fmt.Errorf("远端音频超过 %dMB 上限", opts.maxBytes/(1024*1024))
+			}
 			wn, wErr := f.Write(buf[:n])
-			written += int64(wn)
 			if wErr != nil {
-				return wErr
+				return fetchedAudio{}, wErr
 			}
 			if wn != n {
-				return io.ErrShortWrite
+				return fetchedAudio{}, io.ErrShortWrite
 			}
-			if time.Since(lastReport) >= 250*time.Millisecond {
+			if opts.onProgress != nil && time.Since(lastReport) >= 250*time.Millisecond {
 				lastReport = time.Now()
-				m.mu.Lock()
-				if ad := m.activeDownloads[ep.ID]; ad != nil {
-					ad.BytesDownloaded = written
-				}
-				m.mu.Unlock()
+				opts.onProgress(written)
 			}
 		}
 		if rErr == io.EOF {
 			break
 		}
 		if rErr != nil {
-			return rErr
+			return fetchedAudio{}, rErr
 		}
 	}
 
 	if written == 0 {
-		return fmt.Errorf("下载的音频文件为空")
+		return fetchedAudio{}, fmt.Errorf("下载的音频文件为空")
 	}
 	if err := f.Close(); err != nil {
+		return fetchedAudio{}, err
+	}
+	cleanup = false
+
+	return fetchedAudio{
+		filePath:    tmpPath,
+		ext:         ext,
+		contentType: resolvePodcastAudioContentType(ext, resp.Header.Get("Content-Type"), ep.ContentType),
+		size:        written,
+	}, nil
+}
+
+func (m *Manager) finalizeArchivedEpisode(ctx context.Context, pod *db.Podcast, ep *db.PodcastEpisode, relDir, podDir string, fetched fetchedAudio) error {
+	fileName := buildEpisodeFileName(ep, fetched.ext)
+	dstPath := filepath.Join(podDir, fileName)
+	if err := os.Rename(fetched.filePath, dstPath); err != nil {
+		_ = os.Remove(fetched.filePath)
 		return err
 	}
-	if err := os.Rename(partPath, dstPath); err != nil {
-		return err
-	}
-	cleanupPart = false
 
 	meta := audio.ProbeAudioFile(dstPath, false)
-	suffix := strings.TrimPrefix(strings.ToLower(ext), ".")
-	contentType := audio.ContentTypeForExt(ext)
+	dur := meta.DurationSec
+	if dur <= 0 {
+		dur = ep.Duration
+	}
+	suffix := strings.TrimPrefix(strings.ToLower(fetched.ext), ".")
+	contentType := resolvePodcastAudioContentType(fetched.ext, "", "")
 	relPath := filepath.ToSlash(filepath.Join(relDir, fileName))
 
 	if err := m.Store.MarkPodcastEpisodeDownloaded(
-		ctx, ep.ID, fileName, relPath, written,
-		meta.DurationSec, meta.BitRate, meta.SampleRate, meta.Channels,
+		ctx, ep.ID, fileName, relPath, fetched.size,
+		dur, meta.BitRate, meta.SampleRate, meta.Channels,
 		suffix, contentType, time.Now().Unix(),
 	); err != nil {
 		return err
@@ -1168,69 +1237,44 @@ func (m *Manager) downloadEpisode(ctx context.Context, pod *db.Podcast, ep *db.P
 	return nil
 }
 
-func (m *Manager) downloadYouTubeEpisode(ctx context.Context, pod *db.Podcast, ep *db.PodcastEpisode, watchURL string) error {
+func (m *Manager) downloadEpisode(ctx context.Context, pod *db.Podcast, ep *db.PodcastEpisode) error {
+	_ = m.Store.UpdatePodcastEpisodeDownloadState(ctx, ep.ID, "downloading", "")
+
+	audioURL, err := netutil.ValidateHTTPURL(ep.AudioURL)
+	if err != nil {
+		return err
+	}
+	dlCtx, cancel := context.WithTimeout(ctx, episodeDlTimeout)
+	defer cancel()
+
 	relDir := pod.RelDir
 	if relDir == "" {
 		relDir = m.allocatePodcastDir(pod.Title, pod.ID)
 	}
 	podDir := filepath.Join(m.Cfg.EffectivePodcastDir(), filepath.FromSlash(relDir))
-	if err := os.MkdirAll(podDir, 0o777); err != nil {
-		return err
-	}
 
-	tempPrefix := "yt-" + sanitizePathSegment(ep.ID, 32) + "-" + randomHex()
-	tmpPath, err := DownloadYouTubeAudio(ctx, m.podcastProxyURL(ctx), watchURL, podDir, tempPrefix)
+	fetched, err := m.fetchRemoteAudioToFile(dlCtx, ep, audioURL, fetchAudioOptions{
+		dstDir:     podDir,
+		tempPrefix: "dl-" + sanitizePathSegment(ep.ID, 32) + "-" + randomHex(),
+		onTotal: func(total int64) {
+			m.mu.Lock()
+			if ad := m.activeDownloads[ep.ID]; ad != nil {
+				ad.BytesTotal = total
+			}
+			m.mu.Unlock()
+		},
+		onProgress: func(downloaded int64) {
+			m.mu.Lock()
+			if ad := m.activeDownloads[ep.ID]; ad != nil {
+				ad.BytesDownloaded = downloaded
+			}
+			m.mu.Unlock()
+		},
+	})
 	if err != nil {
 		return err
 	}
-	cleanupTmp := true
-	defer func() {
-		if cleanupTmp {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	ext := strings.ToLower(filepath.Ext(tmpPath))
-	if ext == "" {
-		ext = ".m4a"
-	}
-	fileName := buildEpisodeFileName(ep, ext)
-	dstPath := filepath.Join(podDir, fileName)
-	if err := os.Rename(tmpPath, dstPath); err != nil {
-		return err
-	}
-	cleanupTmp = false
-
-	st, err := os.Stat(dstPath)
-	if err != nil {
-		return err
-	}
-	size := st.Size()
-	meta := audio.ProbeAudioFile(dstPath, false)
-	dur := meta.DurationSec
-	if dur <= 0 {
-		dur = ep.Duration
-	}
-	suffix := strings.TrimPrefix(strings.ToLower(ext), ".")
-	contentType := audio.ContentTypeForExt(ext)
-	if contentType == "application/octet-stream" && suffix == "webm" {
-		contentType = "audio/webm"
-	}
-	relPath := filepath.ToSlash(filepath.Join(relDir, fileName))
-
-	if err := m.Store.MarkPodcastEpisodeDownloaded(
-		ctx, ep.ID, fileName, relPath, size,
-		dur, meta.BitRate, meta.SampleRate, meta.Channels,
-		suffix, contentType, time.Now().Unix(),
-	); err != nil {
-		return err
-	}
-	_ = m.Store.RecalcPodcastStats(ctx, pod.ID)
-
-	if pod.RetentionCount > 0 {
-		m.applyRetention(ctx, pod.ID, pod.RetentionCount)
-	}
-	return nil
+	return m.finalizeArchivedEpisode(dlCtx, pod, ep, relDir, podDir, fetched)
 }
 
 // DeleteEpisodeFile removes the locally archived file of an episode while keeping its RSS metadata.
@@ -1295,72 +1339,15 @@ func (m *Manager) AcquireEpisodeAudio(ctx context.Context, ep *db.PodcastEpisode
 	if err != nil {
 		return "", "", fmt.Errorf("单集音频链接无效: %w", err)
 	}
-	if err := os.MkdirAll(dstDir, 0o777); err != nil {
-		return "", "", err
-	}
-
-	if IsYouTubeURL(audioURL) {
-		tmpPath, ytErr := DownloadYouTubeAudio(ctx, m.podcastProxyURL(ctx), audioURL, dstDir, "yt-ai-"+randomHex())
-		if ytErr != nil {
-			return "", "", ytErr
-		}
-		ext := strings.ToLower(filepath.Ext(tmpPath))
-		ct := audio.ContentTypeForExt(ext)
-		if ct == "application/octet-stream" {
-			switch ext {
-			case ".webm":
-				ct = "audio/webm"
-			case ".m4a", ".mp4":
-				ct = "audio/mp4"
-			default:
-				ct = "audio/mpeg"
-			}
-		}
-		return tmpPath, ct, nil
-	}
-
-	client := m.BuildHTTPClient(ctx, 0)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, audioURL, nil)
+	fetched, err := m.fetchRemoteAudioToFile(ctx, ep, audioURL, fetchAudioOptions{
+		dstDir:     dstDir,
+		tempPrefix: "ai-" + randomHex(),
+		maxBytes:   maxRemoteAudioBytes,
+	})
 	if err != nil {
 		return "", "", err
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", "", fmt.Errorf("下载播客音频失败: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", "", fmt.Errorf("下载播客音频失败：远端返回 HTTP %d", resp.StatusCode)
-	}
-
-	ext := detectAudioExt(audioURL, resp.Header.Get("Content-Type"), ep.EnclosureType)
-	dstPath := filepath.Join(dstDir, "source"+ext)
-	f, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o666)
-	if err != nil {
-		return "", "", err
-	}
-	defer f.Close()
-
-	n, err := io.Copy(f, io.LimitReader(resp.Body, maxRemoteAudioBytes+1))
-	if err != nil {
-		return "", "", fmt.Errorf("写入音频缓存失败: %w", err)
-	}
-	if n == 0 {
-		return "", "", fmt.Errorf("远端音频内容为空")
-	}
-	if n > maxRemoteAudioBytes {
-		return "", "", fmt.Errorf("远端音频超过 512MB 上限")
-	}
-
-	ct := strings.TrimSpace(resp.Header.Get("Content-Type"))
-	if semi := strings.Index(ct, ";"); semi > 0 {
-		ct = strings.TrimSpace(ct[:semi])
-	}
-	if ct == "" {
-		ct = srcCT
-	}
-	return dstPath, ct, nil
+	return fetched.filePath, fetched.contentType, nil
 }
 
 // ProxyRemoteAudio streams an undownloaded episode audio from its remote URL with Range support.
@@ -1458,7 +1445,7 @@ func detectAudioExt(rawURL, respContentType, enclosureType string) string {
 	if u, err := url.Parse(rawURL); err == nil {
 		ext := strings.ToLower(path.Ext(u.Path))
 		switch ext {
-		case ".mp3", ".m4a", ".m4b", ".aac", ".ogg", ".opus", ".wav", ".flac":
+		case ".mp3", ".m4a", ".m4b", ".aac", ".ogg", ".opus", ".wav", ".flac", ".webm":
 			return ext
 		}
 	}
@@ -1482,6 +1469,8 @@ func detectAudioExt(rawURL, respContentType, enclosureType string) string {
 			return ".wav"
 		case "audio/flac", "audio/x-flac":
 			return ".flac"
+		case "audio/webm", "video/webm":
+			return ".webm"
 		}
 	}
 	return ".mp3"
