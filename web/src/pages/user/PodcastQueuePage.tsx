@@ -14,8 +14,10 @@ import {
 } from 'lucide-react'
 import { formatDuration, formatTotalHours } from '../../api/client'
 import { PodcastCover } from '../../components/PodcastCover'
+import { useSyncInvalidation } from '../../hooks/useSyncInvalidation'
+import { useUpNextQueue } from '../../hooks/useUpNextQueue'
+import { playbackEngine, PODCAST_UP_NEXT_TITLE } from '../../playback'
 import { usePlayerStore } from '../../stores/usePlayerStore'
-import { PODCAST_UP_NEXT_TITLE, usePodcastQueueStore } from '../../stores/usePodcastQueueStore'
 
 export function PodcastQueuePage({
   onOpenPodcast,
@@ -28,15 +30,15 @@ export function PodcastQueuePage({
   onGoInbox: () => void
   onGoPodcasts: () => void
 }) {
-  const items = usePodcastQueueStore((s) => s.items)
-  const loading = usePodcastQueueStore((s) => s.loading)
-  const loaded = usePodcastQueueStore((s) => s.loaded)
-  const loadQueue = usePodcastQueueStore((s) => s.loadQueue)
-  const moveItem = usePodcastQueueStore((s) => s.moveItem)
-  const remove = usePodcastQueueStore((s) => s.remove)
-  const removeFinished = usePodcastQueueStore((s) => s.removeFinished)
-  const clear = usePodcastQueueStore((s) => s.clear)
-  const playFromQueue = usePodcastQueueStore((s) => s.playFromQueue)
+  const { items, loading, loaded } = useUpNextQueue()
+  const {
+    loadUpNextQueue,
+    moveUpNextItem,
+    removeUpNextItem,
+    removeFinishedFromUpNextQueue,
+    clearUpNextQueue,
+    playFromUpNextQueue,
+  } = playbackEngine
 
   const mode = usePlayerStore((s) => s.mode)
   const currentPodcastEpisode = usePlayerStore((s) => s.currentPodcastEpisode)
@@ -44,8 +46,12 @@ export function PodcastQueuePage({
   const togglePlay = usePlayerStore((s) => s.togglePlay)
 
   useEffect(() => {
-    void loadQueue(true)
-  }, [loadQueue])
+    void loadUpNextQueue(true)
+  }, [loadUpNextQueue])
+
+  useSyncInvalidation({ scope: 'podcast' }, () => {
+    void loadUpNextQueue(true)
+  })
 
   const totalDuration = useMemo(
     () => items.reduce((sum, ep) => sum + (ep.duration || 0), 0),
@@ -71,7 +77,7 @@ export function PodcastQueuePage({
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <button
               type="button"
-              onClick={() => void playFromQueue()}
+              onClick={() => void playFromUpNextQueue()}
               className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-sh-accent px-4 py-2 font-semibold text-sh-on-accent hover:bg-sh-accent-hover"
             >
               <Play className="h-3.5 w-3.5 fill-current" />
@@ -80,7 +86,7 @@ export function PodcastQueuePage({
             {finishedCount > 0 && (
               <button
                 type="button"
-                onClick={() => void removeFinished()}
+                onClick={() => void removeFinishedFromUpNextQueue()}
                 className="flex cursor-pointer items-center gap-1 rounded-xl border border-sh-border bg-sh-tint px-3 py-2 text-sh-fg hover:bg-sh-tint-hover"
               >
                 <CheckCircle2 className="h-3.5 w-3.5 text-sh-success-text" />
@@ -91,7 +97,7 @@ export function PodcastQueuePage({
               type="button"
               onClick={() => {
                 if (window.confirm(`确定要清空待播队列中的全部 ${items.length} 期单集吗？`)) {
-                  void clear()
+                  void clearUpNextQueue()
                 }
               }}
               className="flex cursor-pointer items-center gap-1 rounded-xl border border-sh-danger-border bg-sh-danger-soft px-3 py-2 text-sh-danger-text hover:opacity-90"
@@ -150,7 +156,7 @@ export function PodcastQueuePage({
                   type="button"
                   onClick={() => {
                     if (isActive) void togglePlay()
-                    else void playFromQueue(ep.id)
+                    else void playFromUpNextQueue(ep.id)
                   }}
                   aria-label={isActive && playing ? '暂停' : '播放'}
                   className={`flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full transition ${
@@ -216,7 +222,7 @@ export function PodcastQueuePage({
                   <button
                     type="button"
                     disabled={idx === 0}
-                    onClick={() => void moveItem(ep.id, 'up')}
+                    onClick={() => void moveUpNextItem(ep.id, 'up')}
                     title="上移"
                     aria-label="上移"
                     className="cursor-pointer rounded-lg p-1.5 text-sh-secondary hover:bg-sh-tint hover:text-sh-heading disabled:opacity-30"
@@ -226,7 +232,7 @@ export function PodcastQueuePage({
                   <button
                     type="button"
                     disabled={idx === items.length - 1}
-                    onClick={() => void moveItem(ep.id, 'down')}
+                    onClick={() => void moveUpNextItem(ep.id, 'down')}
                     title="下移"
                     aria-label="下移"
                     className="cursor-pointer rounded-lg p-1.5 text-sh-secondary hover:bg-sh-tint hover:text-sh-heading disabled:opacity-30"
@@ -235,7 +241,7 @@ export function PodcastQueuePage({
                   </button>
                   <button
                     type="button"
-                    onClick={() => void remove(ep.id)}
+                    onClick={() => void removeUpNextItem(ep.id)}
                     title="移出待播队列"
                     aria-label="移出待播队列"
                     className="cursor-pointer rounded-lg p-1.5 text-sh-secondary hover:bg-sh-danger-soft hover:text-sh-danger-text"

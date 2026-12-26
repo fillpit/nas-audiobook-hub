@@ -541,7 +541,10 @@ export function PodcastDetailPage({
                         if (isCurrent) {
                           togglePlay()
                         } else {
-                          void playPodcastEpisode(podcast, ep, undefined, episodes, podcast.title)
+                          void playPodcastEpisode(podcast, ep, undefined, episodes, {
+                            kind: 'context',
+                            label: podcast.title,
+                          })
                         }
                       }}
                       className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-sh-accent px-3 py-1.5 font-semibold text-sh-on-accent hover:bg-sh-accent-hover"

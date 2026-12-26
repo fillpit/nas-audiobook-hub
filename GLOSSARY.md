@@ -11,7 +11,8 @@
 - **Relisten（正式重听轮次）**：将有声书进度原子重置到第 1 集 0s、清空 `Played Episodes`、保留 `finishCount` 与合法倍速，并让该书重新进入在听列表的操作。
 - **Playback Session（播放会话）**：ABS 等协议客户端开启的有状态播放会话，采用 24 小时滑动 TTL（`SyncSession` 续期，惰性清理），`CloseSession` 幂等关闭且严格校验归属用户。
 - **Progress Event（跨设备同步事件）**：仅在 `Playback Progress` 实际生效（`applied=true`）或 `Played Episodes` / `Relisten` 变更时，按用户非阻塞扇出给 SSE 订阅端的实时更新事件。
-- **Active Media（当前播放媒体）**：前端播放引擎内部的统一判别联合状态（`book` 或 `podcast`），统一承载当前分集/单集、队列与片头片尾配置。
+- **Active Media（当前播放媒体）**：前端播放引擎内部的统一判别联合状态（`book` 或 `podcast`），统一承载当前分集/单集、队列与片头片尾配置；播客场景通过类型化 `queueSource`（`up-next` | `context`）区分持久化待播队列与临时上下文列表。
+- **Podcast Up-Next Queue（播客待播队列）**：用户跨设备持久化的「稍后收听」`Podcast Episode` 有序列表，前端由 `playbackEngine` 统一持有状态与变更协调，后端经 `s.writer` 事务原子落库；当 `Active Media` 绑定 `queueSource: { kind: 'up-next' }` 时，播放器移除/清空与持久化队列双向一致，单集自然播完或标记已听完后保留在队列中并实时更新完播状态。
 - **Sync Conflict（跨设备同步冲突）**：本地处于播放中（`playing=true`）且收到其他设备偏移超过 5s、跨集或完播变更的 `Progress Event` 时产生的冲突提示；暂停态下则静默对齐。
 - **Sync Invalidation（作用域同步失效）**：播放引擎在本地变更或远端同步事件后发出的带作用域失效信号（`all` / `book` / `podcast` 及实体 ID），让页面按需刷新，避免粗粒度版本号触发无关重拉。
 - **Cover Art（封面图）**：按内容哈希 `coverArtId` 缓存于 `DATA_DIR/covers` 并支持目录回退探测的作品封面；双协议统一仅在命中 `coverArtId` 且请求携带版本参数（`cid` / `v` / `ts` / `updatedAt`）时返回 `immutable` 缓存头，否则返回 `private, no-cache`。

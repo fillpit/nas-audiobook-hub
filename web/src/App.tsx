@@ -47,8 +47,9 @@ import { PodcastQueuePage } from './pages/user/PodcastQueuePage'
 import { PodcastsPage } from './pages/user/PodcastsPage'
 import { SearchPage } from './pages/user/SearchPage'
 import { StatsPage } from './pages/user/StatsPage'
+import { useUpNextQueue } from './hooks/useUpNextQueue'
+import { playbackEngine } from './playback'
 import { useAuthStore } from './stores/useAuthStore'
-import { usePodcastQueueStore } from './stores/usePodcastQueueStore'
 import {
   avatarColorClass,
   canAccessAudiobooks,
@@ -122,17 +123,16 @@ export default function App() {
 
   const allowBooks = canAccessAudiobooks(user)
   const allowPodcasts = canAccessPodcasts(user)
-  const queueCount = usePodcastQueueStore((s) => s.items.length)
-  const loadPodcastQueue = usePodcastQueueStore((s) => s.loadQueue)
-  const resetPodcastQueue = usePodcastQueueStore((s) => s.reset)
+  const upNextQueue = useUpNextQueue()
+  const queueCount = upNextQueue.items.length
 
   useEffect(() => {
     if (user?.id && allowPodcasts) {
-      void loadPodcastQueue(false)
+      void playbackEngine.loadUpNextQueue(false)
     } else {
-      resetPodcastQueue()
+      playbackEngine.resetUpNextQueue()
     }
-  }, [user?.id, allowPodcasts, loadPodcastQueue, resetPodcastQueue])
+  }, [user?.id, allowPodcasts])
 
   useEffect(() => {
     if (!user) return

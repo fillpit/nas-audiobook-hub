@@ -102,7 +102,9 @@ export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: P
     }
   }
 
-  const view = derivePlayerBarView(playbackEngine.getSnapshot())
+  const snapshot = playbackEngine.getSnapshot()
+  const isUpNextQueue = snapshot.active?.kind === 'podcast' && snapshot.active.queueSource.kind === 'up-next'
+  const view = derivePlayerBarView(snapshot)
   if (!view) return null
   const { isPodcast, totalCount, currentIdx, hasPrev, hasNext, maxDur, epTitle, pubDateLabel, queueLabel } = view
   if (isPodcast ? !podcast || !currentPodcastEpisode : !book || !currentEpisode) return null
@@ -346,9 +348,9 @@ export function PlayerBar({ onOpenBook, onOpenPodcast, onOpenPodcastEpisode }: P
                   type="button"
                   onClick={() => {
                     closeQueuePopover()
-                    clearPodcastQueue()
+                    void clearPodcastQueue()
                   }}
-                  title="清空播放列表"
+                  title={isUpNextQueue ? '清空待播队列' : '清空播放列表'}
                   className="flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-sh-secondary transition hover:bg-sh-tint-hover hover:text-sh-danger-text"
                 >
                   <Trash2 className="h-3 w-3" />

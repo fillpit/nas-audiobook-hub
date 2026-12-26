@@ -34,7 +34,7 @@ type BookMetadataFile struct {
 	StoryHub      *StoryHubMetaExt `json:"storyhub,omitempty"`
 }
 
-func WriteBookMetadata(bookDir string, book db.Book) error {
+func writeBookMetadata(bookDir string, book db.Book) error {
 	if strings.TrimSpace(bookDir) == "" {
 		return fmt.Errorf("empty book dir")
 	}

@@ -26,6 +26,7 @@ type Store interface {
 	SaveTrashedBookSnapshot(ctx context.Context, book db.Book, episodes []db.Episode) error
 	SetBookTrashed(ctx context.Context, bookID, trashRelDir, originalRelDir string) error
 	UpdateBookMetadata(ctx context.Context, b db.Book) error
+	UpdateBookPlaybackPrefs(ctx context.Context, bookID string, skipIntroSec, skipOutroSec int) error
 	UpsertBookWithEpisodes(ctx context.Context, book db.Book, episodes []db.Episode) error
 	UpsertDownloadReview(ctx context.Context, r db.DownloadReview) error
 	UpsertProcessedDownload(ctx context.Context, pd db.ProcessedDownload) error

@@ -1323,3 +1323,83 @@ func TestPodcastQueueCRUDAndUserDelete(t *testing.T) {
 		t.Fatalf("expected listening events deleted: total=%d err=%v", total, err)
 	}
 }
+
+func TestPodcastQueueConcurrentMutations(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+
+	if _, err := st.CreateUser(ctx, CreateUserInput{Username: "conc-queuer", Password: "password123"}); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	pod := Podcast{ID: "pod-conc-1", FeedURL: "https://example.com/conc.xml", Title: "并发播客", Author: "主播C"}
+	if err := st.UpsertPodcast(ctx, &pod); err != nil {
+		t.Fatalf("UpsertPodcast: %v", err)
+	}
+	const totalEps = 16
+	eps := make([]PodcastEpisode, 0, totalEps)
+	for i := 1; i <= totalEps; i++ {
+		id := fmt.Sprintf("pe-conc-%02d", i)
+		eps = append(eps, PodcastEpisode{
+			ID: id, PodcastID: pod.ID, GUID: "g-" + id, Title: id,
+			AudioURL: "https://example.com/" + id + ".mp3", PublishedAt: int64(i),
+		})
+	}
+	if _, err := st.UpsertPodcastEpisodes(ctx, pod.ID, eps); err != nil {
+		t.Fatalf("UpsertPodcastEpisodes: %v", err)
+	}
+
+	// Pre-seed two episodes that will be removed concurrently while others are enqueued.
+	removeTargets := map[string]bool{"pe-conc-01": true, "pe-conc-02": true}
+	if _, err := st.SavePodcastQueue(ctx, "conc-queuer", []string{"pe-conc-01", "pe-conc-02"}); err != nil {
+		t.Fatalf("SavePodcastQueue seed: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, totalEps)
+	for i := 1; i <= totalEps; i++ {
+		id := fmt.Sprintf("pe-conc-%02d", i)
+		wg.Add(1)
+		go func(epID string) {
+			defer wg.Done()
+			var err error
+			if removeTargets[epID] {
+				_, err = st.RemovePodcastQueueItem(ctx, "conc-queuer", epID)
+			} else {
+				_, err = st.EnqueuePodcastQueueItem(ctx, "conc-queuer", epID, "last")
+			}
+			if err != nil {
+				errCh <- err
+			}
+		}(id)
+	}
+	wg.Wait()
+	close(errCh)
+
+	for err := range errCh {
+		t.Fatalf("concurrent queue mutation failed: %v", err)
+	}
+
+	q, err := st.GetPodcastQueue(ctx, "conc-queuer")
+	if err != nil {
+		t.Fatalf("GetPodcastQueue: %v", err)
+	}
+	got := make(map[string]bool, len(q.Items))
+	for _, it := range q.Items {
+		if got[it.ID] {
+			t.Fatalf("duplicate episode in queue: %s", it.ID)
+		}
+		got[it.ID] = true
+	}
+	if len(q.Items) != totalEps-len(removeTargets) {
+		t.Fatalf("lost update detected: want %d items, got %d (%v)", totalEps-len(removeTargets), len(q.Items), got)
+	}
+	for i := 1; i <= totalEps; i++ {
+		id := fmt.Sprintf("pe-conc-%02d", i)
+		if removeTargets[id] && got[id] {
+			t.Fatalf("expected removed episode %s to be absent", id)
+		}
+		if !removeTargets[id] && !got[id] {
+			t.Fatalf("expected enqueued episode %s to be present", id)
+		}
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -853,7 +854,7 @@ func (m *Manager) archiveDownloadBook(
 		book.SkipOutroSec = existingBook.SkipOutroSec
 	}
 
-	if err := WriteBookMetadata(stageDir, book); err != nil {
+	if err := writeBookMetadata(stageDir, book); err != nil {
 		m.bookDirMu.Unlock()
 		rollbackStage()
 		m.logScrapeResult(ctx, cand, "failed", scrapeSource, scrapeConf, title, author, narrator, targetDir, err.Error())
@@ -1228,14 +1229,36 @@ func cleanDownloadJunkAndEmptyDir(srcDir, downloadRoot string) {
 	CleanupEmptyParents(srcDir, downloadRoot)
 }
 
+// BookMetadataUpdate carries manual metadata edits for an existing audiobook.
+type BookMetadataUpdate struct {
+	Title        string `json:"title"`
+	Subtitle     string `json:"subtitle"`
+	Author       string `json:"author"`
+	Narrator     string `json:"narrator"`
+	Series       string `json:"series"`
+	SeriesSeq    string `json:"seriesSeq"`
+	Year         int    `json:"year"`
+	Genre        string `json:"genre"`
+	Description  string `json:"description"`
+	SkipIntroSec *int   `json:"skipIntroSec"`
+	SkipOutroSec *int   `json:"skipOutroSec"`
+	RenameDir    bool   `json:"renameDir"`
+}
+
 // RelocateBookDir moves an existing active book folder on disk to match its current Narrator(or Author)/Title and updates DB paths without changing IDs.
 func (m *Manager) RelocateBookDir(ctx context.Context, bookID string) (*db.Book, error) {
 	m.bookDirMu.Lock()
 	defer m.bookDirMu.Unlock()
+	return m.relocateBookDirLocked(ctx, bookID)
+}
 
+func (m *Manager) relocateBookDirLocked(ctx context.Context, bookID string) (*db.Book, error) {
 	book, err := m.Store.GetBookByID(ctx, bookID)
-	if err != nil || book == nil {
-		return nil, fmt.Errorf("书籍不存在")
+	if err != nil {
+		return nil, err
+	}
+	if book == nil {
+		return nil, ErrBookNotFound
 	}
 	if book.Status != "active" {
 		return nil, fmt.Errorf("仅支持对书库中的正常书籍重命名目录")
@@ -1395,15 +1418,132 @@ func (m *Manager) RelocateBookDir(ctx context.Context, bookID string) (*db.Book,
 	if err != nil || updated == nil {
 		return nil, err
 	}
-	_ = WriteBookMetadata(dstAbs, *updated)
+	_ = writeBookMetadata(dstAbs, *updated)
+	return updated, nil
+}
+
+// UpdateBookMetadata applies manual metadata edits, persists metadata.json and DB under bookDirMu,
+// and optionally relocates the book directory on disk.
+func (m *Manager) UpdateBookMetadata(ctx context.Context, bookID string, in BookMetadataUpdate) (*db.Book, error) {
+	m.bookDirMu.Lock()
+	defer m.bookDirMu.Unlock()
+
+	book, err := m.Store.GetBookByID(ctx, bookID)
+	if err != nil {
+		return nil, err
+	}
+	if book == nil {
+		return nil, ErrBookNotFound
+	}
+
+	if strings.TrimSpace(in.Title) != "" {
+		book.Title = strings.TrimSpace(in.Title)
+	}
+	book.Subtitle = strings.TrimSpace(in.Subtitle)
+	book.Author = strings.TrimSpace(in.Author)
+	if book.Author == "" {
+		book.Author = "未知作者"
+	}
+	book.Narrator = strings.TrimSpace(in.Narrator)
+	book.Series = strings.TrimSpace(in.Series)
+	book.SeriesSeq = strings.TrimSpace(in.SeriesSeq)
+	book.Year = in.Year
+	book.Genre = strings.TrimSpace(in.Genre)
+	book.Description = strings.TrimSpace(in.Description)
+	if in.SkipIntroSec != nil && *in.SkipIntroSec >= 0 {
+		book.SkipIntroSec = *in.SkipIntroSec
+	}
+	if in.SkipOutroSec != nil && *in.SkipOutroSec >= 0 {
+		book.SkipOutroSec = *in.SkipOutroSec
+	}
+	book.ScrapeStatus = "manual"
+	if book.ScrapeSource == "" {
+		book.ScrapeSource = "manual"
+	}
+
+	bookDir := filepath.Join(m.Cfg.BookDir, filepath.FromSlash(book.RelDir))
+	if err := writeBookMetadata(bookDir, *book); err != nil {
+		return nil, err
+	}
+	if err := m.Store.UpdateBookMetadata(ctx, *book); err != nil {
+		return nil, err
+	}
+	if in.RenameDir {
+		relocated, relErr := m.relocateBookDirLocked(ctx, bookID)
+		if relErr != nil {
+			if relErr == ErrBookNotFound {
+				return nil, relErr
+			}
+			return nil, &RelocateError{Err: relErr}
+		}
+		return relocated, nil
+	}
+	return m.Store.GetBookByID(ctx, bookID)
+}
+
+// UpdateBookPlaybackPrefs persists skip intro/outro settings to DB under bookDirMu and updates metadata.json best-effort.
+func (m *Manager) UpdateBookPlaybackPrefs(ctx context.Context, bookID string, skipIntroSec, skipOutroSec int) (*db.Book, error) {
+	if skipIntroSec < 0 {
+		skipIntroSec = 0
+	}
+	if skipOutroSec < 0 {
+		skipOutroSec = 0
+	}
+
+	m.bookDirMu.Lock()
+	defer m.bookDirMu.Unlock()
+
+	book, err := m.Store.GetBookByID(ctx, bookID)
+	if err != nil {
+		return nil, err
+	}
+	if book == nil {
+		return nil, ErrBookNotFound
+	}
+	if err := m.Store.UpdateBookPlaybackPrefs(ctx, bookID, skipIntroSec, skipOutroSec); err != nil {
+		return nil, err
+	}
+	updated, err := m.Store.GetBookByID(ctx, bookID)
+	if err != nil || updated == nil {
+		cp := *book
+		cp.SkipIntroSec = skipIntroSec
+		cp.SkipOutroSec = skipOutroSec
+		updated = &cp
+	}
+	bookDir := filepath.Join(m.Cfg.BookDir, filepath.FromSlash(updated.RelDir))
+	if wErr := writeBookMetadata(bookDir, *updated); wErr != nil {
+		log.Printf("[library] update playback prefs: write metadata.json failed (book=%s dir=%s): %v", bookID, bookDir, wErr)
+	}
 	return updated, nil
 }
 
 // ApplyBookScrape applies a manually selected scraper candidate to an existing book and updates metadata.json + cover, optionally renaming its disk folder.
 func (m *Manager) ApplyBookScrape(ctx context.Context, bookID string, cand scraper.BookCandidate, sc *scraper.Coordinator, renameDir bool) (*db.Book, error) {
+	existing, err := m.Store.GetBookByID(ctx, bookID)
+	if err != nil {
+		return nil, err
+	}
+	if existing == nil {
+		return nil, ErrBookNotFound
+	}
+
+	// Download cover outside bookDirMu so slow network IO never blocks local book mutations.
+	var downloadedCover []byte
+	if cand.CoverURL != "" && sc != nil {
+		if img, dlErr := sc.DownloadCover(ctx, cand.CoverURL); dlErr == nil && len(img) > 0 {
+			downloadedCover = img
+		}
+	}
+
+	m.bookDirMu.Lock()
+	defer m.bookDirMu.Unlock()
+
 	book, err := m.Store.GetBookByID(ctx, bookID)
-	if err != nil || book == nil {
-		return nil, fmt.Errorf("书籍不存在")
+	if err != nil {
+		return nil, err
+	}
+	if book == nil {
+		return nil, ErrBookNotFound
 	}
 
 	if cand.Title != "" {
@@ -1439,37 +1579,49 @@ func (m *Manager) ApplyBookScrape(ctx context.Context, bookID string, cand scrap
 	book.ScrapeConfidence = cand.Confidence
 
 	bookDir := filepath.Join(m.Cfg.BookDir, filepath.FromSlash(book.RelDir))
-	if cand.CoverURL != "" && sc != nil {
-		if img, dlErr := sc.DownloadCover(ctx, cand.CoverURL); dlErr == nil && len(img) > 0 {
-			_ = writeBookCoverToDir(bookDir, img)
-			if m.Media != nil {
-				if cid, _, cErr := m.Media.SaveBookCover(book.ID, img); cErr == nil {
-					book.CoverArtID = cid
-				}
+	if len(downloadedCover) > 0 {
+		_ = writeBookCoverToDir(bookDir, downloadedCover)
+		if m.Media != nil {
+			if cid, _, cErr := m.Media.SaveBookCover(book.ID, downloadedCover); cErr == nil {
+				book.CoverArtID = cid
 			}
 		}
 	}
 
-	if err := WriteBookMetadata(bookDir, *book); err != nil {
+	if err := writeBookMetadata(bookDir, *book); err != nil {
 		return nil, err
 	}
 	if err := m.Store.UpdateBookMetadata(ctx, *book); err != nil {
 		return nil, err
 	}
 	if renameDir {
-		return m.RelocateBookDir(ctx, bookID)
+		relocated, relErr := m.relocateBookDirLocked(ctx, bookID)
+		if relErr != nil {
+			if relErr == ErrBookNotFound {
+				return nil, relErr
+			}
+			return nil, &RelocateError{Err: relErr}
+		}
+		return relocated, nil
 	}
 	return m.Store.GetBookByID(ctx, bookID)
 }
 
-// UpdateBookCover saves a user-uploaded cover image to the book directory and cover cache.
+// UpdateBookCover saves a user-uploaded cover image to the book directory and cover cache under bookDirMu.
 func (m *Manager) UpdateBookCover(ctx context.Context, bookID string, coverBytes []byte) (*db.Book, error) {
 	if !scraper.IsValidImageBytes(coverBytes) {
 		return nil, fmt.Errorf("无效的图片格式，请上传 JPG/PNG/WebP/GIF")
 	}
+
+	m.bookDirMu.Lock()
+	defer m.bookDirMu.Unlock()
+
 	book, err := m.Store.GetBookByID(ctx, bookID)
-	if err != nil || book == nil {
-		return nil, fmt.Errorf("书籍不存在")
+	if err != nil {
+		return nil, err
+	}
+	if book == nil {
+		return nil, ErrBookNotFound
 	}
 	bookDir := filepath.Join(m.Cfg.BookDir, filepath.FromSlash(book.RelDir))
 	if err := writeBookCoverToDir(bookDir, coverBytes); err != nil {

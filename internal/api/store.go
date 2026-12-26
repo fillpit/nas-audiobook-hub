@@ -53,8 +53,6 @@ type Store interface {
 	SavePodcastQueue(ctx context.Context, username string, episodeIDs []string) (*db.PodcastQueue, error)
 	SaveRuntimeSettings(ctx context.Context, st config.RuntimeSettings) error
 	SearchPodcastEpisodes(ctx context.Context, username, query string, limit int) ([]db.PodcastEpisode, int, error)
-	UpdateBookMetadata(ctx context.Context, b db.Book) error
-	UpdateBookPlaybackPrefs(ctx context.Context, bookID string, skipIntroSec, skipOutroSec int) error
 	UpdatePodcastEpisodeAISpeakerNames(ctx context.Context, episodeID string, names map[string]string) error
 	UpdatePodcastSettings(ctx context.Context, id string, autoDownload bool, autoDownloadLimit, retentionCount, skipIntroSec, skipOutroSec int) error
 	UpdateUser(ctx context.Context, id string, patch db.UpdateUserPatch) (*db.User, error)

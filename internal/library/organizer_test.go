@@ -2,8 +2,11 @@ package library
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -778,11 +781,11 @@ func TestScannerInfersNarratorOnlyWithoutMetadata(t *testing.T) {
 	legacyDir := filepath.Join(cfg.BookDir, "余华", "活着")
 	_ = os.MkdirAll(legacyDir, 0o755)
 	_ = os.WriteFile(filepath.Join(legacyDir, "01 - 第一集.mp3"), []byte("b"), 0o644)
-	if err := WriteBookMetadata(legacyDir, db.Book{
+	if err := writeBookMetadata(legacyDir, db.Book{
 		Title:  "活着",
 		Author: "余华",
 	}); err != nil {
-		t.Fatalf("WriteBookMetadata: %v", err)
+		t.Fatalf("writeBookMetadata: %v", err)
 	}
 
 	sum, err := mgr.ScanBookLibrary(ctx)
@@ -797,5 +800,175 @@ func TestScannerInfersNarratorOnlyWithoutMetadata(t *testing.T) {
 	b2, _ := store.GetBookByRelDir(ctx, "余华/活着")
 	if b2 == nil || b2.Author != "余华" || b2.Narrator != "" {
 		t.Fatalf("expected metadata.json respected without parent narrator pollution, got %+v", b2)
+	}
+}
+
+func TestUpdateBookMetadataAndPlaybackPrefs(t *testing.T) {
+	ctx := context.Background()
+	mgr, store, cfg := setupTestManager(t, config.TransferModeMove, 0)
+
+	// 1. Missing book returns ErrBookNotFound
+	if _, err := mgr.UpdateBookMetadata(ctx, "missing", BookMetadataUpdate{Title: "X"}); !errors.Is(err, ErrBookNotFound) {
+		t.Fatalf("expected ErrBookNotFound from UpdateBookMetadata, got %v", err)
+	}
+	if _, err := mgr.UpdateBookPlaybackPrefs(ctx, "missing", 10, 5); !errors.Is(err, ErrBookNotFound) {
+		t.Fatalf("expected ErrBookNotFound from UpdateBookPlaybackPrefs, got %v", err)
+	}
+
+	// Seed active book with real folder
+	relDir := "演播A/旧书名"
+	bookDir := filepath.Join(cfg.BookDir, filepath.FromSlash(relDir))
+	if err := os.MkdirAll(bookDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(bookDir, "01.mp3"), []byte("audio"), 0o644); err != nil {
+		t.Fatalf("write audio: %v", err)
+	}
+	if err := store.UpsertBookWithEpisodes(ctx, db.Book{
+		ID: "bk-meta-1", Title: "旧书名", Author: "原作者", Narrator: "演播A",
+		RelDir: relDir, Status: "active", EpisodeCount: 1, TotalDuration: 60,
+	}, []db.Episode{
+		{ID: "ep-meta-1", BookID: "bk-meta-1", IndexNum: 1, Title: "01", FileName: "01.mp3", RelPath: relDir + "/01.mp3", Duration: 60},
+	}); err != nil {
+		t.Fatalf("UpsertBookWithEpisodes: %v", err)
+	}
+
+	// 2. Empty author defaults to 未知作者, manual status/source applied, renameDir relocates folder
+	intro, outro := 15, 20
+	updated, err := mgr.UpdateBookMetadata(ctx, "bk-meta-1", BookMetadataUpdate{
+		Title:        "新书名",
+		Author:       "   ",
+		Narrator:     "演播B",
+		SkipIntroSec: &intro,
+		SkipOutroSec: &outro,
+		RenameDir:    true,
+	})
+	if err != nil {
+		t.Fatalf("UpdateBookMetadata: %v", err)
+	}
+	if updated.Title != "新书名" || updated.Author != "未知作者" || updated.Narrator != "演播B" ||
+		updated.ScrapeStatus != "manual" || updated.ScrapeSource != "manual" ||
+		updated.SkipIntroSec != 15 || updated.SkipOutroSec != 20 {
+		t.Fatalf("unexpected updated book: %+v", updated)
+	}
+	if updated.RelDir != "演播B/新书名" {
+		t.Fatalf("expected relocated relDir 演播B/新书名, got %s", updated.RelDir)
+	}
+	newDir := filepath.Join(cfg.BookDir, filepath.FromSlash(updated.RelDir))
+	meta, err := ReadBookMetadata(newDir)
+	if err != nil || meta.Title != "新书名" || meta.StoryHub == nil || meta.StoryHub.SkipIntroSec != 15 || meta.StoryHub.SkipOutroSec != 20 {
+		t.Fatalf("unexpected metadata.json after UpdateBookMetadata: meta=%+v err=%v", meta, err)
+	}
+
+	// 3. Playback prefs clamps negative values to 0 and updates metadata.json
+	prefsBook, err := mgr.UpdateBookPlaybackPrefs(ctx, "bk-meta-1", -5, 33)
+	if err != nil {
+		t.Fatalf("UpdateBookPlaybackPrefs: %v", err)
+	}
+	if prefsBook.SkipIntroSec != 0 || prefsBook.SkipOutroSec != 33 {
+		t.Fatalf("unexpected prefs: intro=%d outro=%d", prefsBook.SkipIntroSec, prefsBook.SkipOutroSec)
+	}
+	meta2, err := ReadBookMetadata(newDir)
+	if err != nil || meta2.StoryHub == nil || meta2.StoryHub.SkipIntroSec != 0 || meta2.StoryHub.SkipOutroSec != 33 {
+		t.Fatalf("unexpected metadata.json after prefs update: meta=%+v err=%v", meta2, err)
+	}
+
+	// 4. Playback prefs succeeds best-effort when disk folder is unavailable (read-only/missing BOOK_DIR)
+	if err := os.RemoveAll(newDir); err != nil {
+		t.Fatalf("RemoveAll: %v", err)
+	}
+	prefsBook2, err := mgr.UpdateBookPlaybackPrefs(ctx, "bk-meta-1", 8, 12)
+	if err != nil {
+		t.Fatalf("expected best-effort DB update even when metadata.json fails, got %v", err)
+	}
+	if prefsBook2.SkipIntroSec != 8 || prefsBook2.SkipOutroSec != 12 {
+		t.Fatalf("unexpected prefsBook2: %+v", prefsBook2)
+	}
+}
+
+func TestConcurrentBookMutationsUnderLock(t *testing.T) {
+	ctx := context.Background()
+	mgr, store, cfg := setupTestManager(t, config.TransferModeMove, 0)
+
+	relDir := "并发主播/并发书"
+	bookDir := filepath.Join(cfg.BookDir, filepath.FromSlash(relDir))
+	if err := os.MkdirAll(bookDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(bookDir, "01.mp3"), []byte("audio"), 0o644); err != nil {
+		t.Fatalf("write audio: %v", err)
+	}
+	if err := store.UpsertBookWithEpisodes(ctx, db.Book{
+		ID: "bk-conc-1", Title: "并发书", Author: "作者C", Narrator: "并发主播",
+		RelDir: relDir, Status: "active", EpisodeCount: 1, TotalDuration: 60,
+	}, []db.Episode{
+		{ID: "ep-conc-1", BookID: "bk-conc-1", IndexNum: 1, Title: "01", FileName: "01.mp3", RelPath: relDir + "/01.mp3", Duration: 60},
+	}); err != nil {
+		t.Fatalf("UpsertBookWithEpisodes: %v", err)
+	}
+
+	// Minimal valid PNG bytes
+	pngBytes := []byte{
+		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+		0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde,
+	}
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, 40)
+	for i := 0; i < 8; i++ {
+		idx := i
+		wg.Add(4)
+		go func() {
+			defer wg.Done()
+			intro := idx * 2
+			_, err := mgr.UpdateBookMetadata(ctx, "bk-conc-1", BookMetadataUpdate{
+				Title:        fmt.Sprintf("并发书-%d", idx%2),
+				Author:       "作者C",
+				Narrator:     fmt.Sprintf("主播-%d", idx%2),
+				SkipIntroSec: &intro,
+				RenameDir:    true,
+			})
+			if err != nil {
+				errCh <- fmt.Errorf("UpdateBookMetadata: %w", err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if _, err := mgr.UpdateBookPlaybackPrefs(ctx, "bk-conc-1", idx, idx+1); err != nil {
+				errCh <- fmt.Errorf("UpdateBookPlaybackPrefs: %w", err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if _, err := mgr.UpdateBookCover(ctx, "bk-conc-1", pngBytes); err != nil {
+				errCh <- fmt.Errorf("UpdateBookCover: %w", err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if _, err := mgr.RelocateBookDir(ctx, "bk-conc-1"); err != nil {
+				errCh <- fmt.Errorf("RelocateBookDir: %w", err)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+
+	for err := range errCh {
+		t.Fatalf("concurrent book mutation failed: %v", err)
+	}
+
+	finalBook, err := store.GetBookByID(ctx, "bk-conc-1")
+	if err != nil || finalBook == nil {
+		t.Fatalf("final GetBookByID failed: %+v err=%v", finalBook, err)
+	}
+	finalDir := filepath.Join(cfg.BookDir, filepath.FromSlash(finalBook.RelDir))
+	if _, err := os.Stat(filepath.Join(finalDir, "01.mp3")); err != nil {
+		t.Fatalf("expected audio file at final relocated dir %s: %v", finalDir, err)
+	}
+	if _, err := ReadBookMetadata(finalDir); err != nil {
+		t.Fatalf("expected valid metadata.json at %s: %v", finalDir, err)
 	}
 }

@@ -253,7 +253,10 @@ export function DiscoverPage({
                   <div className="flex shrink-0 items-center gap-1.5">
                     {renderPodcastFinishButton(ep)}
                     {renderPodcastPlayButton(isPlaying, isCurrent, () =>
-                      void playPodcastEpisode(null, ep, undefined, inProgressPodcasts, '继续收听 · 播客'),
+                      void playPodcastEpisode(null, ep, undefined, inProgressPodcasts, {
+                        kind: 'context',
+                        label: '继续收听 · 播客',
+                      }),
                     )}
                   </div>
                 </div>

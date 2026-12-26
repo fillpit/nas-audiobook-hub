@@ -5,6 +5,7 @@ import type {
   Podcast,
   PodcastEpisode,
   PodcastProgress,
+  PodcastQueueResponse,
   ProgressSyncResponse,
 } from '../api/client'
 
@@ -63,12 +64,23 @@ export interface ActiveBookMedia {
   currentEpisode: Episode
 }
 
+export type PodcastQueueSource =
+  | { kind: 'up-next' }
+  | { kind: 'context'; label: string }
+
+export interface UpNextQueueState {
+  items: PodcastEpisode[]
+  loaded: boolean
+  loading: boolean
+  updatedAt: number
+}
+
 export interface ActivePodcastMedia {
   kind: 'podcast'
   podcast: Podcast
   episodes: PodcastEpisode[]
   currentEpisode: PodcastEpisode
-  queueTitle: string
+  queueSource: PodcastQueueSource
   queueLoading: boolean
 }
 
@@ -76,6 +88,7 @@ export type ActiveMedia = ActiveBookMedia | ActivePodcastMedia
 
 export interface PlaybackSnapshot {
   active: ActiveMedia | null
+  upNextQueue: UpNextQueueState
   playing: boolean
   currentTime: number
   duration: number
@@ -155,6 +168,11 @@ export interface PlaybackApiPort {
     offset?: number,
     limit?: number,
   ) => Promise<{ items: PodcastEpisode[]; total: number }>
+  getPodcastQueue: () => Promise<PodcastQueueResponse>
+  savePodcastQueue: (episodeIds: string[]) => Promise<PodcastQueueResponse>
+  enqueuePodcastQueueItem: (episodeId: string, position?: 'next' | 'last') => Promise<PodcastQueueResponse>
+  removePodcastQueueItem: (episodeId: string) => Promise<PodcastQueueResponse>
+  clearPodcastQueue: () => Promise<PodcastQueueResponse>
 }
 
 export interface PlaybackClock {

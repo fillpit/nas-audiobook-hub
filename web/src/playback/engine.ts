@@ -8,6 +8,7 @@ import {
   IDLE_REMOTE_CHECK_MS,
   nextSyncInvalidation,
   normalizeSpeed,
+  patchPodcastEpisodeProgress,
   podcastProgressToEvent,
   reconcileRemoteProgressEvent,
   resolveSyncConflictTransition,
@@ -22,10 +23,21 @@ import type {
   PlaybackScheduler,
   PlaybackSnapshot,
   PlaybackSpeed,
+  PodcastQueueSource,
   ProgressSyncEvent,
   SyncInvalidationTarget,
   TimerHandle,
+  UpNextQueueState,
 } from './types'
+
+function createInitialUpNextQueue(): UpNextQueueState {
+  return {
+    items: [],
+    loaded: false,
+    loading: false,
+    updatedAt: 0,
+  }
+}
 
 export interface PlaybackEngineDeps {
   api: PlaybackApiPort
@@ -37,6 +49,7 @@ export interface PlaybackEngineDeps {
 function createInitialSnapshot(): PlaybackSnapshot {
   return {
     active: null,
+    upNextQueue: createInitialUpNextQueue(),
     playing: false,
     currentTime: 0,
     duration: 0,
@@ -71,6 +84,7 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps) {
   const podcastCache = new Map<string, Podcast>()
   const pendingFinishKeys = new Set<string>()
   let podcastQueueReqSeq = 0
+  let upNextReqSeq = 0
   let seekSyncTimer: TimerHandle | null = null
   let lastSyncAtMs = 0
   let outroTriggeredKey = ''
@@ -146,6 +160,33 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps) {
         const res = await api.updatePodcastEpisodeProgress(active.currentEpisode.id, payload)
         if (res.stale && res.progress) {
           applyRemoteProgressEvent(podcastProgressToEvent(res.progress))
+        } else if (res.progress) {
+          const nextUpNextItems = patchPodcastEpisodeProgress(
+            snapshot.upNextQueue.items,
+            active.currentEpisode.id,
+            res.progress,
+          )
+          const nextUpNextQueue =
+            nextUpNextItems !== snapshot.upNextQueue.items
+              ? { ...snapshot.upNextQueue, items: nextUpNextItems }
+              : snapshot.upNextQueue
+          if (snapshot.active?.kind === 'podcast' && snapshot.active.currentEpisode.id === active.currentEpisode.id) {
+            const nextEps = patchPodcastEpisodeProgress(
+              snapshot.active.episodes,
+              active.currentEpisode.id,
+              res.progress,
+            )
+            patch({
+              upNextQueue: nextUpNextQueue,
+              active: {
+                ...snapshot.active,
+                episodes: nextEps,
+                currentEpisode: { ...snapshot.active.currentEpisode, progress: res.progress },
+              },
+            })
+          } else if (nextUpNextQueue !== snapshot.upNextQueue) {
+            patch({ upNextQueue: nextUpNextQueue })
+          }
         }
       } catch {
         // ignore transient sync error
@@ -415,7 +456,7 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps) {
     episode: PodcastEpisode,
     startSec?: number,
     cachedEpisodes?: PodcastEpisode[],
-    queueTitle?: string,
+    queueSource?: PodcastQueueSource,
   ) => {
     const hasExplicitQueue = Boolean(cachedEpisodes && cachedEpisodes.length > 0)
     if (hasExplicitQueue) {
@@ -452,20 +493,20 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps) {
       !hasExplicitQueue && Boolean(prevPod?.episodes.some((e) => e.id === episode.id))
 
     let eps: PodcastEpisode[]
-    let nextQueueTitle: string
+    let nextQueueSource: PodcastQueueSource
     let nextQueueLoading: boolean
     if (hasExplicitQueue) {
       eps = dedupePodcastEpisodes(cachedEpisodes!, episode)
-      nextQueueTitle = queueTitle ?? (pod.title || '播客列表')
+      nextQueueSource = queueSource ?? { kind: 'context', label: pod.title || '播客列表' }
       nextQueueLoading = false
     } else if (isSwitchingInExistingQueue && prevPod) {
       eps = prevPod.episodes
-      nextQueueTitle = queueTitle ?? (prevPod.queueTitle || pod.title)
+      nextQueueSource = queueSource ?? prevPod.queueSource
       nextQueueLoading = prevPod.queueLoading
     } else {
       podcastQueueReqSeq += 1
       eps = [episode]
-      nextQueueTitle = queueTitle ?? pod.title
+      nextQueueSource = queueSource ?? { kind: 'context', label: pod.title }
       nextQueueLoading = false
     }
 
@@ -493,7 +534,7 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps) {
         podcast: pod,
         episodes: syncedEps,
         currentEpisode: episodeWithLatest,
-        queueTitle: nextQueueTitle,
+        queueSource: nextQueueSource,
         queueLoading: nextQueueLoading,
       },
       playing: true,
@@ -524,15 +565,16 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps) {
     initialQueue: PodcastEpisode[],
     queueTitle = '最新未听单集',
   ) => {
+    const queueSource: PodcastQueueSource = { kind: 'context', label: queueTitle }
     const seedQueue = dedupePodcastEpisodes(initialQueue, episode)
-    await playPodcastEpisode(null, episode, undefined, seedQueue, queueTitle)
+    await playPodcastEpisode(null, episode, undefined, seedQueue, queueSource)
 
     if (snapshot.active?.kind !== 'podcast' || snapshot.active.currentEpisode.id !== episode.id) {
       return
     }
     const activeReqId = ++podcastQueueReqSeq
     patch({
-      active: { ...snapshot.active, queueTitle, queueLoading: true },
+      active: { ...snapshot.active, queueSource, queueLoading: true },
     })
 
     try {
@@ -585,6 +627,7 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps) {
 
   const reset = () => {
     podcastQueueReqSeq += 1
+    upNextReqSeq += 1
     podcastCache.clear()
     pendingFinishKeys.clear()
     clearSeekTimer()
@@ -593,6 +636,164 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps) {
     markedPlayedKey = ''
     snapshot = createInitialSnapshot()
     emit()
+  }
+
+  const applyUpNextQueueItems = (items: PodcastEpisode[], updatedAt: number) => {
+    const nextUpNextQueue: UpNextQueueState = {
+      items,
+      loaded: true,
+      loading: false,
+      updatedAt,
+    }
+    if (snapshot.active?.kind === 'podcast' && snapshot.active.queueSource.kind === 'up-next') {
+      const curEp = snapshot.active.currentEpisode
+      if (items.some((e) => e.id === curEp.id)) {
+        const merged = dedupePodcastEpisodes(items, curEp).map((item) =>
+          item.id === curEp.id ? curEp : item,
+        )
+        patch({
+          upNextQueue: nextUpNextQueue,
+          active: { ...snapshot.active, episodes: merged },
+        })
+        return
+      }
+    }
+    patch({ upNextQueue: nextUpNextQueue })
+  }
+
+  const loadUpNextQueue = async (force = false) => {
+    if (!force && (snapshot.upNextQueue.loading || snapshot.upNextQueue.loaded)) return
+    const reqId = ++upNextReqSeq
+    patch({ upNextQueue: { ...snapshot.upNextQueue, loading: true } })
+    try {
+      const res = await api.getPodcastQueue()
+      if (reqId !== upNextReqSeq) return
+      applyUpNextQueueItems(res.items || [], res.updatedAt || 0)
+    } catch {
+      if (reqId === upNextReqSeq) {
+        patch({ upNextQueue: { ...snapshot.upNextQueue, loading: false } })
+      }
+    }
+  }
+
+  const enqueueUpNextItem = async (episodeId: string, position: 'next' | 'last' = 'last') => {
+    const reqId = ++upNextReqSeq
+    const res = await api.enqueuePodcastQueueItem(episodeId, position)
+    if (reqId !== upNextReqSeq) return
+    applyUpNextQueueItems(res.items || [], res.updatedAt || 0)
+  }
+
+  const removeUpNextItem = async (episodeId: string) => {
+    const prevActive =
+      snapshot.active?.kind === 'podcast' && snapshot.active.queueSource.kind === 'up-next'
+        ? snapshot.active
+        : null
+    const prevIdx = prevActive ? prevActive.episodes.findIndex((e) => e.id === episodeId) : -1
+
+    const reqId = ++upNextReqSeq
+    const res = await api.removePodcastQueueItem(episodeId)
+    if (reqId !== upNextReqSeq) return
+
+    const items = res.items || []
+    const updatedAt = res.updatedAt || 0
+    const curActive =
+      snapshot.active?.kind === 'podcast' && snapshot.active.queueSource.kind === 'up-next'
+        ? snapshot.active
+        : null
+
+    if (curActive && curActive.currentEpisode.id === episodeId) {
+      patch({ upNextQueue: { items, loaded: true, loading: false, updatedAt } })
+      if (items.length === 0) {
+        stop()
+        return
+      }
+      const nextTarget = items[prevIdx >= 0 ? Math.min(prevIdx, items.length - 1) : 0]
+      const nextPod = curActive.podcast.id === nextTarget.podcastId ? curActive.podcast : null
+      await playPodcastEpisode(nextPod, nextTarget, undefined, items, { kind: 'up-next' })
+      return
+    }
+
+    applyUpNextQueueItems(items, updatedAt)
+  }
+
+  const moveUpNextItem = async (episodeId: string, direction: 'up' | 'down') => {
+    const cur = snapshot.upNextQueue.items
+    const idx = cur.findIndex((item) => item.id === episodeId)
+    if (idx < 0) return
+    const targetIdx = direction === 'up' ? idx - 1 : idx + 1
+    if (targetIdx < 0 || targetIdx >= cur.length) return
+    const next = [...cur]
+    const [moved] = next.splice(idx, 1)
+    next.splice(targetIdx, 0, moved)
+    applyUpNextQueueItems(next, snapshot.upNextQueue.updatedAt)
+
+    const reqId = ++upNextReqSeq
+    try {
+      const res = await api.savePodcastQueue(next.map((item) => item.id))
+      if (reqId !== upNextReqSeq) return
+      applyUpNextQueueItems(res.items || [], res.updatedAt || 0)
+    } catch {
+      if (reqId === upNextReqSeq) {
+        void loadUpNextQueue(true)
+      }
+    }
+  }
+
+  const removeFinishedFromUpNextQueue = async () => {
+    const remaining = snapshot.upNextQueue.items.filter((item) => !item.progress?.isFinished)
+    const reqId = ++upNextReqSeq
+    const res = await api.savePodcastQueue(remaining.map((item) => item.id))
+    if (reqId !== upNextReqSeq) return
+
+    const items = res.items || []
+    const updatedAt = res.updatedAt || 0
+    const curActive =
+      snapshot.active?.kind === 'podcast' && snapshot.active.queueSource.kind === 'up-next'
+        ? snapshot.active
+        : null
+
+    if (curActive && !items.some((e) => e.id === curActive.currentEpisode.id)) {
+      patch({ upNextQueue: { items, loaded: true, loading: false, updatedAt } })
+      if (items.length === 0) {
+        stop()
+        return
+      }
+      const nextTarget = items[0]
+      const nextPod = curActive.podcast.id === nextTarget.podcastId ? curActive.podcast : null
+      await playPodcastEpisode(nextPod, nextTarget, undefined, items, { kind: 'up-next' })
+      return
+    }
+
+    applyUpNextQueueItems(items, updatedAt)
+  }
+
+  const clearUpNextQueue = async () => {
+    const reqId = ++upNextReqSeq
+    const res = await api.clearPodcastQueue()
+    if (reqId !== upNextReqSeq) return
+    patch({
+      upNextQueue: {
+        items: res.items || [],
+        loaded: true,
+        loading: false,
+        updatedAt: res.updatedAt || 0,
+      },
+    })
+    if (snapshot.active?.kind === 'podcast' && snapshot.active.queueSource.kind === 'up-next') {
+      stop()
+    }
+  }
+
+  const playFromUpNextQueue = async (startEpisodeId?: string) => {
+    const items = snapshot.upNextQueue.items
+    if (items.length === 0) return
+    const target = startEpisodeId ? items.find((item) => item.id === startEpisodeId) || items[0] : items[0]
+    await playPodcastEpisode(null, target, undefined, items, { kind: 'up-next' })
+  }
+
+  const resetUpNextQueue = () => {
+    upNextReqSeq += 1
+    patch({ upNextQueue: createInitialUpNextQueue() })
   }
 
   const togglePlay = async () => {
@@ -618,12 +819,16 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps) {
       return
     }
     const nextPod = snapshot.active.podcast.id === target.podcastId ? snapshot.active.podcast : null
-    await playPodcastEpisode(nextPod, target, undefined, snapshot.active.episodes, snapshot.active.queueTitle)
+    await playPodcastEpisode(nextPod, target, undefined, snapshot.active.episodes, snapshot.active.queueSource)
   }
 
   const removeFromPodcastQueue = async (episodeId: string) => {
     if (snapshot.active?.kind !== 'podcast') return
     const active = snapshot.active
+    if (active.queueSource.kind === 'up-next') {
+      await removeUpNextItem(episodeId)
+      return
+    }
     const idx = active.episodes.findIndex((e) => e.id === episodeId)
     if (idx < 0) return
     const nextList = active.episodes.filter((e) => e.id !== episodeId)
@@ -638,24 +843,15 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps) {
     const nextTarget = nextList[Math.min(idx, nextList.length - 1)]
     patch({ active: { ...active, episodes: nextList } })
     const nextPod = active.podcast.id === nextTarget.podcastId ? active.podcast : null
-    await playPodcastEpisode(nextPod, nextTarget, undefined, nextList, active.queueTitle)
+    await playPodcastEpisode(nextPod, nextTarget, undefined, nextList, active.queueSource)
   }
 
-  const clearPodcastQueue = () => {
-    stop()
-  }
-
-  const syncPodcastQueueEpisodes = (episodes: PodcastEpisode[], matchTitle: string) => {
-    if (snapshot.active?.kind !== 'podcast' || snapshot.active.queueTitle !== matchTitle) {
+  const clearPodcastQueue = async () => {
+    if (snapshot.active?.kind === 'podcast' && snapshot.active.queueSource.kind === 'up-next') {
+      await clearUpNextQueue()
       return
     }
-    const curEp = snapshot.active.currentEpisode
-    const merged = dedupePodcastEpisodes(episodes, curEp).map((item) =>
-      item.id === curEp.id ? curEp : item,
-    )
-    patch({
-      active: { ...snapshot.active, episodes: merged },
-    })
+    stop()
   }
 
   const seekTo = (sec: number) => {
@@ -711,7 +907,7 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps) {
       if (idx >= 0 && idx + 1 < active.episodes.length) {
         const nextEp = active.episodes[idx + 1]
         const nextPod = active.podcast.id === nextEp.podcastId ? active.podcast : null
-        await playPodcastEpisode(nextPod, nextEp, undefined, active.episodes, active.queueTitle)
+        await playPodcastEpisode(nextPod, nextEp, undefined, active.episodes, active.queueSource)
       }
       return
     }
@@ -760,7 +956,7 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps) {
     if (active.kind === 'podcast') {
       const prevEp = active.episodes[idx - 1]
       const prevPod = active.podcast.id === prevEp.podcastId ? active.podcast : null
-      await playPodcastEpisode(prevPod, prevEp, undefined, active.episodes, active.queueTitle)
+      await playPodcastEpisode(prevPod, prevEp, undefined, active.episodes, active.queueSource)
     } else {
       const prevEp = active.episodes[idx - 1]
       await playBookEpisode(active.book, prevEp, active.book.skipIntroSec || 0, active.episodes)
@@ -792,32 +988,43 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps) {
 
       const nowMs = clock.now()
       const nowSec = Math.floor(nowMs / 1000)
+      const finishedProg: PodcastProgress = updatedProg
+        ? { ...updatedProg, isFinished: true }
+        : {
+            username: finishedEp.progress?.username || '',
+            podcastId: finishedEp.podcastId,
+            episodeId: finishedEp.id,
+            positionSec: dur,
+            durationSec: dur,
+            progressRatio: 1,
+            playbackSpeed: snapshot.speed,
+            isFinished: true,
+            lastPlayedAt: nowSec,
+            updatedAt: nowSec,
+            updatedAtMs: nowMs,
+          }
+      const nextUpNextItems = patchPodcastEpisodeProgress(
+        snapshot.upNextQueue.items,
+        finishedEp.id,
+        finishedProg,
+      )
+      const nextUpNextQueue =
+        nextUpNextItems !== snapshot.upNextQueue.items
+          ? { ...snapshot.upNextQueue, items: nextUpNextItems }
+          : snapshot.upNextQueue
+
       if (snapshot.active?.kind === 'podcast') {
-        const nextEpisodes = snapshot.active.episodes.map((ep) =>
-          ep.id === finishedEp.id
-            ? {
-                ...ep,
-                progress: updatedProg
-                  ? { ...updatedProg, isFinished: true }
-                  : {
-                      username: '',
-                      podcastId: ep.podcastId,
-                      episodeId: ep.id,
-                      positionSec: dur,
-                      durationSec: dur,
-                      progressRatio: 1,
-                      playbackSpeed: snapshot.speed,
-                      isFinished: true,
-                      lastPlayedAt: nowSec,
-                      updatedAt: nowSec,
-                      updatedAtMs: nowMs,
-                    },
-              }
-            : ep,
+        const nextEpisodes = patchPodcastEpisodeProgress(
+          snapshot.active.episodes,
+          finishedEp.id,
+          finishedProg,
         )
         const updatedCur =
           snapshot.active.currentEpisode.id === finishedEp.id
-            ? nextEpisodes.find((ep) => ep.id === finishedEp.id) ?? snapshot.active.currentEpisode
+            ? nextEpisodes.find((ep) => ep.id === finishedEp.id) ?? {
+                ...snapshot.active.currentEpisode,
+                progress: finishedProg,
+              }
             : snapshot.active.currentEpisode
         patch({
           ...nextSyncInvalidation(snapshot.progressSyncVersion, {
@@ -825,11 +1032,21 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps) {
             podcastId: finishedEp.podcastId,
             episodeId: finishedEp.id,
           }),
+          upNextQueue: nextUpNextQueue,
           active: {
             ...snapshot.active,
             episodes: nextEpisodes,
             currentEpisode: updatedCur,
           },
+        })
+      } else {
+        patch({
+          ...nextSyncInvalidation(snapshot.progressSyncVersion, {
+            scope: 'podcast',
+            podcastId: finishedEp.podcastId,
+            episodeId: finishedEp.id,
+          }),
+          upNextQueue: nextUpNextQueue,
         })
       }
 
@@ -840,7 +1057,7 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps) {
       if (idx >= 0 && idx + 1 < snapshot.active.episodes.length) {
         const nextEp = snapshot.active.episodes[idx + 1]
         const nextPod = snapshot.active.podcast.id === nextEp.podcastId ? snapshot.active.podcast : null
-        await playPodcastEpisode(nextPod, nextEp, undefined, snapshot.active.episodes, snapshot.active.queueTitle)
+        await playPodcastEpisode(nextPod, nextEp, undefined, snapshot.active.episodes, snapshot.active.queueSource)
       } else {
         patch({ playing: false })
       }
@@ -969,35 +1186,78 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps) {
           updatedAtMs: nowMs,
         }
 
+      const nextUpNextItems = patchPodcastEpisodeProgress(
+        snapshot.upNextQueue.items,
+        episode.id,
+        updatedProg,
+      )
+      const nextUpNextQueue =
+        nextUpNextItems !== snapshot.upNextQueue.items
+          ? { ...snapshot.upNextQueue, items: nextUpNextItems }
+          : snapshot.upNextQueue
+
       if (snapshot.active?.kind === 'podcast') {
         const active = snapshot.active
         const idx = active.episodes.findIndex((e) => e.id === episode.id)
         if (finished && active.currentEpisode.id === episode.id) {
-          const nextList = active.episodes.filter((e) => e.id !== episode.id)
-          if (idx >= 0 && idx < nextList.length) {
-            const nextTarget = nextList[idx]
-            patch({ active: { ...active, episodes: nextList } })
-            const nextPod = active.podcast.id === nextTarget.podcastId ? active.podcast : null
-            await playPodcastEpisode(nextPod, nextTarget, undefined, nextList, active.queueTitle)
+          if (active.queueSource.kind === 'up-next') {
+            const nextEpisodes = patchPodcastEpisodeProgress(active.episodes, episode.id, updatedProg)
+            if (idx >= 0 && idx + 1 < nextEpisodes.length) {
+              const nextTarget = nextEpisodes[idx + 1]
+              patch({
+                upNextQueue: nextUpNextQueue,
+                active: {
+                  ...active,
+                  episodes: nextEpisodes,
+                  currentEpisode: { ...active.currentEpisode, progress: updatedProg },
+                },
+              })
+              const nextPod = active.podcast.id === nextTarget.podcastId ? active.podcast : null
+              await playPodcastEpisode(nextPod, nextTarget, undefined, nextEpisodes, active.queueSource)
+            } else {
+              patch({
+                upNextQueue: nextUpNextQueue,
+                active: {
+                  ...active,
+                  episodes: nextEpisodes,
+                  currentEpisode: { ...active.currentEpisode, progress: updatedProg },
+                },
+              })
+              stop()
+            }
           } else {
-            stop()
+            const nextList = active.episodes.filter((e) => e.id !== episode.id)
+            if (idx >= 0 && idx < nextList.length) {
+              const nextTarget = nextList[idx]
+              patch({ upNextQueue: nextUpNextQueue, active: { ...active, episodes: nextList } })
+              const nextPod = active.podcast.id === nextTarget.podcastId ? active.podcast : null
+              await playPodcastEpisode(nextPod, nextTarget, undefined, nextList, active.queueSource)
+            } else {
+              if (nextUpNextQueue !== snapshot.upNextQueue) {
+                patch({ upNextQueue: nextUpNextQueue })
+              }
+              stop()
+            }
           }
         } else if (idx >= 0 || active.currentEpisode.id === episode.id) {
-          const nextEpisodes = active.episodes.map((ep) =>
-            ep.id === episode.id ? { ...ep, progress: updatedProg } : ep,
-          )
+          const nextEpisodes = patchPodcastEpisodeProgress(active.episodes, episode.id, updatedProg)
           const nextCurrent =
             active.currentEpisode.id === episode.id
               ? { ...active.currentEpisode, progress: updatedProg }
               : active.currentEpisode
           patch({
+            upNextQueue: nextUpNextQueue,
             active: {
               ...active,
               episodes: nextEpisodes,
               currentEpisode: nextCurrent,
             },
           })
+        } else if (nextUpNextQueue !== snapshot.upNextQueue) {
+          patch({ upNextQueue: nextUpNextQueue })
         }
+      } else if (nextUpNextQueue !== snapshot.upNextQueue) {
+        patch({ upNextQueue: nextUpNextQueue })
       }
 
       bumpProgressSyncVersion({
@@ -1066,7 +1326,14 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps) {
     playFromPodcastQueue,
     removeFromPodcastQueue,
     clearPodcastQueue,
-    syncPodcastQueueEpisodes,
+    loadUpNextQueue,
+    enqueueUpNextItem,
+    removeUpNextItem,
+    moveUpNextItem,
+    removeFinishedFromUpNextQueue,
+    clearUpNextQueue,
+    playFromUpNextQueue,
+    resetUpNextQueue,
     togglePlay,
     setPlaying: (playing: boolean) => patch({ playing }),
     setCurrentTime: (currentTime: number) =>

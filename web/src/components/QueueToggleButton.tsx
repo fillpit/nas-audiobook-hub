@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { ListChecks, ListPlus } from 'lucide-react'
-import { usePodcastQueueStore } from '../stores/usePodcastQueueStore'
+import { useUpNextQueue } from '../hooks/useUpNextQueue'
+import { playbackEngine } from '../playback'
 
 export function QueueToggleButton({
   episodeId,
@@ -9,9 +10,8 @@ export function QueueToggleButton({
   episodeId: string
   compact?: boolean
 }) {
-  const inQueue = usePodcastQueueStore((s) => s.items.some((item) => item.id === episodeId))
-  const enqueue = usePodcastQueueStore((s) => s.enqueue)
-  const remove = usePodcastQueueStore((s) => s.remove)
+  const { items } = useUpNextQueue()
+  const inQueue = items.some((item) => item.id === episodeId)
   const [busy, setBusy] = useState(false)
 
   const handleClick = async () => {
@@ -19,9 +19,9 @@ export function QueueToggleButton({
     setBusy(true)
     try {
       if (inQueue) {
-        await remove(episodeId)
+        await playbackEngine.removeUpNextItem(episodeId)
       } else {
-        await enqueue(episodeId, 'last')
+        await playbackEngine.enqueueUpNextItem(episodeId, 'last')
       }
     } finally {
       setBusy(false)

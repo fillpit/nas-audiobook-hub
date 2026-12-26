@@ -41,10 +41,10 @@ func normalizeQueueIDs(ids []string) []string {
 	return out
 }
 
-func (s *Store) loadRawPodcastQueueIDs(ctx context.Context, username string) ([]string, int64, error) {
+func loadRawPodcastQueueIDsWithQueryer(ctx context.Context, q queryer, username string) ([]string, int64, error) {
 	var rawJSON string
 	var updatedAt int64
-	err := s.reader().QueryRowContext(ctx,
+	err := q.QueryRowContext(ctx,
 		`SELECT episode_ids_json, updated_at FROM podcast_queues WHERE username = ?`,
 		username,
 	).Scan(&rawJSON, &updatedAt)
@@ -61,19 +61,14 @@ func (s *Store) loadRawPodcastQueueIDs(ctx context.Context, username string) ([]
 	return normalizeQueueIDs(ids), updatedAt, nil
 }
 
-// GetPodcastQueue loads the user's persisted podcast queue and hydrates episodes in saved order.
-func (s *Store) GetPodcastQueue(ctx context.Context, username string) (*PodcastQueue, error) {
-	ids, updatedAt, err := s.loadRawPodcastQueueIDs(ctx, username)
-	if err != nil {
-		return nil, err
-	}
-	q := &PodcastQueue{
+func hydratePodcastQueue(ctx context.Context, q queryer, username string, ids []string, updatedAt int64) (*PodcastQueue, error) {
+	res := &PodcastQueue{
 		Username:  username,
 		Items:     []PodcastEpisode{},
 		UpdatedAt: updatedAt,
 	}
 	if len(ids) == 0 {
-		return q, nil
+		return res, nil
 	}
 
 	ph := strings.Repeat("?,", len(ids)-1) + "?"
@@ -83,7 +78,7 @@ func (s *Store) GetPodcastQueue(ctx context.Context, username string) (*PodcastQ
 		args = append(args, id)
 	}
 
-	rows, err := s.reader().QueryContext(ctx, `
+	rows, err := q.QueryContext(ctx, `
 		SELECT `+episodeSelectCols(true)+`,
 			p.title, p.author, p.cover_art_id,
 			pp.username, pp.podcast_id, pp.episode_id, pp.position_sec, pp.duration_sec,
@@ -120,19 +115,17 @@ func (s *Store) GetPodcastQueue(ctx context.Context, username string) (*PodcastQ
 			ordered = append(ordered, ep)
 		}
 	}
-	q.Items = ordered
-	return q, nil
+	res.Items = ordered
+	return res, nil
 }
 
-// SavePodcastQueue deduplicates, truncates, persists episodeIDs, and returns the hydrated queue.
-func (s *Store) SavePodcastQueue(ctx context.Context, username string, episodeIDs []string) (*PodcastQueue, error) {
+func upsertPodcastQueueTx(ctx context.Context, tx *sql.Tx, username string, episodeIDs []string, now int64) ([]string, error) {
 	cleaned := normalizeQueueIDs(episodeIDs)
 	data, err := json.Marshal(cleaned)
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now().Unix()
-	if _, err := s.writer.ExecContext(ctx, `
+	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO podcast_queues (username, episode_ids_json, updated_at)
 		VALUES (?, ?, ?)
 		ON CONFLICT(username) DO UPDATE SET
@@ -142,21 +135,60 @@ func (s *Store) SavePodcastQueue(ctx context.Context, username string, episodeID
 	); err != nil {
 		return nil, err
 	}
-	return s.GetPodcastQueue(ctx, username)
+	return cleaned, nil
 }
 
-// EnqueuePodcastQueueItem validates episodeID exists and inserts it at the head ("next") or tail ("last").
+// GetPodcastQueue loads the user's persisted podcast queue and hydrates episodes in saved order.
+func (s *Store) GetPodcastQueue(ctx context.Context, username string) (*PodcastQueue, error) {
+	r := s.reader()
+	ids, updatedAt, err := loadRawPodcastQueueIDsWithQueryer(ctx, r, username)
+	if err != nil {
+		return nil, err
+	}
+	return hydratePodcastQueue(ctx, r, username, ids, updatedAt)
+}
+
+// SavePodcastQueue deduplicates, truncates, persists episodeIDs, and returns the hydrated queue atomically.
+func (s *Store) SavePodcastQueue(ctx context.Context, username string, episodeIDs []string) (*PodcastQueue, error) {
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := time.Now().Unix()
+	cleaned, err := upsertPodcastQueueTx(ctx, tx, username, episodeIDs, now)
+	if err != nil {
+		return nil, err
+	}
+	q, err := hydratePodcastQueue(ctx, tx, username, cleaned, now)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return q, nil
+}
+
+// EnqueuePodcastQueueItem validates episodeID exists and inserts it at the head ("next") or tail ("last") atomically.
 func (s *Store) EnqueuePodcastQueueItem(ctx context.Context, username, episodeID, position string) (*PodcastQueue, error) {
 	id := strings.TrimSpace(episodeID)
 	if id == "" {
 		return nil, sql.ErrNoRows
 	}
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	var exists string
-	if err := s.reader().QueryRowContext(ctx, `SELECT id FROM podcast_episodes WHERE id = ?`, id).Scan(&exists); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM podcast_episodes WHERE id = ?`, id).Scan(&exists); err != nil {
 		return nil, err
 	}
 
-	curIDs, _, err := s.loadRawPodcastQueueIDs(ctx, username)
+	curIDs, _, err := loadRawPodcastQueueIDsWithQueryer(ctx, tx, username)
 	if err != nil {
 		return nil, err
 	}
@@ -171,13 +203,32 @@ func (s *Store) EnqueuePodcastQueueItem(ctx context.Context, username, episodeID
 	} else {
 		filtered = append(filtered, id)
 	}
-	return s.SavePodcastQueue(ctx, username, filtered)
+
+	now := time.Now().Unix()
+	cleaned, err := upsertPodcastQueueTx(ctx, tx, username, filtered, now)
+	if err != nil {
+		return nil, err
+	}
+	q, err := hydratePodcastQueue(ctx, tx, username, cleaned, now)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return q, nil
 }
 
-// RemovePodcastQueueItem removes episodeID from the user's queue and returns the updated queue.
+// RemovePodcastQueueItem removes episodeID from the user's queue and returns the updated queue atomically.
 func (s *Store) RemovePodcastQueueItem(ctx context.Context, username, episodeID string) (*PodcastQueue, error) {
 	id := strings.TrimSpace(episodeID)
-	curIDs, _, err := s.loadRawPodcastQueueIDs(ctx, username)
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	curIDs, _, err := loadRawPodcastQueueIDsWithQueryer(ctx, tx, username)
 	if err != nil {
 		return nil, err
 	}
@@ -187,7 +238,20 @@ func (s *Store) RemovePodcastQueueItem(ctx context.Context, username, episodeID 
 			next = append(next, existing)
 		}
 	}
-	return s.SavePodcastQueue(ctx, username, next)
+
+	now := time.Now().Unix()
+	cleaned, err := upsertPodcastQueueTx(ctx, tx, username, next, now)
+	if err != nil {
+		return nil, err
+	}
+	q, err := hydratePodcastQueue(ctx, tx, username, cleaned, now)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return q, nil
 }
 
 // ClearPodcastQueue empties the user's podcast queue.

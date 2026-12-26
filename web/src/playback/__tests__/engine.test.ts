@@ -121,7 +121,7 @@ function makePodEp(id = 'pep-1', podcastId = 'pod-1'): PodcastEpisode {
   }
 }
 
-function makeFakeApi() {
+function makeFakeApi(initialQueue: PodcastEpisode[] = []) {
   const sampleProgress: PlaybackProgress = {
     username: 'alice',
     bookId: 'book-1',
@@ -173,7 +173,38 @@ function makeFakeApi() {
     })),
     syncPodcastProgressKeepalive: vi.fn(),
     latestPodcastEpisodes: vi.fn(async () => ({ items: [makePodEp('pep-1'), makePodEp('pep-2')], total: 2 })),
+    getPodcastQueue: vi.fn(async () => ({
+      username: 'alice',
+      items: [...queueItems],
+      updatedAt: queueUpdatedAt,
+    })),
+    savePodcastQueue: vi.fn(async (episodeIds: string[]) => {
+      queueItems = episodeIds.map((id) => knownPodEps.get(id)).filter((e): e is PodcastEpisode => Boolean(e))
+      queueUpdatedAt += 1
+      return { username: 'alice', items: [...queueItems], updatedAt: queueUpdatedAt }
+    }),
+    enqueuePodcastQueueItem: vi.fn(async (episodeId: string, position: 'next' | 'last' = 'last') => {
+      const target = knownPodEps.get(episodeId) ?? makePodEp(episodeId)
+      knownPodEps.set(episodeId, target)
+      const filtered = queueItems.filter((e) => e.id !== episodeId)
+      queueItems = position === 'next' ? [target, ...filtered] : [...filtered, target]
+      queueUpdatedAt += 1
+      return { username: 'alice', items: [...queueItems], updatedAt: queueUpdatedAt }
+    }),
+    removePodcastQueueItem: vi.fn(async (episodeId: string) => {
+      queueItems = queueItems.filter((e) => e.id !== episodeId)
+      queueUpdatedAt += 1
+      return { username: 'alice', items: [...queueItems], updatedAt: queueUpdatedAt }
+    }),
+    clearPodcastQueue: vi.fn(async () => {
+      queueItems = []
+      queueUpdatedAt += 1
+      return { username: 'alice', items: [], updatedAt: queueUpdatedAt }
+    }),
   }
+  let queueItems = [...initialQueue]
+  let queueUpdatedAt = 1
+  const knownPodEps = new Map<string, PodcastEpisode>(initialQueue.map((e) => [e.id, e]))
   return api
 }
 
@@ -354,7 +385,10 @@ describe('createPlaybackEngine', () => {
     const engine = createPlaybackEngine({ api, getDeviceId: () => 'web-1', clock: { now: () => 50000 } })
     const pep1 = makePodEp('pep-1', 'pod-1')
     const pep2 = makePodEp('pep-2', 'pod-1')
-    await engine.playPodcastEpisode(makePodcast('pod-1'), pep1, 30, [pep1, pep2], '待听队列')
+    await engine.playPodcastEpisode(makePodcast('pod-1'), pep1, 30, [pep1, pep2], {
+      kind: 'context',
+      label: '待听队列',
+    })
 
     await engine.setPodcastEpisodeFinished(pep1, true)
     const snap = engine.getSnapshot()
@@ -376,7 +410,10 @@ describe('createPlaybackEngine', () => {
     const engine = createPlaybackEngine({ api, getDeviceId: () => 'web-1', clock: { now: () => 50000 } })
     const pep1 = makePodEp('pep-1', 'pod-1')
     const pep2 = makePodEp('pep-2', 'pod-1')
-    await engine.playPodcastEpisode(makePodcast('pod-1'), pep2, 30, [pep1, pep2], '待听队列')
+    await engine.playPodcastEpisode(makePodcast('pod-1'), pep2, 30, [pep1, pep2], {
+      kind: 'context',
+      label: '待听队列',
+    })
 
     await engine.setPodcastEpisodeFinished(pep2, true)
     const snap = engine.getSnapshot()
@@ -395,7 +432,10 @@ describe('createPlaybackEngine', () => {
     const engine = createPlaybackEngine({ api, getDeviceId: () => 'web-1', clock: { now: () => 50000 } })
     const pep1 = makePodEp('pep-1', 'pod-1')
     const pep2 = makePodEp('pep-2', 'pod-1')
-    await engine.playPodcastEpisode(makePodcast('pod-1'), pep1, 30, [pep1, pep2], '待听队列')
+    await engine.playPodcastEpisode(makePodcast('pod-1'), pep1, 30, [pep1, pep2], {
+      kind: 'context',
+      label: '待听队列',
+    })
 
     await engine.setPodcastEpisodeFinished(pep2, true)
     const snap = engine.getSnapshot()
@@ -479,5 +519,138 @@ describe('createPlaybackEngine', () => {
     })
     const unmarkActive = engine.getSnapshot().active
     expect(unmarkActive?.kind === 'book' && unmarkActive.book.progress?.isFinished).toBe(false)
+  })
+
+  it('persists Up-Next queue mutations and rolls back moveItem failure', async () => {
+    const pep1 = makePodEp('pep-1', 'pod-1')
+    const pep2 = makePodEp('pep-2', 'pod-1')
+    const pep3 = makePodEp('pep-3', 'pod-1')
+    const api = makeFakeApi([pep1, pep2])
+    const engine = createPlaybackEngine({ api, getDeviceId: () => 'web-1' })
+
+    await engine.loadUpNextQueue()
+    expect(engine.getSnapshot().upNextQueue.items.map((e) => e.id)).toEqual(['pep-1', 'pep-2'])
+    expect(engine.getSnapshot().upNextQueue.loaded).toBe(true)
+
+    await engine.enqueueUpNextItem(pep3.id, 'next')
+    expect(engine.getSnapshot().upNextQueue.items.map((e) => e.id)).toEqual(['pep-3', 'pep-1', 'pep-2'])
+
+    await engine.moveUpNextItem('pep-1', 'up')
+    expect(engine.getSnapshot().upNextQueue.items.map((e) => e.id)).toEqual(['pep-1', 'pep-3', 'pep-2'])
+
+    // Simulate server failure on move -> reloads authoritative queue
+    vi.mocked(api.savePodcastQueue).mockRejectedValueOnce(new Error('network'))
+    await engine.moveUpNextItem('pep-2', 'up')
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(api.getPodcastQueue).toHaveBeenCalledTimes(2)
+    expect(engine.getSnapshot().upNextQueue.items.map((e) => e.id)).toEqual(['pep-1', 'pep-3', 'pep-2'])
+  })
+
+  it('syncs PlayerBar remove/clear to persisted backend ONLY when queueSource is up-next (split-brain regression)', async () => {
+    const pep1 = makePodEp('pep-1', 'pod-1')
+    const pep2 = makePodEp('pep-2', 'pod-1')
+    const ctxEp = makePodEp('ctx-1', 'pod-2')
+    const api = makeFakeApi([pep1, pep2])
+    const engine = createPlaybackEngine({ api, getDeviceId: () => 'web-1' })
+
+    await engine.loadUpNextQueue()
+
+    // Playing a temporary context queue must NOT mutate persisted Up-Next queue.
+    await engine.playPodcastEpisode(makePodcast('pod-2'), ctxEp, 0, [ctxEp, pep1], {
+      kind: 'context',
+      label: '搜索：测试',
+    })
+    await engine.removeFromPodcastQueue(ctxEp.id)
+    expect(api.removePodcastQueueItem).not.toHaveBeenCalled()
+    await engine.clearPodcastQueue()
+    expect(api.clearPodcastQueue).not.toHaveBeenCalled()
+    expect(engine.getSnapshot().upNextQueue.items.map((e) => e.id)).toEqual(['pep-1', 'pep-2'])
+
+    // Playing persisted Up-Next queue routes PlayerBar remove/clear directly to backend.
+    await engine.playFromUpNextQueue(pep1.id)
+    await engine.removeFromPodcastQueue(pep1.id)
+    expect(api.removePodcastQueueItem).toHaveBeenCalledWith('pep-1')
+    expect(engine.getSnapshot().upNextQueue.items.map((e) => e.id)).toEqual(['pep-2'])
+    const afterRemoveActive = engine.getSnapshot().active
+    expect(afterRemoveActive?.kind === 'podcast' && afterRemoveActive.currentEpisode.id).toBe('pep-2')
+
+    await engine.clearPodcastQueue()
+    expect(api.clearPodcastQueue).toHaveBeenCalledTimes(1)
+    expect(engine.getSnapshot().upNextQueue.items).toEqual([])
+    expect(engine.getSnapshot().active).toBeNull()
+  })
+
+  it('keeps Up-Next episodes in queue on onAudioEnded and setPodcastEpisodeFinished while advancing playback', async () => {
+    const pep1 = makePodEp('pep-1', 'pod-1')
+    const pep2 = makePodEp('pep-2', 'pod-1')
+    const pep3 = makePodEp('pep-3', 'pod-1')
+    const api = makeFakeApi([pep1, pep2, pep3])
+    const engine = createPlaybackEngine({ api, getDeviceId: () => 'web-1' })
+
+    await engine.loadUpNextQueue()
+    await engine.playFromUpNextQueue(pep1.id)
+
+    await engine.onAudioEnded()
+    let snap = engine.getSnapshot()
+    expect(snap.upNextQueue.items.map((e) => e.id)).toEqual(['pep-1', 'pep-2', 'pep-3'])
+    expect(snap.upNextQueue.items[0].progress?.isFinished).toBe(true)
+    expect(snap.active?.kind === 'podcast' && snap.active.currentEpisode.id).toBe('pep-2')
+    expect(snap.active?.kind === 'podcast' && snap.active.episodes.map((e) => e.id)).toEqual([
+      'pep-1',
+      'pep-2',
+      'pep-3',
+    ])
+
+    await engine.setPodcastEpisodeFinished(pep2, true)
+    snap = engine.getSnapshot()
+    expect(snap.upNextQueue.items.map((e) => e.id)).toEqual(['pep-1', 'pep-2', 'pep-3'])
+    expect(snap.upNextQueue.items[1].progress?.isFinished).toBe(true)
+    expect(snap.active?.kind === 'podcast' && snap.active.currentEpisode.id).toBe('pep-3')
+
+    // Clearing finished removes pep-1 and pep-2, keeping active pep-3 playing.
+    await engine.removeFinishedFromUpNextQueue()
+    snap = engine.getSnapshot()
+    expect(snap.upNextQueue.items.map((e) => e.id)).toEqual(['pep-3'])
+    expect(snap.active?.kind === 'podcast' && snap.active.episodes.map((e) => e.id)).toEqual(['pep-3'])
+  })
+
+  it('drops stale in-flight loadUpNextQueue response after reset and updates queue on remote SSE event', async () => {
+    let resolveQueue!: (v: { username: string; items: PodcastEpisode[]; updatedAt: number }) => void
+    const api = makeFakeApi()
+    api.getPodcastQueue = vi.fn(
+      () =>
+        new Promise<{ username: string; items: PodcastEpisode[]; updatedAt: number }>((resolve) => {
+          resolveQueue = resolve
+        }),
+    )
+    const engine = createPlaybackEngine({ api, getDeviceId: () => 'web-1' })
+
+    const p = engine.loadUpNextQueue(true)
+    engine.reset()
+    resolveQueue({ username: 'alice', items: [makePodEp('stale-1')], updatedAt: 99 })
+    await p
+    expect(engine.getSnapshot().upNextQueue.items).toEqual([])
+    expect(engine.getSnapshot().upNextQueue.loaded).toBe(false)
+
+    // Now test SSE remote progress update on loaded queue item.
+    const ep = makePodEp('pep-sse', 'pod-1')
+    api.getPodcastQueue = vi.fn(async () => ({ username: 'alice', items: [ep], updatedAt: 10 }))
+    await engine.loadUpNextQueue(true)
+    engine.applyRemoteProgressEvent({
+      mediaType: 'podcast',
+      podcastId: 'pod-1',
+      episodeId: 'pep-sse',
+      positionSec: 250,
+      durationSec: 300,
+      progressRatio: 0.83,
+      isFinished: true,
+      lastPlayedAt: 500,
+      updatedAt: 500,
+      updatedAtMs: 500000,
+      deviceId: 'ios-1',
+    })
+    expect(engine.getSnapshot().upNextQueue.items[0].progress?.isFinished).toBe(true)
+    expect(engine.getSnapshot().upNextQueue.items[0].progress?.positionSec).toBe(250)
   })
 })

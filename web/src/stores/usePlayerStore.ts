@@ -2,9 +2,11 @@ import { create } from 'zustand'
 import type { Book, Episode, PlaybackProgress, Podcast, PodcastEpisode, PodcastProgress } from '../api/client'
 import {
   playbackEngine,
+  podcastQueueLabel,
   type PlaybackSnapshot,
   type PlaybackSpeed,
   type PlayerMode,
+  type PodcastQueueSource,
   type ProgressSyncEvent,
   type SyncConflictNotice,
   type SyncInvalidation,
@@ -73,7 +75,7 @@ export interface PlayerState extends PlayerProjectedFields {
     episode: PodcastEpisode,
     startSec?: number,
     cachedEpisodes?: PodcastEpisode[],
-    queueTitle?: string,
+    queueSource?: PodcastQueueSource,
   ) => Promise<void>
   playPodcastEpisodeWithAllUnplayed: (
     episode: PodcastEpisode,
@@ -82,8 +84,7 @@ export interface PlayerState extends PlayerProjectedFields {
   ) => Promise<void>
   playFromPodcastQueue: (episodeId: string) => Promise<void>
   removeFromPodcastQueue: (episodeId: string) => Promise<void>
-  clearPodcastQueue: () => void
-  syncPodcastQueueEpisodes: (episodes: PodcastEpisode[], matchTitle: string) => void
+  clearPodcastQueue: () => Promise<void>
   togglePlay: () => Promise<void>
   setPlaying: (playing: boolean) => void
   setCurrentTime: (sec: number) => void
@@ -118,7 +119,7 @@ function projectSnapshotToState(snap: PlaybackSnapshot): PlayerProjectedFields {
       currentEpisode: null,
       podcast: active.podcast,
       podcastEpisodes: active.episodes,
-      podcastQueueTitle: active.queueTitle,
+      podcastQueueTitle: podcastQueueLabel(active.queueSource, active.podcast.title),
       podcastQueueLoading: active.queueLoading,
       currentPodcastEpisode: active.currentEpisode,
       playing: snap.playing,
@@ -198,7 +199,6 @@ export const usePlayerStore = create<PlayerState>((set) => ({
   playFromPodcastQueue: playbackEngine.playFromPodcastQueue,
   removeFromPodcastQueue: playbackEngine.removeFromPodcastQueue,
   clearPodcastQueue: playbackEngine.clearPodcastQueue,
-  syncPodcastQueueEpisodes: playbackEngine.syncPodcastQueueEpisodes,
   togglePlay: playbackEngine.togglePlay,
   setPlaying: playbackEngine.setPlaying,
   setCurrentTime: playbackEngine.setCurrentTime,

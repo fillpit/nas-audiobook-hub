@@ -265,7 +265,7 @@ export function PodcastInboxPage({
                           void playPodcastEpisodeWithAllUnplayed(ep, episodes, '最新未听单集')
                         } else {
                           const label = filter === 'downloaded' ? '最新已归档单集' : '全部最新单集'
-                          void playPodcastEpisode(null, ep, undefined, episodes, label)
+                          void playPodcastEpisode(null, ep, undefined, episodes, { kind: 'context', label })
                         }
                       }}
                       className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-sh-accent px-3 py-1.5 font-semibold text-sh-on-accent hover:bg-sh-accent-hover"

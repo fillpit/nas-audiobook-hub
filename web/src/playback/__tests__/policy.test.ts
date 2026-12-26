@@ -127,6 +127,7 @@ const pep2: PodcastEpisode = { ...pep1, id: 'pep-2', guid: 'g2', title: '单集 
 function bookSnapshot(overrides: Partial<PlaybackSnapshot> = {}): PlaybackSnapshot {
   return {
     active: { kind: 'book', book: sampleBook, episodes: [ep1, ep2], currentEpisode: ep1 },
+    upNextQueue: { items: [], loaded: false, loading: false, updatedAt: 0 },
     playing: true,
     currentTime: 20,
     duration: 300,
@@ -148,9 +149,10 @@ function podcastSnapshot(overrides: Partial<PlaybackSnapshot> = {}): PlaybackSna
       podcast: samplePod,
       episodes: [pep1, pep2],
       currentEpisode: pep1,
-      queueTitle: '订阅队列',
+      queueSource: { kind: 'context', label: '订阅队列' },
       queueLoading: false,
     },
+    upNextQueue: { items: [], loaded: false, loading: false, updatedAt: 0 },
     playing: true,
     currentTime: 20,
     duration: 300,
@@ -227,7 +229,7 @@ describe('evaluateTimeUpdate', () => {
       podcast: samplePod, // skipOutroSec = 15
       episodes: [pep1],
       currentEpisode: pep1,
-      queueTitle: 'q',
+      queueSource: { kind: 'context' as const, label: 'q' },
       queueLoading: false,
     }
     const decision = evaluateTimeUpdate({
@@ -468,6 +470,58 @@ describe('shouldFlushKeepalive & derivePlayerBarView', () => {
       maxDur: 300,
       epTitle: '单集 1',
       queueLabel: '订阅队列',
+    })
+
+    const upNextView = derivePlayerBarView(
+      podcastSnapshot({
+        active: {
+          kind: 'podcast',
+          podcast: samplePod,
+          episodes: [pep1, pep2],
+          currentEpisode: pep1,
+          queueSource: { kind: 'up-next' },
+          queueLoading: false,
+        },
+      }),
+    )
+    expect(upNextView?.queueLabel).toBe('待播队列')
+  })
+
+  it('updates upNextQueue item progress on remote podcast event even when inactive or playing a book', () => {
+    const evt: ProgressSyncEvent = {
+      mediaType: 'podcast',
+      podcastId: 'pod-1',
+      episodeId: 'pep-2',
+      positionSec: 300,
+      durationSec: 300,
+      progressRatio: 1,
+      isFinished: true,
+      lastPlayedAt: 500,
+      updatedAt: 500,
+      updatedAtMs: 500000,
+      deviceId: 'ios-1',
+    }
+
+    const inactiveSnap = bookSnapshot({
+      active: null,
+      upNextQueue: { items: [pep1, pep2], loaded: true, loading: false, updatedAt: 10 },
+    })
+    const nextInactive = reconcileRemoteProgressEvent(inactiveSnap, evt, 'web-me')
+    expect(nextInactive.upNextQueue.items[0].progress).toBeUndefined()
+    expect(nextInactive.upNextQueue.items[1].progress?.isFinished).toBe(true)
+    expect(nextInactive.upNextQueue.items[1].progress?.positionSec).toBe(300)
+
+    const bookSnap = bookSnapshot({
+      upNextQueue: { items: [pep1, pep2], loaded: true, loading: false, updatedAt: 10 },
+    })
+    const nextBook = reconcileRemoteProgressEvent(bookSnap, evt, 'web-me')
+    expect(nextBook.active?.kind).toBe('book')
+    expect(nextBook.upNextQueue.items[1].progress?.isFinished).toBe(true)
+    expect(nextBook.lastSyncInvalidation).toEqual({
+      seq: 1,
+      scope: 'podcast',
+      podcastId: 'pod-1',
+      episodeId: 'pep-2',
     })
   })
 })

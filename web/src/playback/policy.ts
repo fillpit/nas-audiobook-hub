@@ -4,11 +4,14 @@ import type {
   PlaybackSnapshot,
   PlaybackSpeed,
   PlayerBarView,
+  PodcastQueueSource,
   ProgressSyncEvent,
   SyncInvalidation,
   SyncInvalidationScope,
   SyncInvalidationTarget,
 } from './types'
+
+export const PODCAST_UP_NEXT_TITLE = '待播队列'
 
 export const PLAYBACK_SPEEDS: PlaybackSpeed[] = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.5]
 export const PERIODIC_SYNC_INTERVAL_MS = 10000
@@ -38,6 +41,27 @@ export function dedupePodcastEpisodes(items: PodcastEpisode[], ensureEpisode?: P
     out.unshift(ensureEpisode)
   }
   return out
+}
+
+export function podcastQueueLabel(source: PodcastQueueSource, fallbackTitle?: string): string {
+  if (source.kind === 'up-next') {
+    return PODCAST_UP_NEXT_TITLE
+  }
+  return source.label || fallbackTitle || '播客列表'
+}
+
+export function patchPodcastEpisodeProgress(
+  items: PodcastEpisode[],
+  episodeId: string,
+  progress: PodcastProgress,
+): PodcastEpisode[] {
+  let changed = false
+  const next = items.map((ep) => {
+    if (ep.id !== episodeId) return ep
+    changed = true
+    return { ...ep, progress }
+  })
+  return changed ? next : items
 }
 
 export function buildFallbackPodcast(episode: PodcastEpisode): Podcast {
@@ -260,39 +284,76 @@ export function reconcileRemoteProgressEvent(
       ? { scope: 'podcast', podcastId: evt.podcastId, episodeId: evt.episodeId }
       : { scope: 'book', bookId: evt.bookId, episodeId: evt.episodeId }
   const invPatch = nextSyncInvalidation(snapshot.progressSyncVersion, target)
-  if (evt.mediaType === 'book_chapters' || !snapshot.active) {
+  if (evt.mediaType === 'book_chapters') {
     return { ...snapshot, ...invPatch }
   }
 
   if (evt.mediaType === 'podcast') {
-    if (snapshot.active.kind !== 'podcast' || snapshot.active.currentEpisode.id !== evt.episodeId) {
-      return { ...snapshot, ...invPatch }
-    }
-    const curEp = snapshot.active.currentEpisode
+    const epId = evt.episodeId
     const remotePos = evt.positionSec ?? 0
-    const updatedProgress: PodcastProgress = {
-      username: curEp.progress?.username || '',
-      podcastId: evt.podcastId || curEp.podcastId,
-      episodeId: evt.episodeId || curEp.id,
+    const existingUpNext = epId ? snapshot.upNextQueue.items.find((ep) => ep.id === epId) : undefined
+    const existingActivePod = snapshot.active?.kind === 'podcast' ? snapshot.active : null
+    const existingActiveEp = epId ? existingActivePod?.episodes.find((ep) => ep.id === epId) : undefined
+    const isCurrentPodcastEp = Boolean(existingActivePod && existingActivePod.currentEpisode.id === epId)
+    const refEp = isCurrentPodcastEp
+      ? existingActivePod!.currentEpisode
+      : existingActiveEp ?? existingUpNext
+
+    const makeRemotePodcastProgress = (base?: PodcastEpisode): PodcastProgress => ({
+      username: base?.progress?.username || '',
+      podcastId: evt.podcastId || base?.podcastId || '',
+      episodeId: epId || base?.id || '',
       positionSec: remotePos,
-      durationSec: evt.durationSec ?? curEp.duration ?? 0,
+      durationSec: evt.durationSec ?? base?.duration ?? 0,
       progressRatio: evt.progressRatio,
-      playbackSpeed: curEp.progress?.playbackSpeed ?? snapshot.speed,
+      playbackSpeed: base?.progress?.playbackSpeed ?? snapshot.speed,
       isFinished: evt.isFinished,
       lastPlayedAt: evt.lastPlayedAt,
       updatedAt: evt.updatedAt,
       updatedAtMs: evt.updatedAtMs,
       deviceId: evt.deviceId,
+    })
+
+    const nextUpNextItems = epId
+      ? patchPodcastEpisodeProgress(snapshot.upNextQueue.items, epId, makeRemotePodcastProgress(existingUpNext ?? refEp))
+      : snapshot.upNextQueue.items
+    const nextUpNextQueue =
+      nextUpNextItems !== snapshot.upNextQueue.items
+        ? { ...snapshot.upNextQueue, items: nextUpNextItems }
+        : snapshot.upNextQueue
+
+    if (!existingActivePod || !isCurrentPodcastEp) {
+      const nextActive =
+        existingActivePod && epId
+          ? (() => {
+              const nextEps = patchPodcastEpisodeProgress(
+                existingActivePod.episodes,
+                epId,
+                makeRemotePodcastProgress(existingActiveEp ?? refEp),
+              )
+              return nextEps !== existingActivePod.episodes
+                ? { ...existingActivePod, episodes: nextEps }
+                : existingActivePod
+            })()
+          : snapshot.active
+      return {
+        ...snapshot,
+        ...invPatch,
+        active: nextActive,
+        upNextQueue: nextUpNextQueue,
+      }
     }
+
+    const curEp = existingActivePod.currentEpisode
+    const updatedProgress = makeRemotePodcastProgress(curEp)
     const updatedEp: PodcastEpisode = { ...curEp, progress: updatedProgress }
-    const updatedQueue = snapshot.active.episodes.map((ep) =>
-      ep.id === updatedEp.id ? { ...ep, progress: updatedProgress } : ep,
-    )
+    const updatedQueue = patchPodcastEpisodeProgress(existingActivePod.episodes, updatedEp.id, updatedProgress)
     const base: PlaybackSnapshot = {
       ...snapshot,
       ...invPatch,
+      upNextQueue: nextUpNextQueue,
       active: {
-        ...snapshot.active,
+        ...existingActivePod,
         currentEpisode: updatedEp,
         episodes: updatedQueue,
       },
@@ -328,7 +389,7 @@ export function reconcileRemoteProgressEvent(
   }
 
   // Book event
-  if (snapshot.active.kind !== 'book' || snapshot.active.book.id !== evt.bookId) {
+  if (!snapshot.active || snapshot.active.kind !== 'book' || snapshot.active.book.id !== evt.bookId) {
     return { ...snapshot, ...invPatch }
   }
 
@@ -499,7 +560,7 @@ export function derivePlayerBarView(snapshot: PlaybackSnapshot): PlayerBarView |
       maxDur,
       epTitle: active.currentEpisode.title,
       pubDateLabel,
-      queueLabel: active.queueTitle || active.podcast.title || '播客列表',
+      queueLabel: podcastQueueLabel(active.queueSource, active.podcast.title),
     }
   }
 

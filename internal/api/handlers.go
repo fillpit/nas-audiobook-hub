@@ -46,6 +46,14 @@ func (s *Server) requireAuth(w http.ResponseWriter) bool {
 	return true
 }
 
+func (s *Server) requireLib(w http.ResponseWriter) bool {
+	if s.Lib == nil {
+		httpx.WriteError(w, http.StatusServiceUnavailable, "书库模块未配置")
+		return false
+	}
+	return true
+}
+
 func (s *Server) requireMedia(w http.ResponseWriter) bool {
 	if s.Media == nil {
 		httpx.WriteError(w, http.StatusServiceUnavailable, "媒体模块未配置")
@@ -647,6 +655,9 @@ func (s *Server) handleProgressEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdatePlaybackPrefs(w http.ResponseWriter, r *http.Request) {
+	if !s.requireLib(w) {
+		return
+	}
 	id := chi.URLParam(r, "id")
 	var req struct {
 		SkipIntroSec int `json:"skipIntroSec"`
@@ -656,13 +667,13 @@ func (s *Server) handleUpdatePlaybackPrefs(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
 		return
 	}
-	if err := s.DB.UpdateBookPlaybackPrefs(r.Context(), id, req.SkipIntroSec, req.SkipOutroSec); err != nil {
+	if _, err := s.Lib.UpdateBookPlaybackPrefs(r.Context(), id, req.SkipIntroSec, req.SkipOutroSec); err != nil {
+		if errors.Is(err, library.ErrBookNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+			return
+		}
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
-	}
-	if book, err := s.DB.GetBookByID(r.Context(), id); err == nil && book != nil {
-		bookDir := filepath.Join(s.Cfg.BookDir, filepath.FromSlash(book.RelDir))
-		_ = library.WriteBookMetadata(bookDir, *book)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -717,78 +728,36 @@ func (s *Server) handleDeleteBookmark(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateBookMetadata(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	book, err := s.DB.GetBookByID(r.Context(), id)
-	if err != nil || book == nil {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "书籍不存在"})
+	if !s.requireLib(w) {
 		return
 	}
-	var req struct {
-		Title        string `json:"title"`
-		Subtitle     string `json:"subtitle"`
-		Author       string `json:"author"`
-		Narrator     string `json:"narrator"`
-		Series       string `json:"series"`
-		SeriesSeq    string `json:"seriesSeq"`
-		Year         int    `json:"year"`
-		Genre        string `json:"genre"`
-		Description  string `json:"description"`
-		SkipIntroSec *int   `json:"skipIntroSec"`
-		SkipOutroSec *int   `json:"skipOutroSec"`
-		RenameDir    bool   `json:"renameDir"`
-	}
+	id := chi.URLParam(r, "id")
+	var req library.BookMetadataUpdate
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
 		return
 	}
-	if strings.TrimSpace(req.Title) != "" {
-		book.Title = strings.TrimSpace(req.Title)
-	}
-	book.Subtitle = strings.TrimSpace(req.Subtitle)
-	book.Author = strings.TrimSpace(req.Author)
-	if book.Author == "" {
-		book.Author = "未知作者"
-	}
-	book.Narrator = strings.TrimSpace(req.Narrator)
-	book.Series = strings.TrimSpace(req.Series)
-	book.SeriesSeq = strings.TrimSpace(req.SeriesSeq)
-	book.Year = req.Year
-	book.Genre = strings.TrimSpace(req.Genre)
-	book.Description = strings.TrimSpace(req.Description)
-	if req.SkipIntroSec != nil && *req.SkipIntroSec >= 0 {
-		book.SkipIntroSec = *req.SkipIntroSec
-	}
-	if req.SkipOutroSec != nil && *req.SkipOutroSec >= 0 {
-		book.SkipOutroSec = *req.SkipOutroSec
-	}
-	book.ScrapeStatus = "manual"
-	if book.ScrapeSource == "" {
-		book.ScrapeSource = "manual"
-	}
-
-	bookDir := filepath.Join(s.Cfg.BookDir, filepath.FromSlash(book.RelDir))
-	if err := library.WriteBookMetadata(bookDir, *book); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-	if err := s.DB.UpdateBookMetadata(r.Context(), *book); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-	if req.RenameDir {
-		relocated, relErr := s.Lib.RelocateBookDir(r.Context(), id)
-		if relErr != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": relErr.Error()})
+	updated, err := s.Lib.UpdateBookMetadata(r.Context(), id, req)
+	if err != nil {
+		if errors.Is(err, library.ErrBookNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"book": relocated})
+		var relErr *library.RelocateError
+		if errors.As(err, &relErr) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	updated, _ := s.DB.GetBookByID(r.Context(), id)
 	writeJSON(w, http.StatusOK, map[string]any{"book": updated})
 }
 
 func (s *Server) handleUploadBookCover(w http.ResponseWriter, r *http.Request) {
+	if !s.requireLib(w) {
+		return
+	}
 	id := chi.URLParam(r, "id")
 	if err := r.ParseMultipartForm(10 << 20); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "封面文件不能超过 10MB"})
@@ -810,6 +779,10 @@ func (s *Server) handleUploadBookCover(w http.ResponseWriter, r *http.Request) {
 	}
 	book, err := s.Lib.UpdateBookCover(r.Context(), id, data)
 	if err != nil {
+		if errors.Is(err, library.ErrBookNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
@@ -817,6 +790,9 @@ func (s *Server) handleUploadBookCover(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleApplyBookScrape(w http.ResponseWriter, r *http.Request) {
+	if !s.requireLib(w) {
+		return
+	}
 	id := chi.URLParam(r, "id")
 	var req struct {
 		scraper.BookCandidate
@@ -828,6 +804,10 @@ func (s *Server) handleApplyBookScrape(w http.ResponseWriter, r *http.Request) {
 	}
 	book, err := s.Lib.ApplyBookScrape(r.Context(), id, req.BookCandidate, s.Scraper, req.RenameDir)
 	if err != nil {
+		if errors.Is(err, library.ErrBookNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}

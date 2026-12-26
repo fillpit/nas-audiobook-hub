@@ -15,6 +15,7 @@ import (
 	"nas-audiobook-hub/internal/config"
 	"nas-audiobook-hub/internal/crypto"
 	"nas-audiobook-hub/internal/db"
+	"nas-audiobook-hub/internal/library"
 	"nas-audiobook-hub/internal/media"
 	"nas-audiobook-hub/internal/playback"
 )
@@ -767,5 +768,89 @@ func TestListeningStatsAndPodcastQueueAPIs(t *testing.T) {
 	_ = json.Unmarshal(clrRec.Body.Bytes(), &qResp)
 	if len(qResp.Items) != 0 {
 		t.Fatalf("expected empty queue after clear: %+v", qResp)
+	}
+}
+
+func TestBookMetadataAndPlaybackPrefsHandlers(t *testing.T) {
+	srv, store, h := newTestAPIServer(t)
+	srv.Media = media.NewManager(srv.Cfg)
+	srv.Lib = &library.Manager{Cfg: srv.Cfg, Store: store, Media: srv.Media}
+	ctx := context.Background()
+
+	_, adminTok := loginAPI(t, h, "admin", "admin123")
+	relDir := "演播甲/测试书"
+	bookDir := filepath.Join(srv.Cfg.BookDir, filepath.FromSlash(relDir))
+	if err := os.MkdirAll(bookDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(bookDir, "01.mp3"), []byte("a"), 0o644); err != nil {
+		t.Fatalf("write audio: %v", err)
+	}
+	if err := store.UpsertBookWithEpisodes(ctx, db.Book{
+		ID: "bk-api-meta", Title: "测试书", Author: "作者甲", Narrator: "演播甲",
+		RelDir: relDir, Status: "active", EpisodeCount: 1, TotalDuration: 120,
+	}, []db.Episode{
+		{ID: "ep-api-meta", BookID: "bk-api-meta", IndexNum: 1, Title: "01", FileName: "01.mp3", RelPath: relDir + "/01.mp3", Duration: 120},
+	}); err != nil {
+		t.Fatalf("UpsertBookWithEpisodes: %v", err)
+	}
+
+	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(method, path, bytes.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer "+adminTok)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. 404 for missing book
+	if rec := doReq(http.MethodPut, "/books/missing/metadata", map[string]any{"title": "X"}); rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing metadata book, got %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPut, "/books/missing/playback-prefs", map[string]any{"skipIntroSec": 10}); rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing playback-prefs book, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. 200 update metadata + verify metadata.json
+	rec := doReq(http.MethodPut, "/books/bk-api-meta/metadata", map[string]any{
+		"title":        "新标题",
+		"author":       "新作者",
+		"narrator":     "演播甲",
+		"skipIntroSec": 12,
+		"skipOutroSec": 18,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT metadata expected 200, got %d %s", rec.Code, rec.Body.String())
+	}
+	meta, err := library.ReadBookMetadata(bookDir)
+	if err != nil || meta.Title != "新标题" || meta.StoryHub == nil || meta.StoryHub.SkipIntroSec != 12 {
+		t.Fatalf("expected synced metadata.json, got meta=%+v err=%v", meta, err)
+	}
+
+	// 3. 200 update playback-prefs
+	if rec := doReq(http.MethodPut, "/books/bk-api-meta/playback-prefs", map[string]any{
+		"skipIntroSec": -3,
+		"skipOutroSec": 25,
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("PUT playback-prefs expected 200, got %d %s", rec.Code, rec.Body.String())
+	}
+	meta2, err := library.ReadBookMetadata(bookDir)
+	if err != nil || meta2.StoryHub == nil || meta2.StoryHub.SkipIntroSec != 0 || meta2.StoryHub.SkipOutroSec != 25 {
+		t.Fatalf("expected synced prefs in metadata.json, got meta=%+v err=%v", meta2, err)
+	}
+
+	// 4. 400 when renameDir fails due to missing folder on disk
+	if err := os.RemoveAll(bookDir); err != nil {
+		t.Fatalf("RemoveAll: %v", err)
+	}
+	if rec := doReq(http.MethodPut, "/books/bk-api-meta/metadata", map[string]any{
+		"title":     "缺失目录",
+		"author":    "新作者",
+		"narrator":  "演播乙",
+		"renameDir": true,
+	}); rec.Code != http.StatusInternalServerError && rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected error status when book dir missing, got %d %s", rec.Code, rec.Body.String())
 	}
 }

@@ -108,7 +108,10 @@ export function SearchPage({
       void togglePlay()
       return
     }
-    void playPodcastEpisode(null, ep, undefined, data?.podcastEpisodes || [ep], `搜索：${trimmedQuery}`)
+    void playPodcastEpisode(null, ep, undefined, data?.podcastEpisodes || [ep], {
+      kind: 'context',
+      label: `搜索：${trimmedQuery}`,
+    })
   }
 
   return (
