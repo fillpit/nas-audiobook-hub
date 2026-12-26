@@ -30,7 +30,7 @@ const (
 
 type Server struct {
 	Cfg      config.Config
-	DB       Store
+	DB       *db.Store
 	Auth     *auth.Authenticator
 	Media    *media.Manager
 	Podcast  *podcast.Manager

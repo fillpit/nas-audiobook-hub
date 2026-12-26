@@ -26,7 +26,7 @@ import (
 
 type Server struct {
 	Cfg      config.Config
-	DB       Store
+	DB       *db.Store
 	Auth     *auth.Authenticator
 	Lib      *library.Manager
 	Scraper  *scraper.Coordinator

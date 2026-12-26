@@ -146,7 +146,7 @@ type DownloadStatusSnapshot struct {
 
 type Manager struct {
 	Cfg     config.Config
-	Store   Store
+	Store   *db.Store
 	Media   *media.Manager
 	BaseCtx context.Context
 
@@ -168,7 +168,7 @@ type Manager struct {
 	workerCount int
 }
 
-func NewManager(cfg config.Config, store Store, mm *media.Manager, baseCtx context.Context, opts ...Option) *Manager {
+func NewManager(cfg config.Config, store *db.Store, mm *media.Manager, baseCtx context.Context, opts ...Option) *Manager {
 	if baseCtx == nil {
 		baseCtx = context.Background()
 	}

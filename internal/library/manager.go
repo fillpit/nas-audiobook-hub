@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"nas-audiobook-hub/internal/config"
+	"nas-audiobook-hub/internal/db"
 	"nas-audiobook-hub/internal/media"
 )
 
@@ -22,7 +23,7 @@ func (e *RelocateError) Unwrap() error { return e.Err }
 
 type Manager struct {
 	Cfg     config.Config
-	Store   Store
+	Store   *db.Store
 	Media   *media.Manager
 	BaseCtx context.Context
 
