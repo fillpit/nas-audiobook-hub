@@ -129,42 +129,49 @@ func (s *Store) GetRuntimeSettings(ctx context.Context) (config.RuntimeSettings,
 	return res, nil
 }
 
-func (s *Store) SaveRuntimeSettings(ctx context.Context, st config.RuntimeSettings) error {
-	refreshMin := maxInt(10, st.PodcastRefreshIntervalMin)
-	conc := st.PodcastMaxConcurrentDownloads
-	if conc < 1 {
-		conc = 1
-	} else if conc > 5 {
-		conc = 5
+// OnRuntimeSettingsChange registers a callback invoked after SaveRuntimeSettings commits.
+// Callbacks run without holding internal locks and receive a cloned RuntimeSettings value.
+func (s *Store) OnRuntimeSettingsChange(fn func(config.RuntimeSettings)) {
+	if fn == nil {
+		return
 	}
+	s.cacheMu.Lock()
+	s.rtChangeHooks = append(s.rtChangeHooks, fn)
+	s.cacheMu.Unlock()
+}
+
+func (s *Store) SaveRuntimeSettings(ctx context.Context, st config.RuntimeSettings) error {
+	hadDownloadDirs := st.DownloadDirs != nil
+	hadTransferMode := strings.TrimSpace(st.TransferMode) != ""
+	hadScraperSources := st.ScraperSources != nil
+	st = st.Normalize()
+
 	pairs := map[string]string{
 		"auto_scrape_enabled":              fmt.Sprintf("%v", st.AutoScrapeEnabled),
-		"auto_scrape_interval_sec":         fmt.Sprintf("%d", maxInt(5, st.AutoScrapeIntervalSec)),
-		"dir_settle_sec":                   fmt.Sprintf("%d", maxInt(0, st.DirSettleSec)),
-		"trash_retention_days":             fmt.Sprintf("%d", maxInt(0, st.TrashRetentionDays)),
+		"auto_scrape_interval_sec":         fmt.Sprintf("%d", st.AutoScrapeIntervalSec),
+		"dir_settle_sec":                   fmt.Sprintf("%d", st.DirSettleSec),
+		"trash_retention_days":             fmt.Sprintf("%d", st.TrashRetentionDays),
 		"abs_compat_enabled":               fmt.Sprintf("%v", st.AbsCompatEnabled),
 		"public_login_users_enabled":       fmt.Sprintf("%v", st.PublicLoginUsersEnabled),
 		"pause_unmatched_scrape":           fmt.Sprintf("%v", st.PauseUnmatchedScrape),
 		"podcast_auto_refresh_enabled":     fmt.Sprintf("%v", st.PodcastAutoRefreshEnabled),
-		"podcast_refresh_interval_min":     fmt.Sprintf("%d", refreshMin),
+		"podcast_refresh_interval_min":     fmt.Sprintf("%d", st.PodcastRefreshIntervalMin),
 		"podcast_auto_download":            fmt.Sprintf("%v", st.PodcastAutoDownload),
-		"podcast_max_concurrent_downloads": fmt.Sprintf("%d", conc),
-		"podcast_proxy_url":                strings.TrimSpace(st.PodcastProxyURL),
+		"podcast_max_concurrent_downloads": fmt.Sprintf("%d", st.PodcastMaxConcurrentDownloads),
+		"podcast_proxy_url":                st.PodcastProxyURL,
 	}
-	if st.DownloadDirs != nil {
+	if hadDownloadDirs {
 		b, err := json.Marshal(st.DownloadDirs)
 		if err != nil {
 			return err
 		}
 		pairs["download_dirs"] = string(b)
 	}
-	if st.TransferMode != "" {
-		if mode, ok := config.NormalizeTransferMode(st.TransferMode); ok {
-			pairs["transfer_mode"] = mode
-		}
+	if hadTransferMode {
+		pairs["transfer_mode"] = st.TransferMode
 	}
-	if st.ScraperSources != nil {
-		b, err := json.Marshal(config.NormalizeScraperSources(st.ScraperSources))
+	if hadScraperSources {
+		b, err := json.Marshal(st.ScraperSources)
 		if err != nil {
 			return err
 		}
@@ -192,7 +199,15 @@ func (s *Store) SaveRuntimeSettings(ctx context.Context, st config.RuntimeSettin
 	}
 	s.cacheMu.Lock()
 	s.rtSettings = nil
+	hooks := append([]func(config.RuntimeSettings){}, s.rtChangeHooks...)
 	s.cacheMu.Unlock()
+	if len(hooks) > 0 {
+		if latest, lErr := s.GetRuntimeSettings(ctx); lErr == nil {
+			for _, fn := range hooks {
+				fn(cloneRuntimeSettings(latest))
+			}
+		}
+	}
 	return nil
 }
 

@@ -34,19 +34,6 @@ type Capabilities struct {
 	LLMModel      string `json:"llmModel"`
 }
 
-type TestOverride struct {
-	UseProxy       *bool
-	ASRProvider    *string
-	ASRBaseURL     *string
-	ASRAPIKey      *string
-	ClearASRAPIKey bool
-	ASRModel       *string
-	LLMBaseURL     *string
-	LLMAPIKey      *string
-	ClearLLMAPIKey bool
-	LLMModel       *string
-}
-
 type TestResult struct {
 	OK        bool   `json:"ok"`
 	Message   string `json:"message"`
@@ -620,53 +607,18 @@ func (m *Manager) executeSummarizeJob(ctx context.Context, episodeID string) {
 	}
 }
 
-func (m *Manager) TestConnection(ctx context.Context, target string, override *TestOverride) TestResult {
+func (m *Manager) TestConnection(ctx context.Context, target string, override *config.AISettingsPatch) TestResult {
 	started := time.Now()
 	st, err := m.Store.GetAISettings(ctx)
 	if err != nil {
 		return TestResult{OK: false, Message: err.Error(), LatencyMs: time.Since(started).Milliseconds()}
 	}
 	if override != nil {
-		if override.UseProxy != nil {
-			st.UseProxy = *override.UseProxy
+		merged, pErr := config.ApplyAISettingsPatch(st, *override)
+		if pErr != nil {
+			return TestResult{OK: false, Message: pErr.Error(), LatencyMs: time.Since(started).Milliseconds()}
 		}
-		if override.ASRProvider != nil {
-			st.ASRProvider = config.NormalizeASRProvider(*override.ASRProvider)
-		}
-		if override.ASRBaseURL != nil {
-			v, vErr := config.ValidateHTTPBaseURL(*override.ASRBaseURL)
-			if vErr != nil {
-				return TestResult{OK: false, Message: vErr.Error(), LatencyMs: time.Since(started).Milliseconds()}
-			}
-			st.ASRBaseURL = v
-		}
-		if override.ClearASRAPIKey {
-			st.ASRAPIKey = ""
-		} else if override.ASRAPIKey != nil && strings.TrimSpace(*override.ASRAPIKey) != "" {
-			st.ASRAPIKey = strings.TrimSpace(*override.ASRAPIKey)
-		}
-		if override.ASRModel != nil && strings.TrimSpace(*override.ASRModel) != "" {
-			st.ASRModel = strings.TrimSpace(*override.ASRModel)
-		}
-		if override.LLMBaseURL != nil {
-			v, vErr := config.ValidateHTTPBaseURL(*override.LLMBaseURL)
-			if vErr != nil {
-				return TestResult{OK: false, Message: vErr.Error(), LatencyMs: time.Since(started).Milliseconds()}
-			}
-			if v != "" {
-				st.LLMBaseURL = v
-			} else {
-				st.LLMBaseURL = config.DefaultOpenAIBaseURL
-			}
-		}
-		if override.ClearLLMAPIKey {
-			st.LLMAPIKey = ""
-		} else if override.LLMAPIKey != nil && strings.TrimSpace(*override.LLMAPIKey) != "" {
-			st.LLMAPIKey = strings.TrimSpace(*override.LLMAPIKey)
-		}
-		if override.LLMModel != nil && strings.TrimSpace(*override.LLMModel) != "" {
-			st.LLMModel = strings.TrimSpace(*override.LLMModel)
-		}
+		st = merged
 	}
 
 	testCtx, cancel := context.WithTimeout(ctx, testConnectionTimeout)

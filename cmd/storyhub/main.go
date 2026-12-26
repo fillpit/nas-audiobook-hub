@@ -77,9 +77,6 @@ func main() {
 	podMgr := podcast.NewManager(cfg, store, mediaMgr, bgCtx, podcast.WithTransportPool(httpPool))
 	aiMgr := ai.NewManager(cfg, store, bgCtx, ai.WithTransportPool(httpPool), ai.WithAudioProvider(podMgr))
 	sc := scraper.NewCoordinator()
-	if st, err := store.GetRuntimeSettings(bgCtx); err == nil {
-		sc.SetEnabledSources(st.ScraperSources)
-	}
 
 	// Initial scan of existing audiobook library
 	go func() {
@@ -92,9 +89,9 @@ func main() {
 		}
 	}()
 
-	go runBackgroundLoops(bgCtx, store, libMgr, podMgr, sc)
-
 	router := NewRouterWithAll(cfg, store, libMgr, sc, mediaMgr, podMgr, aiMgr)
+
+	go runBackgroundLoops(bgCtx, store, libMgr, podMgr, sc)
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
@@ -172,6 +169,14 @@ func NewRouterWithAll(cfg config.Config, store *db.Store, libMgr *library.Manage
 	}
 	authMgr := auth.NewAuthenticator(store, store.SigningKey())
 	pbMgr := playback.NewManager(store)
+	if sc != nil && store != nil {
+		if st, err := store.GetRuntimeSettings(context.Background()); err == nil {
+			sc.SetEnabledSources(st.ScraperSources)
+		}
+		store.OnRuntimeSettingsChange(func(st config.RuntimeSettings) {
+			sc.SetEnabledSources(st.ScraperSources)
+		})
+	}
 	apiSrv := &api.Server{Cfg: cfg, DB: store, Auth: authMgr, Lib: libMgr, Scraper: sc, Media: mediaMgr, Podcast: podMgr, AI: aiMgr, Playback: pbMgr}
 	absSrv := abs.NewServerWithPodcast(cfg, store, mediaMgr, podMgr)
 	absSrv.Auth = authMgr
@@ -204,9 +209,6 @@ func runBackgroundLoops(ctx context.Context, store *db.Store, libMgr *library.Ma
 			st, err := store.GetRuntimeSettings(ctx)
 			if err != nil {
 				continue
-			}
-			if sc != nil {
-				sc.SetEnabledSources(st.ScraperSources)
 			}
 			if st.AutoScrapeEnabled {
 				interval := time.Duration(st.AutoScrapeIntervalSec) * time.Second

@@ -866,11 +866,6 @@ func (s *Server) handleScraperSearch(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if s.DB != nil {
-		if st, err := s.DB.GetRuntimeSettings(r.Context()); err == nil {
-			s.Scraper.SetEnabledSources(st.ScraperSources)
-		}
-	}
 	var sourceFilter []string
 	if rawSources := strings.TrimSpace(q.Get("sources")); rawSources != "" {
 		for _, part := range strings.Split(rawSources, ",") {
@@ -1114,107 +1109,29 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	var rawReq struct {
-		AutoScrapeEnabled             bool      `json:"autoScrapeEnabled"`
-		AutoScrapeIntervalSec         int       `json:"autoScrapeIntervalSec"`
-		DirSettleSec                  int       `json:"dirSettleSec"`
-		TrashRetentionDays            int       `json:"trashRetentionDays"`
-		DownloadDirs                  []string  `json:"downloadDirs"`
-		TransferMode                  string    `json:"transferMode"`
-		AbsCompatEnabled              bool      `json:"absCompatEnabled"`
-		PublicLoginUsersEnabled       *bool     `json:"publicLoginUsersEnabled"`
-		PauseUnmatchedScrape          *bool     `json:"pauseUnmatchedScrape"`
-		ScraperSources                *[]string `json:"scraperSources"`
-		PodcastAutoRefreshEnabled     *bool     `json:"podcastAutoRefreshEnabled"`
-		PodcastRefreshIntervalMin     *int      `json:"podcastRefreshIntervalMin"`
-		PodcastAutoDownload           *bool     `json:"podcastAutoDownload"`
-		PodcastMaxConcurrentDownloads *int      `json:"podcastMaxConcurrentDownloads"`
-		PodcastProxyURL               *string   `json:"podcastProxyUrl"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&rawReq); err != nil {
+	var patch config.RuntimeSettingsPatch
+	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
 		return
 	}
-	publicLoginUsers := cur.PublicLoginUsersEnabled
-	if rawReq.PublicLoginUsersEnabled != nil {
-		publicLoginUsers = *rawReq.PublicLoginUsersEnabled
+	next, pErr := config.ApplyRuntimeSettingsPatch(cur, patch)
+	if pErr != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": pErr.Error()})
+		return
 	}
-	pauseUnmatched := cur.PauseUnmatchedScrape
-	if rawReq.PauseUnmatchedScrape != nil {
-		pauseUnmatched = *rawReq.PauseUnmatchedScrape
-	}
-	scraperSources := cur.ScraperSources
-	if rawReq.ScraperSources != nil {
-		scraperSources = config.NormalizeScraperSources(*rawReq.ScraperSources)
-	}
-	podAutoRefresh := cur.PodcastAutoRefreshEnabled
-	if rawReq.PodcastAutoRefreshEnabled != nil {
-		podAutoRefresh = *rawReq.PodcastAutoRefreshEnabled
-	}
-	podRefreshMin := cur.PodcastRefreshIntervalMin
-	if rawReq.PodcastRefreshIntervalMin != nil {
-		podRefreshMin = *rawReq.PodcastRefreshIntervalMin
-	}
-	podAutoDl := cur.PodcastAutoDownload
-	if rawReq.PodcastAutoDownload != nil {
-		podAutoDl = *rawReq.PodcastAutoDownload
-	}
-	podConc := cur.PodcastMaxConcurrentDownloads
-	if rawReq.PodcastMaxConcurrentDownloads != nil {
-		podConc = *rawReq.PodcastMaxConcurrentDownloads
-	}
-	podProxy := cur.PodcastProxyURL
-	if rawReq.PodcastProxyURL != nil {
-		validatedProxy, pErr := config.ValidateProxyURL(*rawReq.PodcastProxyURL)
-		if pErr != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": pErr.Error()})
-			return
-		}
-		podProxy = validatedProxy
-	}
-	req := config.RuntimeSettings{
-		AutoScrapeEnabled:             rawReq.AutoScrapeEnabled,
-		AutoScrapeIntervalSec:         rawReq.AutoScrapeIntervalSec,
-		DirSettleSec:                  rawReq.DirSettleSec,
-		TrashRetentionDays:            rawReq.TrashRetentionDays,
-		DownloadDirs:                  rawReq.DownloadDirs,
-		TransferMode:                  rawReq.TransferMode,
-		AbsCompatEnabled:              rawReq.AbsCompatEnabled,
-		PublicLoginUsersEnabled:       publicLoginUsers,
-		PauseUnmatchedScrape:          pauseUnmatched,
-		ScraperSources:                scraperSources,
-		PodcastAutoRefreshEnabled:     podAutoRefresh,
-		PodcastRefreshIntervalMin:     podRefreshMin,
-		PodcastAutoDownload:           podAutoDl,
-		PodcastMaxConcurrentDownloads: podConc,
-		PodcastProxyURL:               podProxy,
-	}
-
-	mode, ok := config.NormalizeTransferMode(req.TransferMode)
-	if !ok {
-		mode = cur.TransferMode
-	}
-	req.TransferMode = mode
-	requireWritable := mode != config.TransferModeCopy
-
-	if req.DownloadDirs == nil {
-		req.DownloadDirs = cur.DownloadDirs
-	}
-	validatedDirs, vErr := library.ValidateDownloadDirs(req.DownloadDirs, cur.DownloadDirs, s.Cfg.BookDir, s.Cfg.DataDir, requireWritable)
+	requireWritable := next.TransferMode != config.TransferModeCopy
+	validatedDirs, vErr := library.ValidateDownloadDirs(next.DownloadDirs, cur.DownloadDirs, s.Cfg.BookDir, s.Cfg.DataDir, requireWritable)
 	if vErr != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": vErr.Error()})
 		return
 	}
-	req.DownloadDirs = validatedDirs
+	next.DownloadDirs = validatedDirs
 
-	if err := s.DB.SaveRuntimeSettings(r.Context(), req); err != nil {
+	if err := s.DB.SaveRuntimeSettings(r.Context(), next); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
 	saved, _ := s.DB.GetRuntimeSettings(r.Context())
-	if s.Scraper != nil {
-		s.Scraper.SetEnabledSources(saved.ScraperSources)
-	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"settings":            saved,
 		"downloadDirStatuses": library.CheckDownloadDirStatuses(saved.DownloadDirs, requireWritable),

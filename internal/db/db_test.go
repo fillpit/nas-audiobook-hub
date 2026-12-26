@@ -1403,3 +1403,47 @@ func TestPodcastQueueConcurrentMutations(t *testing.T) {
 		}
 	}
 }
+
+func TestOnRuntimeSettingsChangeHook(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+
+	var notified config.RuntimeSettings
+	calls := 0
+	st.OnRuntimeSettingsChange(func(latest config.RuntimeSettings) {
+		calls++
+		// Verify calling GetRuntimeSettings inside callback does not deadlock.
+		fetched, err := st.GetRuntimeSettings(ctx)
+		if err != nil {
+			t.Errorf("GetRuntimeSettings in hook: %v", err)
+		}
+		if len(fetched.ScraperSources) != len(latest.ScraperSources) {
+			t.Errorf("hook received stale settings: got=%v fetched=%v", latest.ScraperSources, fetched.ScraperSources)
+		}
+		notified = latest
+		// Mutating callback slice must not affect cached store settings.
+		if len(latest.ScraperSources) > 0 {
+			latest.ScraperSources[0] = "mutated"
+		}
+	})
+
+	rt := config.DefaultRuntimeSettings()
+	rt.AutoScrapeIntervalSec = 1 // should clamp to 5
+	rt.ScraperSources = []string{"douban", "ximalaya"}
+	if err := st.SaveRuntimeSettings(ctx, rt); err != nil {
+		t.Fatalf("SaveRuntimeSettings: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("expected hook called once, got %d", calls)
+	}
+	if notified.AutoScrapeIntervalSec != 5 {
+		t.Fatalf("expected clamped interval 5, got %d", notified.AutoScrapeIntervalSec)
+	}
+	cached, err := st.GetRuntimeSettings(ctx)
+	if err != nil {
+		t.Fatalf("GetRuntimeSettings: %v", err)
+	}
+	if len(cached.ScraperSources) != 2 || cached.ScraperSources[0] != "ximalaya" || cached.ScraperSources[1] != "douban" {
+		t.Fatalf("expected isolated canonical scraper sources [ximalaya douban], got %v", cached.ScraperSources)
+	}
+}

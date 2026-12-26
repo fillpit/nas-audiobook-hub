@@ -648,7 +648,7 @@ func TestKeylessCustomOpenAIASRAndLLMFlow(t *testing.T) {
 		t.Fatalf("unexpected keyless AI result: %+v", finalAI)
 	}
 
-	// Verify ClearASRAPIKey in TestOverride clears a previously saved key instead of sending it.
+	// Verify ClearASRAPIKey in patch clears a previously saved key instead of sending it.
 	if err := store.SaveAISettings(ctx, config.AISettings{
 		Enabled:     true,
 		UseProxy:    true,
@@ -659,7 +659,7 @@ func TestKeylessCustomOpenAIASRAndLLMFlow(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if res := mgr.TestConnection(ctx, "asr", &TestOverride{ClearASRAPIKey: true}); !res.OK {
+	if res := mgr.TestConnection(ctx, "asr", &config.AISettingsPatch{ClearASRAPIKey: true}); !res.OK {
 		t.Fatalf("expected ClearASRAPIKey TestConnection ok without sending stale key, got %+v", res)
 	}
 	if authSawHeader.Load() {

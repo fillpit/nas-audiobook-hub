@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"nas-audiobook-hub/internal/ai"
 	"nas-audiobook-hub/internal/auth"
 	"nas-audiobook-hub/internal/config"
 	"nas-audiobook-hub/internal/crypto"
@@ -18,6 +19,7 @@ import (
 	"nas-audiobook-hub/internal/library"
 	"nas-audiobook-hub/internal/media"
 	"nas-audiobook-hub/internal/playback"
+	"nas-audiobook-hub/internal/scraper"
 )
 
 func newTestAPIServer(t *testing.T) (*Server, *db.Store, http.Handler) {
@@ -852,5 +854,109 @@ func TestBookMetadataAndPlaybackPrefsHandlers(t *testing.T) {
 		"renameDir": true,
 	}); rec.Code != http.StatusInternalServerError && rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected error status when book dir missing, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSettingsAndAISettingsHandlers(t *testing.T) {
+	srv, store, h := newTestAPIServer(t)
+	sc := scraper.NewCoordinator()
+	store.OnRuntimeSettingsChange(func(st config.RuntimeSettings) {
+		sc.SetEnabledSources(st.ScraperSources)
+	})
+	srv.Scraper = sc
+	aiMgr := ai.NewManager(srv.Cfg, store, context.Background(), ai.WithWorkers(0))
+	t.Cleanup(aiMgr.Close)
+	srv.AI = aiMgr
+
+	_, adminTok := loginAPI(t, h, "admin", "admin123")
+	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(method, path, bytes.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer "+adminTok)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. PUT /settings rejects invalid proxy URL
+	if rec := doReq(http.MethodPut, "/settings", map[string]any{
+		"podcastProxyUrl": "ftp://invalid:21",
+	}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid proxy URL, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Partial PUT /settings preserves omitted fields and propagates scraper sources via store hook
+	rec := doReq(http.MethodPut, "/settings", map[string]any{
+		"scraperSources": []string{"douban", "ximalaya"},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /settings expected 200, got %d %s", rec.Code, rec.Body.String())
+	}
+	var rtResp struct {
+		Settings config.RuntimeSettings `json:"settings"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &rtResp)
+	if !rtResp.Settings.AutoScrapeEnabled {
+		t.Fatalf("expected omitted autoScrapeEnabled preserved as true, got %+v", rtResp.Settings)
+	}
+	if len(rtResp.Settings.ScraperSources) != 2 || rtResp.Settings.ScraperSources[0] != "ximalaya" {
+		t.Fatalf("unexpected normalized scraperSources: %+v", rtResp.Settings.ScraperSources)
+	}
+	gotSources := sc.EnabledSources()
+	if len(gotSources) != 2 || gotSources[0] != "ximalaya" || gotSources[1] != "douban" {
+		t.Fatalf("expected scraper coordinator updated via hook, got %v", gotSources)
+	}
+
+	// 3. PUT /ai/settings validates URL, masks saved keys, clears key, and falls back defaults
+	if rec := doReq(http.MethodPut, "/ai/settings", map[string]any{
+		"asrBaseUrl": "ftp://bad",
+	}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid ASR base URL, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	saveAI := doReq(http.MethodPut, "/ai/settings", map[string]any{
+		"asrProvider": "openai",
+		"asrApiKey":   "sk-test1234567890",
+		"asrModel":    "",
+		"llmBaseUrl":  "",
+	})
+	if saveAI.Code != http.StatusOK {
+		t.Fatalf("PUT /ai/settings expected 200, got %d %s", saveAI.Code, saveAI.Body.String())
+	}
+	var aiResp struct {
+		Settings config.AISettingsView `json:"settings"`
+	}
+	_ = json.Unmarshal(saveAI.Body.Bytes(), &aiResp)
+	if !aiResp.Settings.HasASRAPIKey || aiResp.Settings.ASRAPIKeyMask != "sk-t…7890" {
+		t.Fatalf("unexpected masked ASR key: %+v", aiResp.Settings)
+	}
+	if aiResp.Settings.ASRModel != config.DefaultOpenAIASRModel || aiResp.Settings.LLMBaseURL != config.DefaultOpenAIBaseURL {
+		t.Fatalf("expected provider defaults on blank fields: %+v", aiResp.Settings)
+	}
+
+	clearAI := doReq(http.MethodPut, "/ai/settings", map[string]any{
+		"clearAsrApiKey": true,
+	})
+	if clearAI.Code != http.StatusOK {
+		t.Fatalf("PUT /ai/settings clear key expected 200, got %d", clearAI.Code)
+	}
+	_ = json.Unmarshal(clearAI.Body.Bytes(), &aiResp)
+	if aiResp.Settings.HasASRAPIKey {
+		t.Fatalf("expected ASR key cleared: %+v", aiResp.Settings)
+	}
+
+	// 4. POST /ai/settings/test shares ApplyAISettingsPatch validation
+	testAI := doReq(http.MethodPost, "/ai/settings/test", map[string]any{
+		"target":     "llm",
+		"llmBaseUrl": "ftp://invalid",
+	})
+	if testAI.Code != http.StatusOK {
+		t.Fatalf("POST /ai/settings/test expected 200 JSON result, got %d", testAI.Code)
+	}
+	var testRes ai.TestResult
+	_ = json.Unmarshal(testAI.Body.Bytes(), &testRes)
+	if testRes.OK || testRes.Message == "" {
+		t.Fatalf("expected validation failure from TestConnection using shared patch, got %+v", testRes)
 	}
 }

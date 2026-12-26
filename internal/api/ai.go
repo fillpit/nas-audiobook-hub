@@ -5,51 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strings"
 
 	"github.com/go-chi/chi/v5"
-	"nas-audiobook-hub/internal/ai"
 	"nas-audiobook-hub/internal/auth"
 	"nas-audiobook-hub/internal/config"
 )
-
-type AISettingsView struct {
-	Enabled         bool   `json:"enabled"`
-	UseProxy        bool   `json:"useProxy"`
-	PodcastProxyURL string `json:"podcastProxyUrl"`
-	ASRProvider     string `json:"asrProvider"`
-	ASRBaseURL      string `json:"asrBaseUrl"`
-	HasASRAPIKey    bool   `json:"hasAsrApiKey"`
-	ASRAPIKeyMask   string `json:"asrApiKeyMask"`
-	ASRModel        string `json:"asrModel"`
-	ASRLanguage     string `json:"asrLanguage"`
-	ASRDiarize      bool   `json:"asrDiarize"`
-	LLMBaseURL      string `json:"llmBaseUrl"`
-	HasLLMAPIKey    bool   `json:"hasLlmApiKey"`
-	LLMAPIKeyMask   string `json:"llmApiKeyMask"`
-	LLMModel        string `json:"llmModel"`
-	SummaryLanguage string `json:"summaryLanguage"`
-}
-
-func buildAISettingsView(st config.AISettings, proxyURL string) AISettingsView {
-	return AISettingsView{
-		Enabled:         st.Enabled,
-		UseProxy:        st.UseProxy,
-		PodcastProxyURL: proxyURL,
-		ASRProvider:     st.ASRProvider,
-		ASRBaseURL:      st.ASRBaseURL,
-		HasASRAPIKey:    strings.TrimSpace(st.ASRAPIKey) != "",
-		ASRAPIKeyMask:   config.MaskSecret(st.ASRAPIKey),
-		ASRModel:        st.ASRModel,
-		ASRLanguage:     st.ASRLanguage,
-		ASRDiarize:      st.ASRDiarize,
-		LLMBaseURL:      st.LLMBaseURL,
-		HasLLMAPIKey:    strings.TrimSpace(st.LLMAPIKey) != "",
-		LLMAPIKeyMask:   config.MaskSecret(st.LLMAPIKey),
-		LLMModel:        st.LLMModel,
-		SummaryLanguage: st.SummaryLanguage,
-	}
-}
 
 func (s *Server) handleGetAISettings(w http.ResponseWriter, r *http.Request) {
 	st, err := s.DB.GetAISettings(r.Context())
@@ -59,7 +19,7 @@ func (s *Server) handleGetAISettings(w http.ResponseWriter, r *http.Request) {
 	}
 	rt, _ := s.DB.GetRuntimeSettings(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
-		"settings": buildAISettingsView(st, rt.PodcastProxyURL),
+		"settings": st.MaskedView(rt.PodcastProxyURL),
 	})
 }
 
@@ -70,77 +30,16 @@ func (s *Server) handleSaveAISettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req struct {
-		Enabled         *bool   `json:"enabled"`
-		UseProxy        *bool   `json:"useProxy"`
-		ASRProvider     *string `json:"asrProvider"`
-		ASRBaseURL      *string `json:"asrBaseUrl"`
-		ASRAPIKey       *string `json:"asrApiKey"`
-		ClearASRAPIKey  bool    `json:"clearAsrApiKey"`
-		ASRModel        *string `json:"asrModel"`
-		ASRLanguage     *string `json:"asrLanguage"`
-		ASRDiarize      *bool   `json:"asrDiarize"`
-		LLMBaseURL      *string `json:"llmBaseUrl"`
-		LLMAPIKey       *string `json:"llmApiKey"`
-		ClearLLMAPIKey  bool    `json:"clearLlmApiKey"`
-		LLMModel        *string `json:"llmModel"`
-		SummaryLanguage *string `json:"summaryLanguage"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	var patch config.AISettingsPatch
+	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
 		return
 	}
 
-	next := cur
-	if req.Enabled != nil {
-		next.Enabled = *req.Enabled
-	}
-	if req.UseProxy != nil {
-		next.UseProxy = *req.UseProxy
-	}
-	if req.ASRProvider != nil {
-		next.ASRProvider = config.NormalizeASRProvider(*req.ASRProvider)
-	}
-	if req.ASRBaseURL != nil {
-		v, vErr := config.ValidateHTTPBaseURL(*req.ASRBaseURL)
-		if vErr != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "ASR " + vErr.Error()})
-			return
-		}
-		next.ASRBaseURL = v
-	}
-	if req.ClearASRAPIKey {
-		next.ASRAPIKey = ""
-	} else if req.ASRAPIKey != nil && strings.TrimSpace(*req.ASRAPIKey) != "" {
-		next.ASRAPIKey = strings.TrimSpace(*req.ASRAPIKey)
-	}
-	if req.ASRModel != nil {
-		next.ASRModel = strings.TrimSpace(*req.ASRModel)
-	}
-	if req.ASRLanguage != nil {
-		next.ASRLanguage = strings.TrimSpace(*req.ASRLanguage)
-	}
-	if req.ASRDiarize != nil {
-		next.ASRDiarize = *req.ASRDiarize
-	}
-	if req.LLMBaseURL != nil {
-		v, vErr := config.ValidateHTTPBaseURL(*req.LLMBaseURL)
-		if vErr != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "LLM " + vErr.Error()})
-			return
-		}
-		next.LLMBaseURL = v
-	}
-	if req.ClearLLMAPIKey {
-		next.LLMAPIKey = ""
-	} else if req.LLMAPIKey != nil && strings.TrimSpace(*req.LLMAPIKey) != "" {
-		next.LLMAPIKey = strings.TrimSpace(*req.LLMAPIKey)
-	}
-	if req.LLMModel != nil {
-		next.LLMModel = strings.TrimSpace(*req.LLMModel)
-	}
-	if req.SummaryLanguage != nil {
-		next.SummaryLanguage = strings.TrimSpace(*req.SummaryLanguage)
+	next, pErr := config.ApplyAISettingsPatch(cur, patch)
+	if pErr != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": pErr.Error()})
+		return
 	}
 
 	if err := s.DB.SaveAISettings(r.Context(), next); err != nil {
@@ -150,23 +49,14 @@ func (s *Server) handleSaveAISettings(w http.ResponseWriter, r *http.Request) {
 	saved, _ := s.DB.GetAISettings(r.Context())
 	rt, _ := s.DB.GetRuntimeSettings(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
-		"settings": buildAISettingsView(saved, rt.PodcastProxyURL),
+		"settings": saved.MaskedView(rt.PodcastProxyURL),
 	})
 }
 
 func (s *Server) handleTestAISettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Target         string  `json:"target"` // "asr" | "llm"
-		UseProxy       *bool   `json:"useProxy"`
-		ASRProvider    *string `json:"asrProvider"`
-		ASRBaseURL     *string `json:"asrBaseUrl"`
-		ASRAPIKey      *string `json:"asrApiKey"`
-		ClearASRAPIKey bool    `json:"clearAsrApiKey"`
-		ASRModel       *string `json:"asrModel"`
-		LLMBaseURL     *string `json:"llmBaseUrl"`
-		LLMAPIKey      *string `json:"llmApiKey"`
-		ClearLLMAPIKey bool    `json:"clearLlmApiKey"`
-		LLMModel       *string `json:"llmModel"`
+		Target string `json:"target"` // "asr" | "llm"
+		config.AISettingsPatch
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
@@ -175,18 +65,7 @@ func (s *Server) handleTestAISettings(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAI(w) {
 		return
 	}
-	res := s.AI.TestConnection(r.Context(), req.Target, &ai.TestOverride{
-		UseProxy:       req.UseProxy,
-		ASRProvider:    req.ASRProvider,
-		ASRBaseURL:     req.ASRBaseURL,
-		ASRAPIKey:      req.ASRAPIKey,
-		ClearASRAPIKey: req.ClearASRAPIKey,
-		ASRModel:       req.ASRModel,
-		LLMBaseURL:     req.LLMBaseURL,
-		LLMAPIKey:      req.LLMAPIKey,
-		ClearLLMAPIKey: req.ClearLLMAPIKey,
-		LLMModel:       req.LLMModel,
-	})
+	res := s.AI.TestConnection(r.Context(), req.Target, &req.AISettingsPatch)
 	writeJSON(w, http.StatusOK, res)
 }
 

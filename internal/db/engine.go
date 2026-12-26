@@ -30,10 +30,11 @@ type Store struct {
 	defaultDownloadDirs []string
 	defaultTransferMode string
 
-	cacheMu    sync.RWMutex
-	rtSettings *config.RuntimeSettings
-	aiSettings *config.AISettings
-	userCache  map[string]User
+	cacheMu       sync.RWMutex
+	rtSettings    *config.RuntimeSettings
+	aiSettings    *config.AISettings
+	userCache     map[string]User
+	rtChangeHooks []func(config.RuntimeSettings)
 }
 
 // SigningKey returns a defensive copy of the store's secret key for constructing auth.Authenticator.

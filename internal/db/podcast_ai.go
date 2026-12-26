@@ -85,25 +85,7 @@ func (s *Store) GetAISettings(ctx context.Context) (config.AISettings, error) {
 		return res, err
 	}
 
-	if res.ASRModel == "" {
-		if res.ASRProvider == config.ASRProviderOpenAI {
-			res.ASRModel = config.DefaultOpenAIASRModel
-		} else {
-			res.ASRModel = config.DefaultDeepgramModel
-		}
-	}
-	if res.LLMBaseURL == "" {
-		res.LLMBaseURL = config.DefaultOpenAIBaseURL
-	}
-	if res.LLMModel == "" {
-		res.LLMModel = config.DefaultLLMModel
-	}
-	if res.ASRLanguage == "" {
-		res.ASRLanguage = "auto"
-	}
-	if res.SummaryLanguage == "" {
-		res.SummaryLanguage = "zh-CN"
-	}
+	res = res.Normalize()
 	stored := res
 	s.cacheMu.Lock()
 	s.aiSettings = &stored
@@ -113,44 +95,20 @@ func (s *Store) GetAISettings(ctx context.Context) (config.AISettings, error) {
 
 // SaveAISettings persists AI settings into the settings table, encrypting API keys via AES-GCM.
 func (s *Store) SaveAISettings(ctx context.Context, st config.AISettings) error {
-	provider := config.NormalizeASRProvider(st.ASRProvider)
-	asrModel := strings.TrimSpace(st.ASRModel)
-	if asrModel == "" {
-		if provider == config.ASRProviderOpenAI {
-			asrModel = config.DefaultOpenAIASRModel
-		} else {
-			asrModel = config.DefaultDeepgramModel
-		}
-	}
-	asrLang := strings.TrimSpace(st.ASRLanguage)
-	if asrLang == "" {
-		asrLang = "auto"
-	}
-	llmBase := strings.TrimRight(strings.TrimSpace(st.LLMBaseURL), "/")
-	if llmBase == "" {
-		llmBase = config.DefaultOpenAIBaseURL
-	}
-	llmModel := strings.TrimSpace(st.LLMModel)
-	if llmModel == "" {
-		llmModel = config.DefaultLLMModel
-	}
-	sumLang := strings.TrimSpace(st.SummaryLanguage)
-	if sumLang == "" {
-		sumLang = "zh-CN"
-	}
+	st = st.Normalize()
 
 	asrKeyEnc := ""
-	if trimmed := strings.TrimSpace(st.ASRAPIKey); trimmed != "" {
+	if st.ASRAPIKey != "" {
 		var err error
-		asrKeyEnc, err = crypto.Encrypt(s.key, trimmed)
+		asrKeyEnc, err = crypto.Encrypt(s.key, st.ASRAPIKey)
 		if err != nil {
 			return fmt.Errorf("encrypt asr key: %w", err)
 		}
 	}
 	llmKeyEnc := ""
-	if trimmed := strings.TrimSpace(st.LLMAPIKey); trimmed != "" {
+	if st.LLMAPIKey != "" {
 		var err error
-		llmKeyEnc, err = crypto.Encrypt(s.key, trimmed)
+		llmKeyEnc, err = crypto.Encrypt(s.key, st.LLMAPIKey)
 		if err != nil {
 			return fmt.Errorf("encrypt llm key: %w", err)
 		}
@@ -159,16 +117,16 @@ func (s *Store) SaveAISettings(ctx context.Context, st config.AISettings) error 
 	pairs := map[string]string{
 		"ai_enabled":          fmt.Sprintf("%v", st.Enabled),
 		"ai_use_proxy":        fmt.Sprintf("%v", st.UseProxy),
-		"ai_asr_provider":     provider,
-		"ai_asr_base_url":     strings.TrimRight(strings.TrimSpace(st.ASRBaseURL), "/"),
+		"ai_asr_provider":     st.ASRProvider,
+		"ai_asr_base_url":     st.ASRBaseURL,
 		"ai_asr_api_key_enc":  asrKeyEnc,
-		"ai_asr_model":        asrModel,
-		"ai_asr_language":     asrLang,
+		"ai_asr_model":        st.ASRModel,
+		"ai_asr_language":     st.ASRLanguage,
 		"ai_asr_diarize":      fmt.Sprintf("%v", st.ASRDiarize),
-		"ai_llm_base_url":     llmBase,
+		"ai_llm_base_url":     st.LLMBaseURL,
 		"ai_llm_api_key_enc":  llmKeyEnc,
-		"ai_llm_model":        llmModel,
-		"ai_summary_language": sumLang,
+		"ai_llm_model":        st.LLMModel,
+		"ai_summary_language": st.SummaryLanguage,
 	}
 
 	tx, err := s.writer.BeginTx(ctx, nil)
